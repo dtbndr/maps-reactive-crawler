@@ -134,3 +134,21 @@ test('inline discovery persists names for public v2 inspection without detail or
   assert.equal(submits, 1); assert.equal(otherCalls, 0);
  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('operator exposes nonready observation as distinct pending reason', async () => {
+ const dir = mkdtempSync(join(tmpdir(), 'synthetic-pending-')); const checkpoint = join(dir, 'state.db');
+ try {
+  let observes = 0, retrieves = 0;
+  const result = await runSyntheticOperator('start', { checkpoint, geometry, limits, binding, bounds: { ...bounds(), maxObservations: 3 } }, { submit: async () => ({ status: 202, body: { snapshot_id: 'known' } }), observe: async () => { observes++; return { status: 200, body: { status: 'starting' } }; }, retrieve: async () => { retrieves++; throw Error('early'); } });
+  assert.equal(result.reason, 'observation-pending'); assert.equal(observes, 1); assert.equal(retrieves, 0); assert.equal(result.status.counters.submissions, 1);
+ } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('operator distinguishes submission retry delay from observation pending', async () => {
+ const dir = mkdtempSync(join(tmpdir(), 'synthetic-retry-pending-')); const checkpoint = join(dir, 'state.db');
+ try {
+  let observations = 0;
+  const result = await runSyntheticOperator('start', { checkpoint, geometry, limits, binding, bounds: bounds() }, { submit: async () => ({ status: 202, body: { snapshot_id: 'known' }, retryAfter: '60' }), observe: async () => { observations++; throw Error('early'); }, retrieve: async () => { throw Error('early'); } });
+  assert.equal(result.reason, 'retry-after-pending'); assert.equal(observations, 0);
+ } finally { rmSync(dir, { recursive: true, force: true }); }
+});

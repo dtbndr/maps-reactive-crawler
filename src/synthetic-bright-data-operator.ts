@@ -13,7 +13,7 @@ type Common = { checkpoint: string; geometry: GeometryInput; binding: ProviderBi
 type Start = Common & { limits: TraversalLimits };
 type Resume = Common & { limits?: Partial<TraversalLimits> };
 
-export async function runSyntheticOperator(command: 'start' | 'resume', options: Start | Resume, transport: Transport): Promise<OperatorRunResult> {
+export async function runSyntheticOperator(command: 'start' | 'resume', options: Start | Resume, transport: Transport): Promise<OperatorRunResult & { reason: string }> {
   if (command === 'start') {
     const start = options as Start;
     validateOperatorConfig({ geometry: start.geometry, limits: start.limits });
@@ -32,8 +32,8 @@ export async function runSyntheticOperator(command: 'start' | 'resume', options:
     if (Object.keys(requested).length) {
       state.writeTraversal({ ...current, limits });
     }
-    await runSyntheticBrightData(state, transport, options.bounds);
+    const outcome = await runSyntheticBrightData(state, transport, options.bounds);
     state.releaseOwner();
-    return { version: 1, command, status: projectOperatorStatus(state.readTraversalSnapshot()) };
+    return { version: 1, command, status: projectOperatorStatus(state.readTraversalSnapshot()), reason: outcome.reason };
   } finally { state.close(); }
 }

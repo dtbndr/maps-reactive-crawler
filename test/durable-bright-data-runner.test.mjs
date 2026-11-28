@@ -77,3 +77,56 @@ test('runner reopens known stopped ID without another submission', async () => {
   } finally { state.close(); }
  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('stopped known ID resumes nonready then reopens and retrieves ready without resubmission', async () => {
+ const dir = mkdtempSync(join(tmpdir(), 'runner-pending-recovery-')); const path = join(dir, 'state.db'); let state;
+ try {
+  DurableState.createBound(path, binding, createTraversal({ seed: { latitude: 51, longitude: -1 }, spacing: 1000, area: { type: 'radius', radius: 2000 } }, { cells: 1, submissions: 1, activeTime: 10000 }));
+  state = DurableState.openBound(path, binding); let sends = 0, observes = 0, retrieves = 0;
+  const transport = { submit: async () => { sends++; return { status: 202, body: { snapshot_id: 'known' } }; }, observe: async id => { observes++; assert.equal(id, 'known'); return { status: 200, body: { status: observes === 1 ? 'running' : 'ready' } }; }, retrieve: async id => { retrieves++; assert.equal(id, 'known'); return { status: 200, body: [] }; } };
+  await submitDurableBrightData(state, transport, bounds());
+  state.transitionTraversal(s => { const parked = markUncertain(s, '0,0', 'isolated', 'known'); return { ...parked, attempts: parked.attempts.map(a => ({ ...a, observationDisposition: 'stopped' })) }; });
+  const pending = await runSyntheticBrightData(state, transport, { ...bounds(), maxObservations: 3 });
+  assert.equal(pending.reason, 'observation-pending'); assert.equal(observes, 1); assert.equal(retrieves, 0); assert.equal(sends, 1);
+  assert.equal(state.readTraversal().attempts[0].knownId, 'known'); assert.equal(state.readTraversal().attempts[0].status, 'observing');
+  assert.equal(state.readTraversal().gaps.filter(g => g.status === 'unresolved').length, 0);
+  state.close(); state = DurableState.openBound(path, binding);
+  await runSyntheticBrightData(state, transport, bounds());
+  assert.equal(sends, 1); assert.equal(observes, 2); assert.equal(retrieves, 1); assert.equal(state.readTraversal().cells['0,0'].outcome, 'empty');
+ } finally { state?.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('nonready response after active time expires retains stopped ID and gap', async () => {
+ const dir = mkdtempSync(join(tmpdir(), 'runner-pending-cutoff-')); const path = join(dir, 'state.db'); let state;
+ try {
+  DurableState.createBound(path, binding, createTraversal({ seed: { latitude: 51, longitude: -1 }, spacing: 1000, area: { type: 'radius', radius: 2000 } }, { cells: 1, submissions: 1, activeTime: 100 }));
+  state = DurableState.openBound(path, binding); let now = 0, retrievals = 0;
+  const result = await runSyntheticBrightData(state, { submit: async () => ({ status: 202, body: { snapshot_id: 'known' } }), observe: async () => { now = 200; return { status: 200, body: { status: 'running' } }; }, retrieve: async () => { retrievals++; throw Error('early'); } }, bounds(), { monotonicNow: () => now });
+  assert.notEqual(result.reason, 'observation-pending'); assert.equal(retrievals, 0); assert.equal(state.readTraversal().attempts[0].observationDisposition, 'stopped'); assert.equal(state.readTraversal().attempts[0].knownId, 'known');
+ } finally { state?.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('nonready response after observation deadline retains stopped ID and gap', async t => {
+ const dir = mkdtempSync(join(tmpdir(), 'runner-deadline-')); const path = join(dir, 'state.db'); let state;
+ try {
+  t.mock.timers.enable({ apis: ['Date'], now: 100000 });
+  DurableState.createBound(path, binding, createTraversal({ seed: { latitude: 51, longitude: -1 }, spacing: 1000, area: { type: 'radius', radius: 2000 } }, { cells: 1, submissions: 1, activeTime: 10000 }));
+  state = DurableState.openBound(path, binding); let retrievals = 0;
+  const result = await runSyntheticBrightData(state, { submit: async () => ({ status: 202, body: { snapshot_id: 'known' } }), observe: async () => { t.mock.timers.setTime(100100); return { status: 200, body: { status: 'starting' } }; }, retrieve: async () => { retrievals++; throw Error('early'); } }, { ...bounds(), observationDeadline: 100100 }, { monotonicNow: () => 0 });
+  const s = state.readTraversal(); assert.notEqual(result.reason, 'observation-pending'); assert.equal(retrievals, 0); assert.equal(s.attempts[0].observationDisposition, 'stopped'); assert.equal(s.attempts[0].knownId, 'known'); assert.equal(s.activeInterval, false); assert.equal(s.candidates.length, 0); assert.equal(s.queue.length, 0);
+ } finally { state?.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('ambiguous or unrelated unresolved gaps block stopped-ID recovery without mutation', async () => {
+ for (const variant of ['duplicate', 'unrelated', 'tagged']) {
+  const dir = mkdtempSync(join(tmpdir(), 'runner-ambiguous-gap-')); const path = join(dir, 'state.db'); let state;
+  try {
+   DurableState.createBound(path, binding, createTraversal({ seed: { latitude: 51, longitude: -1 }, spacing: 1000, area: { type: 'radius', radius: 2000 } }, { cells: 1, submissions: 1, activeTime: 10000 }));
+   state = DurableState.openBound(path, binding);
+   const transport = { submit: async () => ({ status: 202, body: { snapshot_id: 'known' } }), observe: async () => { throw Error('unexpected observation'); }, retrieve: async () => { throw Error('unexpected retrieval'); } };
+   await submitDurableBrightData(state, transport, bounds());
+   state.transitionTraversal(s => { const parked = markUncertain(s, '0,0', 'isolated', 'known'); return { ...parked, gaps: variant === 'tagged' ? [{ ...parked.gaps[0], id: 'unrelated-gap' }] : [...parked.gaps, variant === 'duplicate' ? { ...parked.gaps[0] } : { cellKey: '0,0', cause: 'partial', scope: 'isolated', status: 'unresolved' }], attempts: parked.attempts.map(a => ({ ...a, observationDisposition: 'stopped' })) }; });
+   const before = state.readTraversal(); assert.equal((await runSyntheticBrightData(state, transport, bounds())).reason, 'gap'); assert.deepEqual(state.readTraversal(), before);
+  } finally { state?.close(); rmSync(dir, { recursive: true, force: true }); }
+ }
+});

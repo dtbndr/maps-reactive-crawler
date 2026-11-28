@@ -148,7 +148,7 @@ async function providerPreview(args: string[], io: CliIo): Promise<number> {
   const value = record as Record<string, unknown>;
   const preview = previewProviderInvocation({ invocation: { operation: command, query: { keyword: binding.keyword, country: binding.country }, geometry, limits, account, dataset, zoom: binding.zoom, limitPerInput: binding.limitPerInput }, evidence: value.evidence, estimate: value.estimate });
   if (preview.kind === 'blocked') throw new Error(preview.reason);
-  const display = JSON.stringify({ notice: 'Direct API use; MCP is optional. Estimate is not a quote or cost cap; evidence is operator attestation, not independent verification. Local abort does not cancel remote work.', ...preview, ...(resumeDetails ? { resume: resumeDetails } : {}) }, null, 2);
+  const display = JSON.stringify({ notice: 'Direct API use; MCP is optional. Estimate is not a quote or cost cap; evidence is operator attestation, not independent verification. Local abort does not cancel remote work. Observations are not automatically spaced across resumes.', ...preview, ...(resumeDetails ? { resume: resumeDetails, ...(resumeDetails.gaps.some(g => g.status !== 'resolved' && g.status !== 'skipped') ? { gapWarning: 'Gaps are keyed by cell and cause, not attempt; ambiguous recovery remains blocked.' } : {}) } : {}) }, null, 2);
   if (!await terminalPrompt(display)) throw new Error('Confirmation requires fresh affirmative terminal input; declined or unavailable. No checkpoint changed or provider called.');
   const key = process.env.BRIGHT_DATA_API_KEY;
   if (!key) throw new Error('Missing BRIGHT_DATA_API_KEY');
