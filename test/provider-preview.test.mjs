@@ -8,10 +8,10 @@ const input = (operation = 'start') => {
   const document = { reference: 'fake document', date: '2026-01-01', validThrough: '2026-12-31', scope: 'fake scope' };
   const technical = method => ({ ...document, attestation: { method, invocation: structuredClone(invocation) } });
   const commercial = () => ({ ...document, account: invocation.account, dataset: invocation.dataset, attestation: { invocation: structuredClone(invocation), collection: true, storage: true, export: true } });
-  return { invocation, evidence: { submission: technical('submission'), observation: technical('observation'), retrieval: technical('retrieval'), pricing: commercial(), rights: commercial() }, estimate: { currency: 'USD', amount: 5, assumptions: 'up to three submissions', uncertainty: 'actual charges may differ', pricingReference: 'fake document' } };
+  return { invocation, evidence: { submission: technical('submission'), observation: technical('observation'), retrieval: technical('retrieval'), pricing: commercial() }, estimate: { currency: 'USD', amount: 5, assumptions: 'up to three submissions', uncertainty: 'actual charges may differ', pricingReference: 'fake document' } };
 };
 const preview = value => previewProviderInvocation(value, today);
-const categories = ['submission', 'observation', 'retrieval', 'pricing', 'rights'];
+const categories = ['submission', 'observation', 'retrieval', 'pricing'];
 
 test('positive controls for start and resume snapshot non-authorizing attestations', () => {
   for (const operation of ['start', 'resume']) {
@@ -41,8 +41,8 @@ test('technical attestations bind their method and entire effective invocation',
   }
 });
 
-test('pricing and rights attest to each use and the entire displayed invocation', () => {
-  for (const category of ['pricing', 'rights']) {
+test('pricing attests to each use and the entire displayed invocation', () => {
+  for (const category of ['pricing']) {
     for (const key of ['collection', 'storage', 'export']) {
       const value = input(); value.evidence[category].attestation[key] = false;
       assert.equal(preview(value).kind, 'blocked', `${category} ${key}`);

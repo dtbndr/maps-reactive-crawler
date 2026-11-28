@@ -10,7 +10,7 @@ type Invocation = OperatorConfig & { operation: 'start' | 'resume'; query: { key
 type Document = Record<string, unknown> & { reference: string; date: string; validThrough: string; scope: string };
 type TechnicalDocument = Document & { attestation: { method: string; invocation: Invocation } };
 type CommercialDocument = Document & { attestation: { invocation: Invocation; collection: true; storage: true; export: true } };
-type Evidence = { submission: TechnicalDocument; observation: TechnicalDocument; retrieval: TechnicalDocument; pricing: CommercialDocument; rights: CommercialDocument };
+type Evidence = { submission: TechnicalDocument; observation: TechnicalDocument; retrieval: TechnicalDocument; pricing: CommercialDocument };
 type Estimate = { currency: string; amount: number; assumptions: string; uncertainty: string; pricingReference: string };
 export type ProviderPreview = { kind: 'blocked'; reason: string } | { kind: 'preview'; invocation: Invocation; evidence: Evidence; estimate: Estimate; authorization: 'not-authorized' };
 
@@ -37,11 +37,11 @@ export function previewProviderInvocation(input: unknown, today: string = new Da
   }
   catch { return blocked('Invalid effective invocation'); }
   const evidence = object(input.evidence) ? input.evidence : {};
-  for (const category of ['submission', 'observation', 'retrieval', 'pricing', 'rights'] as const) {
+  for (const category of ['submission', 'observation', 'retrieval', 'pricing'] as const) {
     const item = evidence[category];
     if (!doc(item, today) || !object(item.attestation)) return blocked(`Missing or invalid ${category} evidence`);
     const attestation = item.attestation;
-    const applicable = category === 'pricing' || category === 'rights'
+    const applicable = category === 'pricing'
       ? attestation.collection === true && attestation.storage === true && attestation.export === true && isDeepStrictEqual(attestation.invocation, invocation)
       : attestation.method === category && isDeepStrictEqual(attestation.invocation, invocation);
     if (!applicable) return blocked(`Missing or invalid ${category} evidence`);

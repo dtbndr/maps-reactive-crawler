@@ -60,7 +60,7 @@ function parseArgs(args: string[]): ParsedCommand {
   }
   if (values.has('provider')) {
     if (values.get('provider') !== 'bright-data') throw new Error('Unsupported provider');
-    throw new Error('Bright Data CLI execution is not implemented. The planned provider integration uses the direct API; MCP is optional. Independent contract and lifecycle evidence, account and dataset pricing evidence, rights evidence, and fresh invocation confirmation are required; none authorizes execution until a safe production boundary is implemented. No checkpoint was changed or provider called.');
+    throw new Error('Bright Data CLI execution is not implemented. The planned provider integration uses the direct API; MCP is optional. Independent contract and lifecycle evidence, account and dataset pricing evidence and fresh invocation confirmation are required; none authorizes execution until a safe production boundary is implemented. No checkpoint was changed or provider called.');
   }
   const required = (name: string): string => {
     const value = values.get(name);
@@ -125,7 +125,7 @@ async function providerPreview(args: string[], io: CliIo): Promise<number> {
     }
   }
   if (extra.get('--provider') !== 'bright-data') throw new Error('Unsupported provider');
-  const required = (name: string): string => { const value = extra.get(name); if (!value) throw new Error(`Missing required option ${name}; direct API use (MCP optional) requires contract and lifecycle, pricing, rights and confirmation; execution is not implemented`); return value; };
+  const required = (name: string): string => { const value = extra.get(name); if (!value) throw new Error(`Missing required option ${name}; direct API use (MCP optional) requires contract and lifecycle, pricing and confirmation; execution is not implemented`); return value; };
   const evidencePath = required('--evidence');
   const account = required('--account'); const dataset = required('--dataset');
   if (dataset !== MAPS_DATASET) throw new Error('Unsupported Maps dataset');
