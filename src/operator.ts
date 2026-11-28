@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { DurableState, readOnlyCheckpointSnapshot } from './durable-state.js';
 import { DurableStopError, executeDurableDiscovery, type SyntheticObserve, type SyntheticSend } from './durable-discovery.js';
 import { validateGeometry, type GeometryInput } from './index.js';
-import { createTraversal, type DiscoveryResult, type TraversalLimits } from './traversal.js';
+import { createTraversal, unresolvedSubmissionBlock, type DiscoveryResult, type TraversalLimits } from './traversal.js';
 
 export type OperatorConfig = { geometry: GeometryInput; limits: TraversalLimits };
 export type SyntheticFixture = {
@@ -14,7 +14,7 @@ export type SyntheticFixture = {
 };
 export type ParsedSyntheticFixture = SyntheticFixture & { identity: string };
 
-export type OperatorEligibility = { kind: 'submit' | 'observe-known-id' | 'parked-only-uncertainty' | 'refuse-unknown-id' | 'refuse-safe-retry' | 'recovery-pending' | 'global-gap' | 'paused' | 'cancelled' | 'submission-cap' | 'active-time-cap' | 'exhausted'; cellKey?: string; workId?: string; attemptId?: string; recoveryPending: boolean; globalGap: boolean };
+export type OperatorEligibility = { kind: 'submit' | 'observe-known-id' | 'submission-blocked' | 'parked-only-uncertainty' | 'refuse-unknown-id' | 'refuse-safe-retry' | 'recovery-pending' | 'global-gap' | 'paused' | 'cancelled' | 'submission-cap' | 'active-time-cap' | 'exhausted'; cellKey?: string; workId?: string; attemptId?: string; recoveryPending: boolean; globalGap: boolean };
 
 /** Core-aligned eligibility decision; it reads persisted state and never mutates it. */
 export function classifyOperatorEligibility(state: import('./traversal.js').TraversalState): OperatorEligibility {
@@ -26,6 +26,7 @@ export function classifyOperatorEligibility(state: import('./traversal.js').Trav
   if (state.cancelled) return decide({ kind: 'cancelled' });
   if (state.paused) return decide({ kind: 'paused' });
   if (state.recoveryPending) return decide({ kind: 'recovery-pending' });
+  if (unresolvedSubmissionBlock(state)) return decide({ kind: 'submission-blocked' });
 
   if (hasGlobalGap) return decide({ kind: 'global-gap' });
 
@@ -258,6 +259,8 @@ export function projectOperatorStatus(state: import('./traversal.js').TraversalS
   const staleOwnerWithoutCleanPause = owner.pid !== null && !owner.alive && !state.cleanPauseEvidence;
   const ownerInterrupted = owner.alive || staleOwnerWithoutCleanPause;
   const conditions = new Set<string>();
+  const submissionBlock = unresolvedSubmissionBlock(state);
+  if (submissionBlock) conditions.add(submissionBlock);
   if (state.blocked.length) conditions.add('cells');
   if (state.submissions >= state.limits.submissions) conditions.add('submissions');
   if (state.activeTime >= state.limits.activeTime) conditions.add('active_time');
@@ -277,14 +280,14 @@ export function projectOperatorStatus(state: import('./traversal.js').TraversalS
   const unresolvedGlobal = state.gaps.some(gap => gap.scope === 'global' && (gap.status ?? 'unresolved') === 'unresolved')
     || state.detailGaps?.some(gap => gap.status === 'unresolved')
     || state.detailWork?.some(work => ['reserved', 'dispatched', 'uncertain'].includes(work.status) && !work.attempts.at(-1)?.knownId);
-  const headline = conditions.has('recovery_pending') ? 'recovery_pending'
+  const headline = submissionBlock ?? (conditions.has('recovery_pending') ? 'recovery_pending'
     : unresolvedGlobal ? 'global_gap'
       : state.cancelled ? 'cancelled'
         : state.paused ? 'paused'
           : conditions.has('submissions') ? 'submissions'
             : conditions.has('active_time') ? 'active_time'
               : conditions.has('cells') ? 'cells'
-                : discoveryExhausted ? 'discovery_exhausted' : 'ready';
+                : discoveryExhausted ? 'discovery_exhausted' : 'ready');
   const outputState = state.recoveryPending || state.activeInterval === true || ownerInterrupted ? 'potentially_interrupted' : state.cancelled ? 'cancelled' : state.paused || (owner.pid !== null && !!state.cleanPauseEvidence) ? 'paused' : 'idle';
   return {
     version: 1, state: outputState, headline, conditions: sortedConditions,

@@ -18,7 +18,7 @@ export function createBrightDataHttpCandidate(key: string, timeoutMs: number, fe
         (async () => {
           const response = await fetchImpl(origin + path, { method, redirect: 'error', headers: { Authorization: `Bearer ${key}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }), signal: controller.signal });
           const retry = response.headers.get('retry-after');
-          const retryAfter = retry !== null && /^\d{1,9}$/.test(retry) ? retry : undefined;
+          const retryAfter = retry === null ? undefined : /^\d{1,9}$/.test(retry) ? retry : method === 'POST' && response.status === 202 ? 'unsupported' : undefined;
           // Never expose provider error bodies in diagnostics or persistence.
           const value: unknown = response.status === 200 || response.status === 202 ? await response.json() : null;
           return { status: response.status, body: value, ...(retryAfter === undefined ? {} : { retryAfter }) };

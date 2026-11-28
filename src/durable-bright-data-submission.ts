@@ -1,7 +1,7 @@
 import type { DurableState } from './durable-state.js';
 import { submitOnce, observeOnce, retrieveOnce, type SyntheticTransport, type HandoffBounds } from './bright-data-handoff.js';
 import { mapAdmittedDiscoveryRequest } from './bright-data-mapping.js';
-import { admitNextCell, reserveSubmission, dispatchSubmission, confirmNoSend, markUncertain, applyDiscoveryResult, type Attempt } from './traversal.js';
+import { admitNextCell, reserveSubmission, dispatchSubmission, confirmNoSend, markUncertain, applyDiscoveryResult, unresolvedSubmissionBlock, type Attempt } from './traversal.js';
 
 type Clock = { monotonicNow: () => number; wallNow?: () => number };
 const defaultClock: Clock = { monotonicNow: () => performance.now(), wallNow: () => Date.now() };
@@ -19,6 +19,8 @@ export async function runSyntheticBrightData(state: DurableState, transport: Syn
   state.providerBinding();
   for (;;) {
     const current = state.readTraversal();
+    const submissionBlock = unresolvedSubmissionBlock(current);
+    if (submissionBlock) return { reason: submissionBlock };
     if (current.recoveryPending || current.paused || current.cancelled || current.activeInterval) return { reason: 'unavailable' };
     if (current.detailGaps?.some(g => g.status === 'unresolved') || current.detailWork?.some(w => ['reserved', 'dispatched', 'uncertain'].includes(w.status) && !w.attempts.at(-1)?.knownId)) return { reason: 'gap' };
     // A crash can leave a durable dispatch without an acknowledgement. Never resend it.
@@ -46,6 +48,8 @@ export async function runSyntheticBrightData(state: DurableState, transport: Syn
     if (!current.queue.length && !Object.values(current.cells).some(c => c.outcome === 'running')) return { reason: 'exhausted' };
     await submitDurableBrightData(state, transport, bounds, clock);
     const after = state.readTraversal();
+    const submissionBlockAfter = unresolvedSubmissionBlock(after);
+    if (submissionBlockAfter) return { reason: submissionBlockAfter };
     if (after.gaps.some(g => g.status !== 'resolved' && g.status !== 'skipped')) return { reason: 'gap' };
     if (!after.attempts.some(a => a.status === 'observing') && after.attempts.at(-1)?.status !== 'observed') return { reason: 'unsupported-recovery' };
   }
@@ -56,6 +60,7 @@ export async function observeDurableBrightData(state: DurableState, transport: {
   if (!Number.isSafeInteger(bounds.maxObservations) || bounds.maxObservations < 1 || !Number.isFinite(bounds.observationDeadline)) throw new Error('Invalid observation bounds');
   const binding = state.providerBinding();
   const current = state.readTraversal();
+  if (unresolvedSubmissionBlock(current)) throw new Error('Submission is blocked');
   if (current.recoveryPending || current.paused || current.cancelled || current.activeInterval) throw new Error('Traversal is not available for observation');
   const eligible = current.attempts.filter(a => a.knownId && ((a.status === 'observing' && current.cells[a.cellKey]?.outcome === 'running') || (a.status === 'uncertain' && a.observationDisposition === 'stopped' && current.cells[a.cellKey]?.outcome === 'parked')));
   if (eligible.length !== 1) throw new Error('Exactly one acknowledged running attempt is required');
@@ -102,6 +107,7 @@ export async function observeDurableBrightData(state: DurableState, transport: {
 export async function submitDurableBrightData(state: DurableState, transport: Pick<SyntheticTransport, 'submit'>, bounds: HandoffBounds, clock: Clock = defaultClock): Promise<void> {
   const binding = state.providerBinding();
   let current = state.readTraversal();
+  if (unresolvedSubmissionBlock(current)) throw new Error('Submission is blocked');
   if (current.recoveryPending || current.paused || current.cancelled || current.activeInterval) throw new Error('Traversal is not available for submission');
   if (current.gaps.some(g => g.scope === 'global' && g.status !== 'resolved' && g.status !== 'skipped') || current.detailGaps?.some(g => g.status === 'unresolved') || current.detailWork?.some(w => ['reserved', 'dispatched', 'uncertain'].includes(w.status) && !w.attempts.at(-1)?.knownId)) throw new Error('Global uncertainty blocks submission');
   const started = performance.now();
@@ -136,7 +142,7 @@ export async function submitDurableBrightData(state: DurableState, transport: Pi
       const deadline = now + (result.retryAfterSeconds ?? 0) * 1000;
       const timing = result.retryAfterSeconds && Number.isSafeInteger(now) && now >= 0 && Number.isSafeInteger(deadline) ? { retryAfterNotBeforeEpochMs: deadline, retryAfterLastWallEpochMs: now } : {};
       state.transitionTraversal(s => {
-        const attempts = s.attempts.map(a => a.id === current.attempts.at(-1)!.id ? { ...a, knownId: result.id, status: 'observing' as const, ...(result.retryAfterSeconds === undefined ? {} : { retryAfterSeconds: result.retryAfterSeconds }), ...timing } : a);
+        const attempts = s.attempts.map(a => a.id === current.attempts.at(-1)!.id ? { ...a, knownId: result.id, status: 'observing' as const, ...(result.retryAfterSeconds === undefined ? {} : { retryAfterSeconds: result.retryAfterSeconds }), ...(result.gap === 'invalid-retry-after' ? { submissionBlockReason: 'invalid-retry-after' as const } : {}), ...timing } : a);
         const withId = { ...s, attempts };
         return result.gap ? markUncertain(withId, cell, 'isolated', result.id) : withId;
       });

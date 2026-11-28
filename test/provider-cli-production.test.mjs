@@ -120,3 +120,24 @@ test('provider confirmation gates credential reads, checkpoint and dispatch', ()
   assert.equal(readFileSync(reads,'utf8'),'read\n'); assert.ok(existsSync(checkpoint)); assert.ok(existsSync(calls));
  } finally {rmSync(dir,{recursive:true,force:true});}
 });
+
+test('guarded CLI persists unsupported submission retry instruction without exposing it or resending', () => {
+ const dir=mkdtempSync(join(tmpdir(),'provider-cli-unsupported-'));
+ try {
+  const checkpoint=join(dir,'checkpoint'), evidence=join(dir,'evidence'), calls=join(dir,'calls'), reads=join(dir,'reads');
+  const invocation={operation:'start',query:{keyword:'pizza',country:'GB'},geometry:{seed:{latitude:1,longitude:2},spacing:500,area:{type:'radius',radius:1000}},limits:{cells:1,submissions:1,activeTime:10000},account:'synthetic',dataset:'gd_m8ebnr0q2qlklc02fz',zoom:15,limitPerInput:20};
+  const writeEvidence=()=>{const doc={reference:'synthetic',date:'2020-01-01',validThrough:'2099-01-01',scope:'synthetic'}; const technical=method=>({...doc,attestation:{method,invocation:structuredClone(invocation)}}), commercial=()=>({...doc,attestation:{invocation:structuredClone(invocation),collection:true,storage:true,export:true}}); writeFileSync(evidence,JSON.stringify({evidence:{submission:technical('submission'),observation:technical('observation'),retrieval:technical('retrieval'),pricing:commercial(),rights:commercial()},estimate:{currency:'USD',amount:5,assumptions:'synthetic',uncertainty:'synthetic',pricingReference:'synthetic'}}));};
+  const env={...process.env,BRIGHT_DATA_API_KEY:'synthetic-key',SYNTHETIC_CALLS:calls,SYNTHETIC_CREDENTIAL_READS:reads,SYNTHETIC_SCENARIO:'unsupported-retry',NODE_OPTIONS:'--import ./test/helpers/provider-fetch-preload.mjs --import ./test/helpers/credential-read-preload.mjs'};
+  const run=args=>spawnSync('/usr/bin/python3',['test/helpers/provider-cli-pty.py','yes-success',process.execPath,'dist/cli.js',...args],{encoding:'utf8',timeout:15000,env});
+  const common=['--provider','bright-data','--checkpoint',checkpoint,'--evidence',evidence,'--account','synthetic','--dataset',invocation.dataset];
+  writeEvidence();
+  const started=run(['start',...common,'--zoom','15','--limit-per-input','20','--keyword','pizza','--country','GB','--lat','1','--lon','2','--spacing-m','500','--radius-m','1000','--cells','1','--submissions','1','--active-ms','10000']);
+  assert.equal(started.status,0,started.stderr+started.stdout); assert.match(started.stdout,/invalid-retry-after/); assert.doesNotMatch(started.stdout,/Wed, 21 Oct/);
+  const stored=logicalState(checkpoint).traversal[0].payload; assert.equal(stored.attempts[0].knownId,'synthetic-id'); assert.ok(!JSON.stringify(stored).includes('Wed, 21 Oct'));
+  const status=spawnSync(process.execPath,['dist/cli.js','status','--checkpoint',checkpoint],{encoding:'utf8',env});
+  assert.equal(status.status,0,status.stderr); assert.match(status.stdout,/invalid-retry-after/); assert.doesNotMatch(status.stdout,/Wed, 21 Oct/);
+  invocation.operation='resume'; writeEvidence();
+  const resumed=run(['resume',...common]); assert.equal(resumed.status,0,resumed.stderr+resumed.stdout); assert.match(resumed.stdout,/invalid-retry-after/); assert.doesNotMatch(resumed.stdout,/Wed, 21 Oct/);
+  assert.equal(readFileSync(calls,'utf8').trim().split('\n').length,1); assert.equal(readFileSync(reads,'utf8'),'read\nread\n');
+ } finally {rmSync(dir,{recursive:true,force:true});}
+});

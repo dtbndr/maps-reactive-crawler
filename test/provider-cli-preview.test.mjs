@@ -11,6 +11,17 @@ import { createTraversal, admitNextCell, reserveSubmission, markUncertain } from
 
 delete process.env.BRIGHT_DATA_API_KEY;
 
+function guardedSpawn(dir, command, args, options) {
+ const reads = join(dir, 'credential-reads'), calls = join(dir, 'network-calls');
+ rmSync(reads, {force:true}); rmSync(calls, {force:true});
+ const env = {...process.env, SYNTHETIC_CREDENTIAL_READS:reads, SYNTHETIC_CALLS:calls, NODE_OPTIONS:'--import ./test/helpers/provider-fetch-preload.mjs --import ./test/helpers/credential-read-preload.mjs'};
+ delete env.BRIGHT_DATA_API_KEY;
+ const result = spawnSync(command, args, {...options, env});
+ assert.equal(existsSync(calls), false, 'guard must not reach synthetic network');
+ assert.equal(existsSync(reads), args[1] === 'yes', 'only fresh affirmative confirmation may read credentials');
+ return result;
+}
+
 test('valid provider evidence reaches fail-closed terminal confirmation without creating checkpoint', () => {
  const dir = mkdtempSync(join(tmpdir(), 'cli-preview-'));
  try {
@@ -23,20 +34,20 @@ test('valid provider evidence reaches fail-closed terminal confirmation without 
   writeFileSync(evidence, JSON.stringify(record));
   const args = ['dist/cli.js','start','--provider','bright-data','--checkpoint',checkpoint,'--evidence',evidence,'--account','synthetic','--dataset','gd_m8ebnr0q2qlklc02fz','--zoom','15','--limit-per-input','20','--keyword','pizza','--country','GB','--lat','1','--lon','2','--spacing-m','500','--radius-m','1000','--cells','4','--submissions','3','--active-ms','1000'];
   const mismatchArgs = [...args]; mismatchArgs[mismatchArgs.indexOf('--dataset') + 1] = 'other';
-  const mismatch = spawnSync('/usr/bin/python3',['test/helpers/provider-cli-pty.py','expect-blocked',process.execPath,...mismatchArgs],{encoding:'utf8',timeout:15000});
+  const mismatch = guardedSpawn(dir, '/usr/bin/python3',['test/helpers/provider-cli-pty.py','expect-blocked',process.execPath,...mismatchArgs],{encoding:'utf8',timeout:15000});
   assert.equal(mismatch.status,0,mismatch.stderr + mismatch.stdout); assert.match(mismatch.stdout,/unsupported maps dataset/i); assert.doesNotMatch(mismatch.stdout,/READY: Type yes/); assert.equal(existsSync(checkpoint),false);
   for (const category of Object.keys(record.evidence)) for (const key of ['zoom','limitPerInput']) for (const omit of [true,false]) {
    const invalid = structuredClone(record); const attested = invalid.evidence[category].attestation.invocation;
    if (omit) delete attested[key]; else attested[key]++;
    writeFileSync(evidence,JSON.stringify(invalid));
-   const blocked = spawnSync('/usr/bin/python3',['test/helpers/provider-cli-pty.py','expect-blocked',process.execPath,...args],{encoding:'utf8',timeout:15000});
+   const blocked = guardedSpawn(dir, '/usr/bin/python3',['test/helpers/provider-cli-pty.py','expect-blocked',process.execPath,...args],{encoding:'utf8',timeout:15000});
    assert.equal(blocked.status,0,blocked.stderr + blocked.stdout); assert.match(blocked.stdout,/missing or invalid/i); assert.doesNotMatch(blocked.stdout,/READY: Type yes/); assert.equal(existsSync(checkpoint),false);
   }
   writeFileSync(evidence,JSON.stringify(record));
-  const result = spawnSync(process.execPath,args,{encoding:'utf8'});
+  const result = guardedSpawn(dir, process.execPath,args,{encoding:'utf8'});
   assert.equal(result.status,1); assert.match(result.stderr,/confirmation.*terminal/i); assert.equal(existsSync(checkpoint),false);
   for (const answer of ['yes', 'no']) {
-   const pty = spawnSync('/usr/bin/python3',['test/helpers/provider-cli-pty.py',answer,process.execPath,...args],{encoding:'utf8',timeout:15000});
+   const pty = guardedSpawn(dir, '/usr/bin/python3',['test/helpers/provider-cli-pty.py',answer,process.execPath,...args],{encoding:'utf8',timeout:15000});
    assert.equal(pty.status,0,pty.stderr + pty.stdout);
    assert.ok(pty.stdout.indexOf('"uncertainty": "may differ"') < pty.stdout.indexOf('READY: Type yes'));
    assert.match(pty.stdout,/"submissions": 3/); assert.match(pty.stdout,/Direct API/);
@@ -73,7 +84,7 @@ test('child PTY resume previews effective checkpoint and never changes logical s
   const args = ['dist/cli.js','resume','--provider','bright-data','--checkpoint',checkpoint,'--evidence',evidencePath,'--account','synthetic','--dataset','gd_m8ebnr0q2qlklc02fz','--submissions','9'];
   writeFileSync(evidencePath, JSON.stringify(record));
   for (const answer of ['yes','no','buffered-yes-then-no']) {
-   const pty = spawnSync('/usr/bin/python3',['test/helpers/provider-cli-pty.py',answer,process.execPath,...args],{encoding:'utf8',timeout:15000});
+   const pty = guardedSpawn(dir, '/usr/bin/python3',['test/helpers/provider-cli-pty.py',answer,process.execPath,...args],{encoding:'utf8',timeout:15000});
    assert.equal(pty.status,0,pty.stderr + pty.stdout);
    assert.match(pty.stdout, /"submissions": 9/); assert.match(pty.stdout, /"cells": 5/); assert.match(pty.stdout, /"activeTime": 10000/);
    assert.match(pty.stdout, /synthetic-job-id/);
@@ -81,18 +92,18 @@ test('child PTY resume previews effective checkpoint and never changes logical s
    assert.match(pty.stdout, answer === 'yes' ? /Missing BRIGHT_DATA_API_KEY/i : /declined or unavailable/i);
    assert.deepEqual(snapshot(),before);
   }
-  const nonTty = spawnSync(process.execPath,args,{encoding:'utf8',input:'yes\n'});
+  const nonTty = guardedSpawn(dir, process.execPath,args,{encoding:'utf8',input:'yes\n'});
   assert.equal(nonTty.status,1); assert.match(nonTty.stderr,/confirmation.*terminal/i); assert.deepEqual(snapshot(),before);
   for (const category of Object.keys(record.evidence)) for (const key of ['zoom','limitPerInput']) for (const omit of [true,false]) {
    const invalid = structuredClone(record); const attested = invalid.evidence[category].attestation.invocation;
    if (omit) delete attested[key]; else attested[key]++;
    writeFileSync(evidencePath,JSON.stringify(invalid));
-   const result = spawnSync('/usr/bin/python3',['test/helpers/provider-cli-pty.py','expect-blocked',process.execPath,...args],{encoding:'utf8',timeout:15000});
+   const result = guardedSpawn(dir, '/usr/bin/python3',['test/helpers/provider-cli-pty.py','expect-blocked',process.execPath,...args],{encoding:'utf8',timeout:15000});
    assert.equal(result.status,0,result.stderr + result.stdout); assert.match(result.stdout,/missing or invalid/i); assert.doesNotMatch(result.stdout,/READY: Type yes/); assert.deepEqual(snapshot(),before);
   }
   for (const invalid of [{...record,evidence:{}},{...record,estimate:undefined}]) {
    writeFileSync(evidencePath,JSON.stringify(invalid));
-   const result = spawnSync('/usr/bin/python3',['test/helpers/provider-cli-pty.py','expect-blocked',process.execPath,...args],{encoding:'utf8',timeout:15000});
+   const result = guardedSpawn(dir, '/usr/bin/python3',['test/helpers/provider-cli-pty.py','expect-blocked',process.execPath,...args],{encoding:'utf8',timeout:15000});
    assert.equal(result.status,0,result.stderr + result.stdout); assert.match(result.stdout,/missing or invalid/i); assert.doesNotMatch(result.stdout,/READY: Type yes/); assert.deepEqual(snapshot(),before);
   }
  } finally { rmSync(dir,{recursive:true,force:true}); }

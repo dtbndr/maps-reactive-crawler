@@ -21,3 +21,12 @@ test('timeout aborts and diagnostics never expose credentials or provider errors
  await assert.rejects(broken.submit(request), e=>!e.message.includes('fake-key') && !e.message.includes('provider response'));
  const http=createBrightDataHttpCandidate('fake-key',100,async()=>response({error:'fake-key'},401)); assert.deepEqual(await http.submit(request),{status:401,body:null,retryAfter:'10'});
 });
+
+test('unsupported submission retry-after survives adapter as a safe classification, not raw text', async () => {
+ const raw = 'Wed, 21 Oct 2015 07:28:00 GMT';
+ const t = createBrightDataHttpCandidate('synthetic-key', 1000, async () => new Response(JSON.stringify({snapshot_id:'known'}), {status:202,headers:{'retry-after':raw}}));
+ const { mapSubmitResponse } = await import('../dist/bright-data-mapping.js');
+ const response = await t.submit(request);
+ assert.equal(mapSubmitResponse(response.status, response.body, response.retryAfter).retryAfterInvalid, true);
+ assert.ok(!JSON.stringify(response).includes(raw));
+});

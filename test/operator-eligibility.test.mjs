@@ -173,3 +173,30 @@ test('fixture precheck looks up only selected eligible submission work', () => {
     assert.deepEqual(candidate, before);
   }
 });
+
+const unsupportedRetryState = () => state({
+  queue: ['1,0'], admitted: ['0,0'], cells: { '0,0': { outcome: 'parked' } },
+  attempts: [{ id: 'attempt-1', workId: 'work-1', cellKey: '0,0', status: 'uncertain', knownId: 'synthetic-id', observationDisposition: 'stopped', submissionBlockReason: 'invalid-retry-after' }],
+  gaps: [{ cellKey: '0,0', cause: 'uncertain', scope: 'isolated', status: 'unresolved' }]
+});
+test('unsupported retry instruction blocks known-ID eligibility even when other work is queued', () => {
+  const decision = operator.classifyOperatorEligibility(unsupportedRetryState());
+  assert.notEqual(decision.kind, 'observe-known-id');
+  assert.notEqual(decision.kind, 'submit');
+});
+test('unsupported retry instruction is visible in the v1 status without a ready headline', () => {
+  const status = operator.projectOperatorStatus(unsupportedRetryState());
+  assert.ok(status.conditions.includes('invalid-retry-after'));
+  assert.notEqual(status.headline, 'ready');
+});
+test('unsupported retry instruction never permits known-ID observation without queued work', () => {
+  const blocked = unsupportedRetryState(); blocked.queue = [];
+  assert.notEqual(operator.classifyOperatorEligibility(blocked).kind, 'observe-known-id');
+});
+test('unknown persisted submission block fails closed without exposing its value', () => {
+ const blocked = unsupportedRetryState(); blocked.attempts[0].submissionBlockReason = 'untrusted-provider-value';
+ assert.equal(operator.classifyOperatorEligibility(blocked).kind, 'submission-blocked');
+ const status = operator.projectOperatorStatus(blocked);
+ assert.equal(status.headline, 'unsupported-submission-state');
+ assert.ok(!JSON.stringify(status).includes('untrusted-provider-value'));
+});
