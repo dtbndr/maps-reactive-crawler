@@ -1,0 +1,50 @@
+# Bounded live discovery: Slice A evidence and blockers
+
+Date: 2026-11-28 (UTC). Scope: BYOK, one coordinate/cell/submission; public documentation only. No provider API, paid call, account access, credentials, detail lookup, geocoder, rights adjudication or behavior change. Research is not live-call or spend authorization. Separate approval for each remains necessary.
+
+## Ruling and priority
+
+**BLOCKED for runnable live readiness**, not for completion of this evidence slice. P1 supported-scenario harm: an operator can exceed an agreed wall deadline or unknowingly poll against an applicable instruction; account billing exposure is not bounded. The smallest safe current response is no live invocation; do not add untested controls or present example commands as safe. One cell cannot validate traversal, restart safety or coverage. Separate workstream slices own corrections and rehearsal; no architectural change is authorized here.
+
+## Sources checked 2026-11-28
+
+Public HTTPS GETs returned 200: [Maps discover-by-location](https://docs.brightdata.com/api-reference/scrapers/search-engines-apis/google-maps-discover-by-location), [scraper limits](https://docs.brightdata.com/products/scrapers/limits), [pricing](https://brightdata.com/pricing/web-scraper), and [detailed catalog](https://docs.brightdata.com/scrapers-full.json). These are mutable documentation, not provider-runtime evidence. The Maps page example uses `/datasets/v3/scrape`, dataset `gd_m8ebnr0q2qlklc02fz`, `type=discover_new&discover_by=location` and `limit_per_input`; source example is not a guarantee for every account. General limits says a scrape still running after one minute returns 202 and snapshot ID, with Retry-After indicating wait before polling; its 10 seconds is a contemporaneous example, not a general cadence. Prior source analysis and limitations: `docs/research/bright-data-mcp.md`.
+
+Pricing page presents a promotional general 'starts from' $0.75/1k records; it is not a Maps/account price, cap, or entitlement. The workstream's $1.50/1,000 estimate likewise is neither a quote nor cap. No account-specific pricing, currency ceiling, taxes, minimums, treatment of errors/empty/canceled jobs, or remote-work billing was available. Thus no safe monetary worst-case estimate or approved spend exists. Local abort does not cancel a remote job or prove billing stopped.
+
+## Fields and structural evidence
+
+`docs/workstreams/2026-11-27-bright-data-discovery/slices.md:24` reports one separately approved historical GB pizza observation: 202/ID, running then ready, ten records with name, place_id, lat/lon, business_details list and phone_number. It is not current schema or identity proof. The catalog's discovery declaration (see research handoff) is URL; current documentation and one historical richer response do not establish always-present fields.
+
+`src/bright-data-mapping.ts:mapResultsResponse` retains only nonempty name/place_id and optional valid paired numeric lat/lon; it rejects invalid/error entries, marks partial or at-limit as gap, and discards everything else. Proposed privacy-safe evidence: total array count; counts of records with present and expected-type name, place_id, lat/lon pair, URL, business_details (array), and phone_number (string), plus counts of error/invalid entries, never values, raw records, identifiers or phone numbers. Types beyond those stated are unknown and must be counted as other, not presumed absent. Checkpoint/export cannot reconstruct discarded fields. Both inline 200 (`submitOnce`) and snapshot 200 (`retrieveOnce`) pass records directly to mapping, so a tested, pre-mapping aggregate-only structural observer on both paths, with synthetic privacy tests and no schema/export change, is the smallest candidate correction. No such safe path currently exists; selected structural evidence is blocked. Slice B/C should not assume raw-payload capture is authorized.
+
+## Retry-After by operation/state
+
+| Response | Documentation / transport | Handoff / consequence |
+| --- | --- | --- |
+| Submit 202 | General scrape docs say wait before polling. HTTP candidate passes 1–9 decimal digits; other present forms become `unsupported` (including HTTP-date). | `mapSubmitResponse` preserves valid seconds or flags invalid; durable attempt records not-before and `retryReady` checks it, failing closed on invalid/missing clock evidence. Unsupported form blocks observation. Confirm real provider form and applicable semantics before use. |
+| Submit 200 inline | No applicable instruction established in sources surveyed; digit header survives transport, other forms discarded. | Inline mapping ignores header; no later polling for this result. Do not infer header absent or inapplicable generally. |
+| Submit 429/error | Applicability unknown; digit header may survive, nonnumeric discarded; body suppressed. | 429 becomes gap; other ambiguous submission failures become uncertain; stop, never resend unknown acceptance. No automatic continuation based on the discarded header. |
+| Progress 200 starting/running/ready | No applicable progress-header instruction established; digit header passed by transport, nonnumeric discarded. | `observeOnce` passes only status/body to mapping, discarding even numeric header. Running returns pending; ready immediately retrieves. An applicable instruction here cannot be observed/enforced and blocks live procedure. |
+| Progress 429/error | Applicability unknown; same header handling. | Gap/stop; no automatic retry. |
+| Retrieval 200 or 429/error | No applicable retrieval-header instruction established; same header handling. | `retrieveOnce` discards header, maps response or gap; stop on gap. An applicable instruction affecting any future request cannot be enforced. |
+
+Resolve with current provider documentation or provider confirmation without making a paid call. Do not assume unsupported or unobserved headers absent. If applicable beyond submission, propagate/classify and enforce them with synthetic tests; unsupported forms fail closed. Existing code does not establish safe later cadence across invocations.
+
+## Request envelope, cutoff, trace and admission
+
+A useful one-cell/one-submission policy is the agreed direction, not a runnable plan: no evidence-backed aggregate observation/retrieval counts, cadence, per-request and across-resume deadline, or currency ceiling has been approved. Therefore **no exact start/resume commands or executable allowance are supplied**; no invocation is admitted and no resume is safe under this report. Choosing arbitrary numerical values would misrepresent readiness.
+
+Actual CLI (`src/cli.ts`) hardcodes 75,000 ms request timeout and `maxObservations: 20`; `observeDurableBrightData` returns after the first running or ready progress result, and ready triggers one retrieval; a submission can be inline or acknowledged. The outer runner can proceed from submission into observation in the same invocation and can process further cells if limits permit. Consequently use entire possible invocation envelope, not just expected calls, when deriving bounds; count dispatched failures and late responses too. Aggregate observation and retrieval counters/cadence are not durably enforced across resumes. One cell and submission limits alone do not bound subsequent observations.
+
+The CLI waits for untimed `terminalPrompt`, then calculates `deadline = Date.now() + remaining activeTime`; prompt and inter-resume waits are excluded, and resume cannot lower `--active-ms`. Handoff (`src/bright-data-handoff.ts:bounded`) does check `activeUntil` immediately before dispatch and aborts locally at the deadline, but this is a newly computed invocation deadline, not the original aggregate wall cutoff. An admission check before confirmation or reliance on operator reaction cannot repair that. Candidate smallest tested correction: supply a durable, originally established absolute across-resume cutoff to the caller and take its minimum with the per-invocation deadline after confirmation, preserving it through the existing immediate pre-dispatch checks; clock rollback/unknown time must fail closed. Tests must cover delayed confirmation, resume, cutoff racing dispatch, and late response. Account for the fixed 75-second per-request envelope or explicitly test a smaller approved timeout; do not imply `--active-ms` changes it.
+
+Before any future admission, independently record original cutoff, conservative remaining request allowances and last-request timing; require that the entire worst-case request envelope and timing for that invocation fit. A privacy-safe trace must record invocation ID, operation, dispatch time, completion/timeout and status category, instruction presence/form, count and deadline decisions without keys, snapshot IDs or payloads. On interruption, ambiguous dispatch/count, uncertain timing/clock or missing trace, stop and do not resume unless remaining allowance and cadence/deadline are proven conservatively. Unknown acknowledgment must never be resubmitted. Existing CLI does not provide the necessary auditable trace or original cutoff, so these are requirements, not claims of present capability.
+
+## Offline verification and handoff
+
+- `mise exec -- npm run build`: passed.
+- `mise exec -- node --test test/bright-data-mapping.test.mjs test/bright-data-http-candidate.test.mjs test/bright-data-handoff.test.mjs test/bright-data-deadline-abort.test.mjs test/durable-bright-data-retry-after.test.mjs test/provider-cli.test.mjs`: 55 passed.
+- `mise exec -- npm run check`: passed, 565 tests; typecheck and build passed.
+- This evidence slice changes no runtime behavior. Tests are synthetic and do not establish live behavior.
+- Carry to slices B/C: preserve fresh confirmation and separate live/spend approvals; the approved rights-attestation removal is outside Slice A. Address confirmed applicable header handling, pre-mapping structural capture, original cutoff after prompt, per-invocation and across-resume envelope/trace with failure and late-response tests. Provider/account evidence and operator-approved bounds remain blockers, not inferred answers.
