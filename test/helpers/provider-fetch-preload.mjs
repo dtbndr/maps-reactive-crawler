@@ -1,6 +1,10 @@
 import { appendFileSync } from 'node:fs';
 globalThis.fetch = async (url, options) => {
   appendFileSync(process.env.SYNTHETIC_CALLS, JSON.stringify({url, method:options.method, body:options.body && JSON.parse(options.body)}) + '\n');
+  if (process.env.SYNTHETIC_SCENARIO === 'numeric-retry') {
+    if (options.method !== 'POST' || new URL(url).pathname !== '/datasets/v3/scrape') throw new Error('Unexpected synthetic request');
+    return new Response(JSON.stringify({snapshot_id:'synthetic-id'}), {status:202, headers:{'retry-after':'3600'}});
+  }
   if (process.env.SYNTHETIC_SCENARIO === 'unsupported-retry') {
     if (options.method !== 'POST') throw new Error('Unexpected synthetic observation');
     return new Response(JSON.stringify({snapshot_id:'synthetic-id'}), {status:202, headers:{'retry-after':'Wed, 21 Oct 2015 07:28:00 GMT'}});
