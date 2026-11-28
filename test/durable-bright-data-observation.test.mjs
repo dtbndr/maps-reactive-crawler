@@ -59,8 +59,13 @@ test('cutoff known ID resumes after reopen and budget increase without submissio
   }
 }));
 
-test('observation exhaustion parks durable ID with gap and no retrieval', async () => setup(async state => {
-  let calls = 0;
-  await observeDurableBrightData(state, { observe: async () => { calls++; return { status: 200, body: { status: 'running' } }; }, retrieve: async () => { throw Error('unexpected retrieval'); } }, { ...bounds(), maxObservations: 2, observationDeadline: Date.now() + 5000 });
-  assert.equal(calls, 2); const s = state.readTraversal(); assert.equal(s.attempts.at(-1).knownId, 'stored-id'); assert.equal(s.attempts.at(-1).status, 'uncertain'); assert.ok(s.gaps.some(g => g.status === 'unresolved'));
+
+for (const progress of ['starting', 'running']) test(`${progress} pauses after one observation without uncertainty`, async () => setup(async state => {
+  let calls = 0, retrieves = 0;
+  await observeDurableBrightData(state, { observe: async () => { calls++; return { status: 200, body: { status: progress } }; }, retrieve: async () => { retrieves++; throw Error('early retrieval'); } }, { ...bounds(), maxObservations: 3, observationDeadline: Date.now() + 5000 });
+  const s = state.readTraversal();
+  assert.equal(calls, 1); assert.equal(retrieves, 0); assert.equal(s.activeInterval, false);
+  assert.equal(s.attempts.at(-1).knownId, 'stored-id'); assert.equal(s.attempts.at(-1).status, 'observing');
+  assert.equal(s.gaps.filter(g => g.status === 'unresolved').length, 0);
+  assert.equal(s.candidates.length, 0); assert.equal(s.queue.length, 0);
 }));

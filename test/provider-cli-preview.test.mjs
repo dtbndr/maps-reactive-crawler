@@ -88,6 +88,8 @@ test('child PTY resume previews effective checkpoint and never changes logical s
    assert.equal(pty.status,0,pty.stderr + pty.stdout);
    assert.match(pty.stdout, /"submissions": 9/); assert.match(pty.stdout, /"cells": 5/); assert.match(pty.stdout, /"activeTime": 10000/);
    assert.match(pty.stdout, /synthetic-job-id/);
+   assert.match(pty.stdout, /Gaps are keyed by cell and cause, not attempt/);
+   assert.ok(pty.stdout.indexOf('Gaps are keyed by cell') < pty.stdout.indexOf('READY: Type yes'));
    assert.ok(pty.stdout.indexOf('synthetic-job-id') < pty.stdout.indexOf('READY: Type yes'));
    assert.match(pty.stdout, answer === 'yes' ? /Missing BRIGHT_DATA_API_KEY/i : /declined or unavailable/i);
    assert.deepEqual(snapshot(),before);

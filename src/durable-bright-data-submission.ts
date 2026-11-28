@@ -32,7 +32,7 @@ export async function runSyntheticBrightData(state: DurableState, transport: Syn
     if (current.activeTime >= current.limits.activeTime || Date.now() >= bounds.activeUntil || Date.now() >= bounds.observationDeadline) return { reason: 'active-or-observation-limit' };
     const outstanding = current.attempts.filter(a => a.status === 'observing' || (a.status === 'uncertain' && a.knownId && a.observationDisposition === 'stopped'));
     const gaps = current.gaps.filter(g => g.status !== 'resolved' && g.status !== 'skipped');
-    const resumable = outstanding.length === 1 && outstanding[0]!.status === 'uncertain' && gaps.every(g => g.cellKey === outstanding[0]!.cellKey && g.cause === 'uncertain' && g.scope === 'isolated');
+    const resumable = outstanding.length === 1 && outstanding[0]!.status === 'uncertain' && gaps.length === 1 && gaps[0]!.id === undefined && gaps[0]!.cellKey === outstanding[0]!.cellKey && gaps[0]!.cause === 'uncertain' && gaps[0]!.scope === 'isolated' && current.attempts.filter(a => a.cellKey === outstanding[0]!.cellKey).length === 1;
     if (gaps.length && !resumable) return { reason: 'gap' };
     if (outstanding.length > 1) return { reason: 'unsupported-recovery' };
     if (outstanding.length === 1) {
@@ -40,7 +40,7 @@ export async function runSyntheticBrightData(state: DurableState, transport: Syn
       await observeDurableBrightData(state, transport, bounds, clock);
       const observed = state.readTraversal();
       if (observed.gaps.some(g => g.status !== 'resolved' && g.status !== 'skipped')) return { reason: 'gap' };
-      if (observed.attempts.some(a => a.id === outstanding[0]!.id && a.status === 'observing')) return { reason: 'retry-after-pending' };
+      if (observed.attempts.some(a => a.id === outstanding[0]!.id && a.status === 'observing')) return { reason: 'observation-pending' };
       continue;
     }
     if (current.attempts.some(a => ['reserved', 'dispatched', 'uncertain'].includes(a.status))) return { reason: 'unsupported-recovery' };
@@ -66,6 +66,16 @@ export async function observeDurableBrightData(state: DurableState, transport: {
   if (eligible.length !== 1) throw new Error('Exactly one acknowledged running attempt is required');
   if (current.activeTime >= current.limits.activeTime) throw new Error('Active-time limit reached');
   const attempt = eligible[0], id = attempt.knownId!;
+  const staleGaps = current.gaps.filter(g => g.cellKey === attempt.cellKey && g.cause === 'uncertain' && g.scope === 'isolated' && g.status === 'unresolved');
+  if (attempt.status === 'uncertain' && (staleGaps.length !== 1 || staleGaps[0]!.id !== undefined || current.attempts.filter(a => a.cellKey === attempt.cellKey).length !== 1 || current.gaps.some(g => g.status !== 'resolved' && g.status !== 'skipped' && g !== staleGaps[0]))) throw new Error('Ambiguous observation recovery gap');
+  const removeStaleGap = (gaps: typeof current.gaps) => {
+    if (attempt.status !== 'uncertain') return gaps;
+    let removed = false;
+    return gaps.filter(g => {
+      if (!removed && g.cellKey === attempt.cellKey && g.cause === 'uncertain' && g.scope === 'isolated' && g.status === 'unresolved') { removed = true; return false; }
+      return true;
+    });
+  };
   if (!retryReady(state, attempt, clock)) return;
   const started = clock.monotonicNow();
   if (!Number.isFinite(started)) throw new Error('Invalid monotonic clock sample');
@@ -79,8 +89,11 @@ export async function observeDurableBrightData(state: DurableState, transport: {
   try {
     for (let count = 0; count < bounds.maxObservations; count++) {
       const progress = await observeOnce(transport, id, effective);
-      if (progress.kind === 'gap' || elapsed() >= remainingActive) break;
-      if (progress.state !== 'ready') continue;
+      if (progress.kind === 'gap' || elapsed() >= remainingActive || Date.now() >= deadline) break;
+      if (progress.state !== 'ready') {
+        if (attempt.status === 'uncertain') state.transitionTraversal(s => ({ ...s, gaps: removeStaleGap(s.gaps) }));
+        return;
+      }
       const result = await retrieveOnce(transport, id, binding.limitPerInput, effective);
       if (result.kind === 'gap' || elapsed() >= remainingActive || Date.now() >= deadline) break;
       // Partial results retain their observations but do not expand.
@@ -89,14 +102,14 @@ export async function observeDurableBrightData(state: DurableState, transport: {
         if (latest?.status !== 'observing' || latest.knownId !== id || s.paused || s.cancelled) throw new Error('Observation no longer applicable');
         const attempts = s.attempts.map(a => a.id === attempt.id ? { ...a, status: 'observed' as const } : a);
         const candidates = result.candidates.map(c => ({ id: c.placeId, name: c.name, ...(c.coordinates ? { coordinate: { latitude: c.coordinates.lat, longitude: c.coordinates.lon } } : {}) }));
-        return applyDiscoveryResult({ ...s, attempts, gaps: s.gaps.filter(g => !(g.cellKey === attempt.cellKey && g.cause === 'uncertain' && g.scope === 'isolated' && g.status === 'unresolved')) }, attempt.cellKey, candidates.length ? { status: result.gap ? 'partial' : 'success', candidates } : { status: 'empty' });
+        return applyDiscoveryResult({ ...s, attempts, gaps: removeStaleGap(s.gaps) }, attempt.cellKey, candidates.length ? { status: result.gap ? 'partial' : 'success', candidates } : { status: 'empty' });
       });
       return;
     }
     // Any elapsed local observation deadline is a bounded stop, not a remote cancellation.
     // The caller's deadline can precede activeDeadline by scheduling overhead.
     const stopped = elapsed() >= remainingActive || Date.now() >= deadline;
-    state.transitionTraversal(s => { const uncertain = markUncertain(s, attempt.cellKey, 'isolated', id); return stopped ? { ...uncertain, attempts: uncertain.attempts.map(a => a.id === attempt.id ? { ...a, observationDisposition: 'stopped' } : a) } : uncertain; });
+    state.transitionTraversal(s => { const uncertain = markUncertain({ ...s, gaps: removeStaleGap(s.gaps) }, attempt.cellKey, 'isolated', id); return stopped ? { ...uncertain, attempts: uncertain.attempts.map(a => a.id === attempt.id ? { ...a, observationDisposition: 'stopped' } : a) } : uncertain; });
   } finally {
     const spent = elapsed();
     state.transitionTraversal(s => ({ ...s, activeTime: s.activeTime + spent, activeInterval: false }));

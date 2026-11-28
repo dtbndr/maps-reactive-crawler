@@ -85,7 +85,12 @@ test('actual CLI resumes a bounded known-ID stop without resubmitting', () => {
   assert.equal(stopped.attempts[0].knownId,'synthetic-id'); assert.equal(stopped.attempts[0].observationDisposition,'stopped');
   assert.ok(stopped.gaps.some(g=>g.status==='unresolved' && g.cause==='uncertain' && g.scope==='isolated'));
   invocation.operation='resume'; invocation.limits.activeTime=10000; writeEvidence();
-  const resumed=run(['resume',...common,'--active-ms','10000'],'resume');
+  const pending=run(['resume',...common,'--active-ms','10000'],'pending');
+  assert.equal(pending.status,0,pending.stderr+pending.stdout); assert.match(pending.stdout,/"reason":"observation-pending"/);
+  const intermediate=logicalState(checkpoint).traversal[0].payload;
+  assert.equal(intermediate.attempts[0].knownId,'synthetic-id'); assert.equal(intermediate.attempts[0].status,'observing'); assert.equal(intermediate.activeInterval,false);
+  assert.equal(intermediate.gaps.filter(g=>g.status==='unresolved').length,0); assert.equal(intermediate.candidates.length,0); assert.equal(intermediate.attempts.length,1);
+  const resumed=run(['resume',...common],'resume');
   assert.equal(resumed.status,0,resumed.stderr+resumed.stdout); assert.match(resumed.stdout,/synthetic-id/); assert.match(resumed.stdout,/"operation": "resume"/);
   const final=logicalState(checkpoint).traversal[0].payload;
   assert.equal(final.attempts.length,1); assert.equal(final.attempts[0].knownId,'synthetic-id'); assert.equal(final.attempts[0].status,'observed');
@@ -93,7 +98,7 @@ test('actual CLI resumes a bounded known-ID stop without resubmitting', () => {
   assert.ok(final.detailWork.some(w=>final.candidates.some(c=>w.observationIds.includes(c.observationId))));
   assert.ok(!final.gaps.some(g=>g.status==='unresolved'));
   const requests=readFileSync(calls,'utf8').trim().split('\n').map(JSON.parse);
-  assert.deepEqual(requests.map(r=>[r.method,new URL(r.url).pathname]),[['POST','/datasets/v3/scrape'],['GET','/datasets/v3/progress/synthetic-id'],['GET','/datasets/v3/progress/synthetic-id'],['GET','/datasets/v3/snapshot/synthetic-id']]);
+  assert.deepEqual(requests.map(r=>[r.method,new URL(r.url).pathname]),[['POST','/datasets/v3/scrape'],['GET','/datasets/v3/progress/synthetic-id'],['GET','/datasets/v3/progress/synthetic-id'],['GET','/datasets/v3/progress/synthetic-id'],['GET','/datasets/v3/snapshot/synthetic-id']]);
  } finally {rmSync(dir,{recursive:true,force:true});}
 });
 

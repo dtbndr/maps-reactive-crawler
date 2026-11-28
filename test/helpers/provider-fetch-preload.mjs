@@ -10,7 +10,7 @@ globalThis.fetch = async (url, options) => {
     if (options.method === 'POST' && path === '/datasets/v3/scrape') return new Response(JSON.stringify({snapshot_id:'synthetic-id'}), {status:202});
     if (options.method === 'GET' && path === '/datasets/v3/progress/synthetic-id') {
       if (process.env.SYNTHETIC_PHASE === 'start') await new Promise(resolve => setTimeout(resolve, 4000));
-      return new Response(JSON.stringify({status:'ready'}), {status:200});
+      return new Response(JSON.stringify({status: process.env.SYNTHETIC_PHASE === 'pending' ? 'running' : 'ready'}), {status:200});
     }
     if (options.method === 'GET' && path === '/datasets/v3/snapshot/synthetic-id') return new Response(JSON.stringify([{name:'Synthetic place',place_id:'synthetic-place'}]), {status:200});
     throw new Error('Unexpected synthetic request');
