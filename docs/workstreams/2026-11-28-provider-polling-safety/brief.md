@@ -4,7 +4,7 @@
 **Status**: Planned
 
 ## Why
-The guarded discovery path can discard an unsupported submission retry instruction or poll running jobs back-to-back. This work makes both stops visible and recoverable without claiming live-provider validation.
+The guarded discovery path can discard an unsupported submission retry instruction or poll running jobs back-to-back. This work makes the unsupported-header block visible and the progress pause visible and resumable, without claiming live-provider validation.
 
 ## Happy path and acceptance boundary
 - An acknowledged submission with unsupported present `Retry-After` retains its ID and a safe visible reason; restart never observes, retrieves or resends that blocked attempt. Absent and supported numeric values retain existing behavior.
