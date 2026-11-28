@@ -1,7 +1,7 @@
 # Provider Polling Safety Workstream Brief
 
 **Date**: 2026-11-28
-**Status**: Planned
+**Status**: Approved
 
 ## Why
 The guarded discovery path can discard an unsupported submission retry instruction or poll running jobs back-to-back. This work makes the unsupported-header block visible and the progress pause visible and resumable, without claiming live-provider validation.
@@ -19,7 +19,7 @@ The guarded discovery path can discard an unsupported submission retry instructi
 - Explicitly include issues #4 and #5 despite P2 grading — the operator approved this bounded scope; acceptance gates remain separate from impact grades.
 
 ## Open questions
-- None for drafting; internal and opted-in external review and approval of this brief remain pending.
+- None for the approved workstream; live demonstration readiness remains separately gated.
 
 ## Final smoke checks
 - None. A live demonstration is outside this workstream and requires resolved blockers and separate authorization.
