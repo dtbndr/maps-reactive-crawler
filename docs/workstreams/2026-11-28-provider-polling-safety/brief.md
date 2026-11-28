@@ -1,5 +1,8 @@
 # Provider Polling Safety Workstream Brief
 
+**Scoped supersession:** The approved [bounded live discovery brief](../2026-11-28-bounded-live-discovery/brief.md) removes rights evidence/attestation as a gate for BYOK discovery preview and execution; the operator owns that rights relationship. Historical statements below, including live-readiness reassessment where present, are retained as historical context, not current discovery gate requirements. Technical and account-specific pricing evidence, fresh confirmation, and separate live-call and spend approvals remain required. Other geocoder, publication and data-rights boundaries are unchanged.
+
+
 **Date**: 2026-11-28
 **Status**: Done
 

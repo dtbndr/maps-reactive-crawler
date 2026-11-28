@@ -19,7 +19,6 @@ test('provider start and resume fail closed before checkpoint mutation', () => {
    assert.equal(result.stdout, '');
    assert.match(result.stderr, /contract.*lifecycle/i);
    assert.match(result.stderr, /pricing/i);
-   assert.match(result.stderr, /rights/i);
    assert.match(result.stderr, /confirmation/i);
    assert.match(result.stderr, /not implemented/i);
    assert.equal(existsSync(checkpoint), false);

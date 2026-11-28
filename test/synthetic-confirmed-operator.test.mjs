@@ -17,7 +17,7 @@ function evidence(invocation) {
  const doc = { reference: 'synthetic', date: '2000-01-01', validThrough: '2099-12-31', scope: 'synthetic' };
  const technical = method => ({ ...doc, attestation: { method, invocation } });
  const commercial = () => ({ ...doc, attestation: { invocation, collection: true, storage: true, export: true } });
- return { evidence: { submission: technical('submission'), observation: technical('observation'), retrieval: technical('retrieval'), pricing: commercial(), rights: commercial() }, estimate: { currency: 'USD', amount: 1, assumptions: 'synthetic', uncertainty: 'synthetic', pricingReference: 'synthetic' } };
+ return { evidence: { submission: technical('submission'), observation: technical('observation'), retrieval: technical('retrieval'), pricing: commercial() }, estimate: { currency: 'USD', amount: 1, assumptions: 'synthetic', uncertainty: 'synthetic', pricingReference: 'synthetic' } };
 }
 test('stale resume is rejected before owner mutation; fresh resume dispatches in ID order', async () => {
  const dir = mkdtempSync(join(tmpdir(), 'confirmed-resume-')); const checkpoint = join(dir, 'db');

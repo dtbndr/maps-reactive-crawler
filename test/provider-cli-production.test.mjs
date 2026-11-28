@@ -44,7 +44,7 @@ test('actual CLI affirmative start executes only downstream synthetic fetch', ()
   const invocation={operation:'start',query:{keyword:'pizza',country:'GB'},geometry:{seed:{latitude:1,longitude:2},spacing:500,area:{type:'radius',radius:1000}},limits:{cells:4,submissions:3,activeTime:10000},account:'synthetic',dataset:'gd_m8ebnr0q2qlklc02fz',zoom:15,limitPerInput:20};
   const doc={reference:'synthetic',date:'2020-01-01',validThrough:'2099-01-01',scope:'synthetic'};
   const technical=method=>({...doc,attestation:{method,invocation}}), commercial=()=>({...doc,attestation:{invocation,collection:true,storage:true,export:true}});
-  writeFileSync(evidence,JSON.stringify({evidence:{submission:technical('submission'),observation:technical('observation'),retrieval:technical('retrieval'),pricing:commercial(),rights:commercial()},estimate:{currency:'USD',amount:5,assumptions:'synthetic',uncertainty:'synthetic',pricingReference:'synthetic'}}));
+  writeFileSync(evidence,JSON.stringify({evidence:{submission:technical('submission'),observation:technical('observation'),retrieval:technical('retrieval'),pricing:commercial()},estimate:{currency:'USD',amount:5,assumptions:'synthetic',uncertainty:'synthetic',pricingReference:'synthetic'}}));
   const args=['dist/cli.js','start','--provider','bright-data','--checkpoint',checkpoint,'--evidence',evidence,'--account','synthetic','--dataset',invocation.dataset,'--zoom','15','--limit-per-input','20','--keyword','pizza','--country','GB','--lat','1','--lon','2','--spacing-m','500','--radius-m','1000','--cells','4','--submissions','3','--active-ms','10000'];
   const env={...process.env,BRIGHT_DATA_API_KEY:'synthetic-key',SYNTHETIC_CALLS:calls,NODE_OPTIONS:'--import ./test/helpers/provider-fetch-preload.mjs'};
   const pty=spawnSync('/usr/bin/python3',['test/helpers/provider-cli-pty.py','yes-success',process.execPath,...args],{encoding:'utf8',timeout:15000,env});
@@ -55,7 +55,7 @@ test('actual CLI affirmative start executes only downstream synthetic fetch', ()
   assert.equal(requests.length,1); assert.match(requests[0].url,/dataset_id=gd_m8ebnr0q2qlklc02fz/);
   assert.equal(requests[0].body.input[0].zoom_level,invocation.zoom); assert.equal(requests[0].body.limit_per_input,invocation.limitPerInput);
   invocation.operation='resume'; invocation.limits.submissions=4;
-  writeFileSync(evidence,JSON.stringify({evidence:{submission:technical('submission'),observation:technical('observation'),retrieval:technical('retrieval'),pricing:commercial(),rights:commercial()},estimate:{currency:'USD',amount:5,assumptions:'synthetic',uncertainty:'synthetic',pricingReference:'synthetic'}}));
+  writeFileSync(evidence,JSON.stringify({evidence:{submission:technical('submission'),observation:technical('observation'),retrieval:technical('retrieval'),pricing:commercial()},estimate:{currency:'USD',amount:5,assumptions:'synthetic',uncertainty:'synthetic',pricingReference:'synthetic'}}));
   const resume=['dist/cli.js','resume','--provider','bright-data','--checkpoint',checkpoint,'--evidence',evidence,'--account','synthetic','--dataset',invocation.dataset,'--submissions','4'];
   const beforeStale=logicalState(checkpoint);
   const stale=spawnSync('/usr/bin/python3',['test/helpers/provider-cli-pty.py','stale-yes',process.execPath,...resume],{encoding:'utf8',timeout:15000,env:{...env,SYNTHETIC_CHECKPOINT:checkpoint}});
@@ -74,7 +74,7 @@ test('actual CLI resumes a bounded known-ID stop without resubmitting', () => {
  try {
   const checkpoint=join(dir,'checkpoint'), evidence=join(dir,'evidence'), calls=join(dir,'calls');
   const invocation={operation:'start',query:{keyword:'pizza',country:'GB'},geometry:{seed:{latitude:1,longitude:2},spacing:500,area:{type:'radius',radius:1000}},limits:{cells:1,submissions:1,activeTime:2000},account:'synthetic',dataset:'gd_m8ebnr0q2qlklc02fz',zoom:15,limitPerInput:20};
-  const writeEvidence=()=>{ const doc={reference:'synthetic',date:'2020-01-01',validThrough:'2099-01-01',scope:'synthetic'}; const technical=method=>({...doc,attestation:{method,invocation}}), commercial=()=>({...doc,attestation:{invocation,collection:true,storage:true,export:true}}); writeFileSync(evidence,JSON.stringify({evidence:{submission:technical('submission'),observation:technical('observation'),retrieval:technical('retrieval'),pricing:commercial(),rights:commercial()},estimate:{currency:'USD',amount:5,assumptions:'synthetic',uncertainty:'synthetic',pricingReference:'synthetic'}})); };
+  const writeEvidence=()=>{ const doc={reference:'synthetic',date:'2020-01-01',validThrough:'2099-01-01',scope:'synthetic'}; const technical=method=>({...doc,attestation:{method,invocation}}), commercial=()=>({...doc,attestation:{invocation,collection:true,storage:true,export:true}}); writeFileSync(evidence,JSON.stringify({evidence:{submission:technical('submission'),observation:technical('observation'),retrieval:technical('retrieval'),pricing:commercial()},estimate:{currency:'USD',amount:5,assumptions:'synthetic',uncertainty:'synthetic',pricingReference:'synthetic'}})); };
   const env={...process.env,BRIGHT_DATA_API_KEY:'synthetic-key',SYNTHETIC_CALLS:calls,SYNTHETIC_SCENARIO:'known-id',NODE_OPTIONS:'--import ./test/helpers/provider-fetch-preload.mjs'};
   const run=(args,phase)=>spawnSync('/usr/bin/python3',['test/helpers/provider-cli-pty.py','yes-success',process.execPath,'dist/cli.js',...args],{encoding:'utf8',timeout:15000,env:{...env,SYNTHETIC_PHASE:phase}});
   const common=['--provider','bright-data','--checkpoint',checkpoint,'--evidence',evidence,'--account','synthetic','--dataset',invocation.dataset];
@@ -109,9 +109,17 @@ test('provider confirmation gates credential reads, checkpoint and dispatch', ()
   const invocation={operation:'start',query:{keyword:'pizza',country:'GB'},geometry:{seed:{latitude:1,longitude:2},spacing:500,area:{type:'radius',radius:1000}},limits:{cells:4,submissions:3,activeTime:10000},account:'synthetic',dataset:'gd_m8ebnr0q2qlklc02fz',zoom:15,limitPerInput:20};
   const doc={reference:'synthetic',date:'2020-01-01',validThrough:'2099-01-01',scope:'synthetic'};
   const technical=method=>({...doc,attestation:{method,invocation}}), commercial=()=>({...doc,attestation:{invocation,collection:true,storage:true,export:true}});
-  writeFileSync(evidence,JSON.stringify({evidence:{submission:technical('submission'),observation:technical('observation'),retrieval:technical('retrieval'),pricing:commercial(),rights:commercial()},estimate:{currency:'USD',amount:5,assumptions:'synthetic',uncertainty:'synthetic',pricingReference:'synthetic'}}));
+  writeFileSync(evidence,JSON.stringify({evidence:{submission:technical('submission'),observation:technical('observation'),retrieval:technical('retrieval'),pricing:commercial()},estimate:{currency:'USD',amount:5,assumptions:'synthetic',uncertainty:'synthetic',pricingReference:'synthetic'}}));
   const args=['dist/cli.js','start','--provider','bright-data','--checkpoint',checkpoint,'--evidence',evidence,'--account','synthetic','--dataset',invocation.dataset,'--zoom','15','--limit-per-input','20','--keyword','pizza','--country','GB','--lat','1','--lon','2','--spacing-m','500','--radius-m','1000','--cells','4','--submissions','3','--active-ms','10000'];
   const env={...process.env,BRIGHT_DATA_API_KEY:'synthetic-key',SYNTHETIC_CALLS:calls,SYNTHETIC_CREDENTIAL_READS:reads,NODE_OPTIONS:'--import ./test/helpers/provider-fetch-preload.mjs --import ./test/helpers/credential-read-preload.mjs'};
+  const validEvidence = readFileSync(evidence, 'utf8');
+  for (const category of ['submission', 'observation', 'retrieval', 'pricing']) {
+   const invalid = JSON.parse(validEvidence); delete invalid.evidence[category]; writeFileSync(evidence, JSON.stringify(invalid));
+   const blocked = spawnSync(process.execPath,args,{encoding:'utf8',timeout:15000,env,input:'yes\n'});
+   assert.equal(blocked.status,1); assert.match(blocked.stderr,new RegExp(category));
+   assert.equal(existsSync(reads),false); assert.equal(existsSync(checkpoint),false); assert.equal(existsSync(calls),false);
+  }
+  writeFileSync(evidence, validEvidence);
   const declined=spawnSync('/usr/bin/python3',['test/helpers/provider-cli-pty.py','no',process.execPath,...args],{encoding:'utf8',timeout:15000,env});
   assert.equal(declined.status,0,declined.stderr+declined.stdout);
   assertSeedBeforeConfirmation(declined.stdout);
@@ -123,6 +131,24 @@ test('provider confirmation gates credential reads, checkpoint and dispatch', ()
   const accepted=spawnSync('/usr/bin/python3',['test/helpers/provider-cli-pty.py','yes-success',process.execPath,...args],{encoding:'utf8',timeout:15000,env});
   assert.equal(accepted.status,0,accepted.stderr+accepted.stdout);
   assert.equal(readFileSync(reads,'utf8'),'read\n'); assert.ok(existsSync(checkpoint)); assert.ok(existsSync(calls));
+  invocation.operation='resume'; invocation.limits.submissions=4;
+  const resumeEvidence=JSON.parse(validEvidence);
+  for (const category of ['submission','observation','retrieval','pricing']) resumeEvidence.evidence[category].attestation.invocation=invocation;
+  const resumeArgs=['dist/cli.js','resume','--provider','bright-data','--checkpoint',checkpoint,'--evidence',evidence,'--account','synthetic','--dataset',invocation.dataset,'--submissions','4'];
+  const before=logicalState(checkpoint), beforeCalls=readFileSync(calls,'utf8'), beforeReads=readFileSync(reads,'utf8');
+  for (const category of ['submission','observation','retrieval','pricing']) {
+   const invalid=structuredClone(resumeEvidence); delete invalid.evidence[category]; writeFileSync(evidence,JSON.stringify(invalid));
+   const blocked=spawnSync(process.execPath,resumeArgs,{encoding:'utf8',timeout:15000,env,input:'yes\n'});
+   assert.equal(blocked.status,1); assert.match(blocked.stderr,new RegExp(category));
+   assert.deepEqual(logicalState(checkpoint),before); assert.equal(readFileSync(calls,'utf8'),beforeCalls); assert.equal(readFileSync(reads,'utf8'),beforeReads);
+  }
+  writeFileSync(evidence,JSON.stringify(resumeEvidence));
+  for (const mode of ['no','unavailable']) {
+   const blocked=mode==='no' ? spawnSync('/usr/bin/python3',['test/helpers/provider-cli-pty.py','no',process.execPath,...resumeArgs],{encoding:'utf8',timeout:15000,env}) : spawnSync(process.execPath,resumeArgs,{encoding:'utf8',timeout:15000,env,input:'yes\n'});
+   assert.match(blocked.stdout+blocked.stderr,/declined or unavailable/);
+   assert.deepEqual(logicalState(checkpoint),before); assert.equal(readFileSync(calls,'utf8'),beforeCalls); assert.equal(readFileSync(reads,'utf8'),beforeReads);
+  }
+
  } finally {rmSync(dir,{recursive:true,force:true});}
 });
 
@@ -131,7 +157,7 @@ test('guarded CLI exposes numeric submission retry delay without observing or re
  try {
   const checkpoint=join(dir,'checkpoint'), evidence=join(dir,'evidence'), calls=join(dir,'calls');
   const invocation={operation:'start',query:{keyword:'pizza',country:'GB'},geometry:{seed:{latitude:1,longitude:2},spacing:500,area:{type:'radius',radius:1000}},limits:{cells:1,submissions:1,activeTime:10000},account:'synthetic',dataset:'gd_m8ebnr0q2qlklc02fz',zoom:15,limitPerInput:20};
-  const writeEvidence=()=>{const doc={reference:'synthetic',date:'2020-01-01',validThrough:'2099-01-01',scope:'synthetic'}; const technical=method=>({...doc,attestation:{method,invocation:structuredClone(invocation)}}), commercial=()=>({...doc,attestation:{invocation:structuredClone(invocation),collection:true,storage:true,export:true}}); writeFileSync(evidence,JSON.stringify({evidence:{submission:technical('submission'),observation:technical('observation'),retrieval:technical('retrieval'),pricing:commercial(),rights:commercial()},estimate:{currency:'USD',amount:5,assumptions:'synthetic',uncertainty:'synthetic',pricingReference:'synthetic'}}));};
+  const writeEvidence=()=>{const doc={reference:'synthetic',date:'2020-01-01',validThrough:'2099-01-01',scope:'synthetic'}; const technical=method=>({...doc,attestation:{method,invocation:structuredClone(invocation)}}), commercial=()=>({...doc,attestation:{invocation:structuredClone(invocation),collection:true,storage:true,export:true}}); writeFileSync(evidence,JSON.stringify({evidence:{submission:technical('submission'),observation:technical('observation'),retrieval:technical('retrieval'),pricing:commercial()},estimate:{currency:'USD',amount:5,assumptions:'synthetic',uncertainty:'synthetic',pricingReference:'synthetic'}}));};
   const env={...process.env,BRIGHT_DATA_API_KEY:'synthetic-key',SYNTHETIC_CALLS:calls,SYNTHETIC_SCENARIO:'numeric-retry',NODE_OPTIONS:'--import ./test/helpers/provider-fetch-preload.mjs'};
   const run=args=>spawnSync('/usr/bin/python3',['test/helpers/provider-cli-pty.py','yes-success',process.execPath,'dist/cli.js',...args],{encoding:'utf8',timeout:15000,env});
   const common=['--provider','bright-data','--checkpoint',checkpoint,'--evidence',evidence,'--account','synthetic','--dataset',invocation.dataset];
@@ -151,7 +177,7 @@ test('guarded CLI persists unsupported submission retry instruction without expo
  try {
   const checkpoint=join(dir,'checkpoint'), evidence=join(dir,'evidence'), calls=join(dir,'calls'), reads=join(dir,'reads');
   const invocation={operation:'start',query:{keyword:'pizza',country:'GB'},geometry:{seed:{latitude:1,longitude:2},spacing:500,area:{type:'radius',radius:1000}},limits:{cells:1,submissions:1,activeTime:10000},account:'synthetic',dataset:'gd_m8ebnr0q2qlklc02fz',zoom:15,limitPerInput:20};
-  const writeEvidence=()=>{const doc={reference:'synthetic',date:'2020-01-01',validThrough:'2099-01-01',scope:'synthetic'}; const technical=method=>({...doc,attestation:{method,invocation:structuredClone(invocation)}}), commercial=()=>({...doc,attestation:{invocation:structuredClone(invocation),collection:true,storage:true,export:true}}); writeFileSync(evidence,JSON.stringify({evidence:{submission:technical('submission'),observation:technical('observation'),retrieval:technical('retrieval'),pricing:commercial(),rights:commercial()},estimate:{currency:'USD',amount:5,assumptions:'synthetic',uncertainty:'synthetic',pricingReference:'synthetic'}}));};
+  const writeEvidence=()=>{const doc={reference:'synthetic',date:'2020-01-01',validThrough:'2099-01-01',scope:'synthetic'}; const technical=method=>({...doc,attestation:{method,invocation:structuredClone(invocation)}}), commercial=()=>({...doc,attestation:{invocation:structuredClone(invocation),collection:true,storage:true,export:true}}); writeFileSync(evidence,JSON.stringify({evidence:{submission:technical('submission'),observation:technical('observation'),retrieval:technical('retrieval'),pricing:commercial()},estimate:{currency:'USD',amount:5,assumptions:'synthetic',uncertainty:'synthetic',pricingReference:'synthetic'}}));};
   const env={...process.env,BRIGHT_DATA_API_KEY:'synthetic-key',SYNTHETIC_CALLS:calls,SYNTHETIC_CREDENTIAL_READS:reads,SYNTHETIC_SCENARIO:'unsupported-retry',NODE_OPTIONS:'--import ./test/helpers/provider-fetch-preload.mjs --import ./test/helpers/credential-read-preload.mjs'};
   const run=args=>spawnSync('/usr/bin/python3',['test/helpers/provider-cli-pty.py','yes-success',process.execPath,'dist/cli.js',...args],{encoding:'utf8',timeout:15000,env});
   const common=['--provider','bright-data','--checkpoint',checkpoint,'--evidence',evidence,'--account','synthetic','--dataset',invocation.dataset];

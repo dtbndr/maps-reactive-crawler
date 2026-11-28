@@ -1,5 +1,8 @@
 # Milestone 3 — Provider and location integrations
 
+**Scoped supersession:** The approved [bounded live discovery brief](../workstreams/2026-11-28-bounded-live-discovery/brief.md) removes rights evidence/attestation as a gate for BYOK discovery preview and execution; the operator owns that rights relationship. Historical statements below, including live-readiness reassessment where present, are retained as historical context, not current discovery gate requirements. Technical and account-specific pricing evidence, fresh confirmation, and separate live-call and spend approvals remain required. Other geocoder, publication and data-rights boundaries are unchanged.
+
+
 - Implement the verified Bright Data integration and geocoder; use operator-provided credentials and redact secrets from errors and logs.
 - Handle provider polling, bounded retries, rate limits and recovery according to verified contracts; document direct API notice and optional agentic MCP support.
 - Perform one bounded live test only after explicit authorization and report cost and limitations.
