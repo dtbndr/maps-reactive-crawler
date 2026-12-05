@@ -1,5 +1,6 @@
 /.memory/
 /.worktrees/
+.solopowers/
 node_modules/
 dist/
 .env

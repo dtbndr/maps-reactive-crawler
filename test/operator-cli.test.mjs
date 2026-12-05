@@ -1,5 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { runCli } from '../dist/cli.js';
 
 const startArgs = ['start', '--checkpoint', 'local.db', '--fixture', 'fixture.json', '--lat', '-34.5', '--lon', '-58.4', '--spacing-m', '100', '--radius-m', '500', '--cells', '10', '--submissions', '2', '--active-ms', '1000'];
@@ -77,4 +81,82 @@ test('cancel routes checkpoint and emits returned result', async () => {
   assert.equal(result.code, 0);
   assert.ok(result.stdout, 'successful cancel must emit the returned result');
   assert.deepEqual(JSON.parse(result.stdout), { command: 'cancel', checkpoint: 'local.db' });
+});
+
+test('package.json defines description, license, repository, and preserves private: true', () => {
+  const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
+  assert.equal(pkg.private, true);
+  assert.deepEqual(
+    {
+      hasDescription: typeof pkg.description === 'string' && pkg.description.trim().length > 0,
+      license: pkg.license,
+      repository: pkg.repository,
+    },
+    {
+      hasDescription: true,
+      license: 'MIT',
+      repository: 'git+https://github.com/dtbndr/maps-reactive-crawler.git',
+    },
+  );
+});
+
+test('package.json exposes maps-reactive-crawler bin pointing to ./dist/cli.js', () => {
+  const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
+  assert.deepEqual(pkg.bin, { 'maps-reactive-crawler': './dist/cli.js' });
+});
+
+test('package.json check script runs typecheck, then build, then test', () => {
+  const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
+  assert.equal(pkg.scripts.check, 'npm run typecheck && npm run build && npm test');
+});
+
+test('built dist/cli.js starts with #!/usr/bin/env node shebang', () => {
+  const firstLine = readFileSync('dist/cli.js', 'utf8').split('\n', 1)[0];
+  assert.equal(firstLine, '#!/usr/bin/env node');
+});
+
+test('built dist/cli.js has executable mode 0o755', () => {
+  const mode = statSync('dist/cli.js').mode & 0o777;
+  assert.equal(mode, 0o755);
+});
+
+test('bare node dist/cli.js invocation exits 1 with missing-command diagnostic', () => {
+  const result = spawnSync(process.execPath, ['dist/cli.js'], { encoding: 'utf8', timeout: 15000 });
+  assert.equal(result.status, 1);
+  assert.equal(result.stdout, '');
+  assert.match(result.stderr, /Expected command:/);
+});
+
+function runSymlinkedCli(prefix, invokeWithNode) {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  try {
+    const symlinkPath = join(dir, 'maps-reactive-crawler');
+    const fixturePath = join(dir, 'location-fixture.json');
+    symlinkSync(resolve('dist/cli.js'), symlinkPath);
+    writeFileSync(fixturePath, JSON.stringify({
+      candidates: [{ label: 'Synthetic Place', country: 'GB', latitude: 51.5, longitude: -0.1 }],
+      attribution: 'Synthetic source',
+    }));
+    const cliArgs = ['location', '--text', 'place', '--country', 'GB', '--fixture', fixturePath];
+    const result = invokeWithNode
+      ? spawnSync(process.execPath, [symlinkPath, ...cliArgs], { encoding: 'utf8', timeout: 15000 })
+      : spawnSync(symlinkPath, cliArgs, { encoding: 'utf8', timeout: 15000 });
+    assert.equal(result.status, 0, result.error?.message ?? result.stderr);
+    assert.notEqual(result.stdout.trim(), '', 'symlinked CLI must execute and emit stdout');
+    assert.deepEqual(JSON.parse(result.stdout), {
+      country: 'GB',
+      attribution: 'Synthetic source',
+      candidates: [{ index: 1, label: 'Synthetic Place', country: 'GB', latitude: 51.5, longitude: -0.1 }],
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test('invoking dist/cli.js via node through a symlink executes the CLI entrypoint', () => {
+  runSymlinkedCli('cli-symlink-node-', true);
+});
+
+test('executing a symlink to dist/cli.js directly via bin shebang exits 0 on synthetic location fixture', () => {
+  runSymlinkedCli('cli-symlink-bin-', false);
 });
