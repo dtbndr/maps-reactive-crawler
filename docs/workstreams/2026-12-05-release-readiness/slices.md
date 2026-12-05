@@ -7,7 +7,7 @@ Complete the remaining offline Milestone 4 release-readiness work for v0.1.0: ad
 
 ## Scope
 **In scope**
-- `src/cli.ts` shebang (`#!/usr/bin/env node`) and `package.json` metadata (`bin`, `description`, `license`, `repository`) while retaining `"private": true`, `files`, `exports`, and `engines`.
+- `src/cli.ts` shebang (`#!/usr/bin/env node`), symlink-safe `realpathSync` entrypoint guard, and `package.json` metadata (`bin`, `description`, `license`, `repository`, `build` chmod on `dist/cli.js`, and `check` script ordering `typecheck && build && test`) while retaining `"private": true`, `files`, `exports`, and `engines`.
 - `.gitignore` update to ignore `.solopowers/`.
 - Offline read-only audit of tracked files, fixtures, docs, git history, `package.json`, `package-lock.json`, `LICENSE`, `CODE_OF_CONDUCT.md`, and Nominatim/Bright Data attribution & collected-data restrictions, plus fixes for any evidenced P0/P1 findings.
 - Final documentation pass across `README.md`, `CONTRIBUTING.md`, `SECURITY.md`, `docs/roadmap.md`, and `docs/milestones/04-release-readiness.md`.
@@ -21,8 +21,8 @@ Complete the remaining offline Milestone 4 release-readiness work for v0.1.0: ad
 - Multi-cell live traversal, live recovery, or returned-place filtering implementation.
 
 ## Key files
-- `package.json` (`maps-reactive-crawler`): add `bin`, `description`, `license`, and `repository` metadata while preserving `private: true`, `files`, `exports`, and `engines`.
-- `src/cli.ts` (`maps-reactive-crawler`): add `#!/usr/bin/env node` shebang at line 1 so `dist/cli.js` is directly executable via `bin`.
+- `package.json` (`maps-reactive-crawler`): add `bin`, `description`, `license`, and `repository` metadata, `chmodSync('dist/cli.js', 0o755)` in `build`, and reorder `check` to `typecheck && npm run build && npm test` while preserving `private: true`, `files`, `exports`, and `engines`.
+- `src/cli.ts` (`maps-reactive-crawler`): add `#!/usr/bin/env node` shebang at line 1 and resolve `process.argv[1]` with `realpathSync` in the entrypoint guard so symlinked `bin` invocations execute instead of silently exiting.
 - `.gitignore` (`maps-reactive-crawler`): ignore `.solopowers/` local workstream artifacts.
 - `package-lock.json` (`maps-reactive-crawler`): verify dependency tree and licenses (`typescript` dev-only, zero runtime dependencies).
 - `README.md` (`maps-reactive-crawler`): reconcile opening status with 2026-12-05 bounded one-cell live run, add Git-only/local installation, `bin` CLI usage, and `src/index.ts` library usage snippet while preserving safety/coverage/attribution caveats.
@@ -81,28 +81,28 @@ Run all applicable commands before final handoff and record exact commands/resul
 
 ### Slice A: Package metadata and CLI bin entry
 
-**Goal**: Make the built CLI directly executable via `package.json` `bin`, populate required `package.json` metadata (`description`, `license`, `repository`) while keeping `"private": true`, and ignore `.solopowers/` in `.gitignore`.
+**Goal**: Make the built CLI directly executable via `package.json` `bin` (including symlinked `bin` invocations), fix `npm run check` build-before-test ordering for clean Git checkouts, populate required `package.json` metadata (`description`, `license`, `repository`) while keeping `"private": true`, and ignore `.solopowers/` in `.gitignore`.
 
 #### Tasks
 
 **`src/cli.ts`, `package.json`, `.gitignore`, `test/operator-cli.test.mjs`**
-- [ ] Establish meaningful RED before editing: add or run a check verifying `package.json` `bin` (`maps-reactive-crawler` -> `./dist/cli.js`), `description`, `license`, `repository`, and `dist/cli.js` starting with `#!/usr/bin/env node` (fails before edits).
-- [ ] Run focused check (`mise exec -- node --test test/operator-cli.test.mjs`) and record RED output.
-- [ ] Add `#!/usr/bin/env node` as line 1 of `src/cli.ts`.
-- [ ] Update `package.json` to add `"description"`, `"license": "MIT"`, `"repository": "git+https://github.com/dtbndr/maps-reactive-crawler.git"`, and `"bin": { "maps-reactive-crawler": "./dist/cli.js" }` while keeping `"private": true`, `"files"`, `"exports"`, and `"engines"`.
+- [ ] Establish meaningful RED before editing: add a test in `test/operator-cli.test.mjs` verifying `package.json` `bin` (`maps-reactive-crawler` -> `./dist/cli.js`), `description`, `license`, `repository`, `dist/cli.js` starting with `#!/usr/bin/env node`, and CLI execution when invoked via a symlink to `dist/cli.js` (fails before edits).
+- [ ] Run focused check (`mise exec -- npm run build && mise exec -- node --test test/operator-cli.test.mjs`) and record RED output.
+- [ ] Add `#!/usr/bin/env node` as line 1 of `src/cli.ts`, and update the entrypoint guard in `src/cli.ts` to resolve `process.argv[1]` with `realpathSync` before comparing against `import.meta.url` so symlinked `bin` calls execute.
+- [ ] Update `package.json` to add `"description"`, `"license": "MIT"`, `"repository": "git+https://github.com/dtbndr/maps-reactive-crawler.git"`, `"bin": { "maps-reactive-crawler": "./dist/cli.js" }`, `chmodSync('dist/cli.js', 0o755)` in `build`, and reorder `"check"` to `"npm run typecheck && npm run build && npm test"` while keeping `"private": true`, `"files"`, `"exports"`, and `"engines"`. Do not regenerate `package-lock.json` for metadata-only edits.
 - [ ] Add `.solopowers/` to `.gitignore` if not already ignored.
-- [ ] Run `mise exec -- npm run check`, `mise exec -- npm pack --dry-run`, and `mise exec -- node dist/cli.js` (and/or `location` with a synthetic fixture) to verify zero unintended packed files and clean CLI execution.
+- [ ] Run `mise exec -- npm run check`, `mise exec -- npm pack --dry-run`, and `mise exec -- node dist/cli.js` (plus `./dist/cli.js`) to verify zero unintended packed files and clean CLI execution.
 - [ ] Commit Slice A changes only after implementation and verification pass.
 
 #### Watch out
-- Verify `tsc` preserves `#!/usr/bin/env node` at line 1 of `dist/cli.js` after `npm run build`.
+- Verify `tsc` preserves `#!/usr/bin/env node` at line 1 of `dist/cli.js` after `npm run build` and `dist/cli.js` has executable mode `0o755`.
 - Ensure `npm pack --dry-run` contains only `dist/**/*.js`, `dist/**/*.d.ts`, `README.md`, `LICENSE`, and `package.json` — no `.env`, `*.db`/`*.sqlite`, `.solopowers/`, or scratch files.
 - Keep `"private": true` untouched.
 
 #### Verification
-- `mise exec -- npm run check`
+- `mise exec -- npm run check` (runs `typecheck`, then `build`, then `test`)
 - `mise exec -- npm pack --dry-run`
-- `mise exec -- node dist/cli.js` (exits cleanly with usage/help or deterministic error without requiring credentials)
+- `mise exec -- node dist/cli.js` and `./dist/cli.js` (exits cleanly with usage/help or deterministic error without requiring credentials)
 
 #### Carry-forward
 - `package.json` metadata, `bin` entry (`maps-reactive-crawler`), `dist/cli.js` shebang, and `.gitignore` entry for `.solopowers/` are in place for Slice B audit and Slice C docs.
@@ -146,7 +146,7 @@ Run all applicable commands before final handoff and record exact commands/resul
 **`README.md`, `CONTRIBUTING.md`, `SECURITY.md`, `docs/roadmap.md`, `docs/milestones/04-release-readiness.md`**
 - [ ] Update `README.md`:
   - Reconcile the opening paragraph with the 2026-12-05 bounded one-cell live Nominatim + Bright Data run (`docs/research/bounded-live-discovery-observation.md`) while explicitly stating multi-cell live traversal, live recovery, and returned-place filtering remain unvalidated.
-  - Finalize Git-only/local installation and `bin` CLI usage (`maps-reactive-crawler` / `npx maps-reactive-crawler` / `node dist/cli.js`).
+  - Finalize Git-only/local installation and `bin` CLI usage (`mise exec -- node dist/cli.js`, `./dist/cli.js`, or `npm link` -> `maps-reactive-crawler`; do not document `npx maps-reactive-crawler` for the `"private": true` checkout).
   - Add a concise TypeScript library usage snippet matching actual `src/index.ts` exports (`start`, `resume`, `status`, `exportResults`, `cancel`, geometry helpers).
   - Preserve all safety, coverage, attribution, and collected-data caveats.
 - [ ] Review and update `CONTRIBUTING.md`, `SECURITY.md`, `docs/roadmap.md`, and `docs/milestones/04-release-readiness.md` for accuracy, Milestone 4 exit status, and consistent reporting/contribution guidance.
