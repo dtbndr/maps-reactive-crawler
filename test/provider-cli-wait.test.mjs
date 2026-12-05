@@ -75,7 +75,7 @@ test('start --confirm --wait sleeps through a one second Retry-After and complet
     assert.equal(result.status, 0, result.stderr + result.stdout);
     assert.deepEqual(requestsOf(result.calls).map(r => [r.method, new URL(r.url).pathname]), [['POST', '/datasets/v3/scrape'], ['GET', '/datasets/v3/progress/synthetic-id'], ['GET', '/datasets/v3/snapshot/synthetic-id']]);
     const output = JSON.parse(result.stdout);
-    assert.equal(output.reason, 'exhausted');
+    assert.equal(output.reason, 'submission-limit');
     assert.ok(result.elapsed >= 900, `waited ${result.elapsed} ms`); assert.ok(result.elapsed < 6000, `took ${result.elapsed} ms`);
     assert.doesNotMatch(result.stdout + result.stderr, /synthetic-key/);
   } finally { rmSync(dir, { recursive: true, force: true }); }

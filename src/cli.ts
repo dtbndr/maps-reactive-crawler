@@ -121,8 +121,9 @@ async function providerPreview(args: string[], io: CliIo): Promise<number> {
   for (let i = 0; i < tokens.length;) {
     const flag = tokens[i]!;
     if (flag === '--evidence') throw new Error(EVIDENCE_REMOVED);
-    if (flag === '--preview' || flag === '--confirm') {
+    if (flag === '--preview' || flag === '--confirm' || flag === '--wait') {
       if (booleans.has(flag)) throw new Error(`Duplicate option: ${flag}`);
+      if (tokens[i + 1] !== undefined && !tokens[i + 1]!.startsWith('--')) throw new Error(`Boolean option ${flag} does not take a value: ${tokens[i + 1]}`);
       booleans.add(flag); i += 1; continue;
     }
     const value = tokens[i + 1];
@@ -154,7 +155,7 @@ async function providerPreview(args: string[], io: CliIo): Promise<number> {
     geometry = resumeDetails.geometry; limits = resumeDetails.limits;
     binding = resumeDetails.binding;
   }
-  const preview = previewProviderInvocation({ invocation: { operation: command, query: { keyword: binding.keyword, country: binding.country }, geometry, limits, account, dataset, zoom: binding.zoom, limitPerInput: binding.limitPerInput }, submissionsUsed: resumeDetails?.submissionsUsed ?? 0, inFlightObservations: resumeDetails?.inFlightObservations ?? 0 });
+  const preview = previewProviderInvocation({ invocation: { operation: command, query: { keyword: binding.keyword, country: binding.country }, geometry, limits, account, dataset, zoom: binding.zoom, limitPerInput: binding.limitPerInput }, submissionsUsed: resumeDetails?.submissionsUsed ?? 0, inFlightObservations: resumeDetails?.inFlightObservations ?? 0, wait: booleans.has('--wait') });
   if (preview.kind === 'blocked') throw new Error(preview.reason);
   const display = JSON.stringify({ ...preview, ...(resumeDetails ? { resume: resumeDetails, ...(resumeDetails.gaps.some(g => g.status !== 'resolved' && g.status !== 'skipped') ? { gapWarning: 'Gaps are keyed by cell and cause, not attempt; ambiguous recovery remains blocked.' } : {}) } : {}) }, null, 2);
   if (booleans.has('--preview')) { io.stdout(`${display}\n`); return 0; }
@@ -173,7 +174,7 @@ async function providerPreview(args: string[], io: CliIo): Promise<number> {
     const now = Date.now();
     const deadline = now + Math.max(0, limits.activeTime - state.readTraversal().activeTime);
     const transport = createBrightDataHttpCandidate(key, PROVIDER_REQUEST_MILLISECONDS);
-    const outcome = await runSyntheticBrightData(state, transport, { requestMilliseconds: PROVIDER_REQUEST_MILLISECONDS, activeUntil: deadline, observationDeadline: deadline, maxObservations: 20, credential: key });
+    const outcome = await runSyntheticBrightData(state, transport, { requestMilliseconds: PROVIDER_REQUEST_MILLISECONDS, activeUntil: deadline, observationDeadline: deadline, maxObservations: 20, credential: key, ...(booleans.has('--wait') ? { wait: {} } : {}) });
     state.releaseOwner();
     io.stdout(`${JSON.stringify({ version: 1, command, status: projectOperatorStatus(state.readTraversalSnapshot()), reason: outcome.reason })}\n`);
     return 0;
