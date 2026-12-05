@@ -1,6 +1,6 @@
 # Maps Reactive Crawler
 
-An early-stage operator-run, open-source Google Maps spatial crawler. The bounded traversal and SQLite recovery path have an operator CLI and an offline-tested guarded direct-provider path; live-provider behavior and location resolution remain unverified. Synthetic fixture identity tests do not establish live-provider identity or behavior. The intended first release starts from one location and expands to neighboring cells based on results, within explicit geographic and work limits.
+An early-stage operator-run, open-source Google Maps spatial crawler. The bounded traversal, SQLite recovery path, fixture-backed operator CLI, guarded direct-provider path, and standalone location selection are implemented and offline fixture-tested. One bounded one-cell live Nominatim plus Bright Data run succeeded on 2026-12-05 ([observation](docs/research/bounded-live-discovery-observation.md)); multi-cell live traversal, live crash recovery, returned-place boundary filtering, and the complete end-to-end crawler remain unvalidated. Synthetic fixture identity tests do not establish live-provider identity or behavior. The intended first release starts from one location and expands to neighboring cells based on results, within explicit geographic and work limits.
 
 ## First-release direction
 
@@ -11,9 +11,11 @@ An early-stage operator-run, open-source Google Maps spatial crawler. The bounde
 
 See the [happy path](docs/happy-path.md), [roadmap](docs/roadmap.md), and [SDLC priorities](docs/sdlc-priorities.md). Coverage is heuristic, not exhaustive; provider behavior and terms still need verification.
 
-## Development setup
+## Installation and setup
 
-Install [mise](https://mise.jdx.dev/), then:
+`v0.1.0` is packaged for local/Git-only checkout use (`"private": true` in [package.json](package.json); not published to npm—do not use `npx maps-reactive-crawler`).
+
+Install [mise](https://mise.jdx.dev/), then clone and verify locally:
 
 ```sh
 mise trust
@@ -22,23 +24,110 @@ mise exec -- npm ci
 mise exec -- npm run check
 ```
 
-`mise.toml` pins Node 26.13.1, the latest LTS release verified at setup. Run commands under `mise exec --` or enable the mise shell integration. Tests are offline and require no Bright Data credentials. They cover geometry, traversal, work limits, and synthetic SQLite durable recovery and result identity across fresh-process restarts. They do not validate a live provider or its identity, retry, billing, lookup, or cancellation contracts.
+`mise.toml` pins Node `26.13.1` (`engines.node: ">=26 <27"`). `npm run check` runs `npm run typecheck && npm run build && npm test`, compiling `dist/` and marking `dist/cli.js` executable (`0o755`). After building, invoke the CLI using any of:
+
+- `mise exec -- node dist/cli.js <command> ...`
+- `./dist/cli.js <command> ...` (when Node 26 is active on `PATH`, e.g., via mise shell activation)
+- `mise exec -- npm link`, then `maps-reactive-crawler <command> ...` (exposes the `bin` entrypoint locally)
+
+Tests are offline and require no Bright Data credentials. They cover geometry, traversal, work limits, CLI argument/preview/polling guards, and synthetic SQLite durable recovery and result identity across fresh-process restarts. They do not validate a live provider or its multi-cell traversal, identity, retry, billing, lookup, or cancellation contracts.
 
 ## Offline operator CLI
 
-Build the CLI and run it with a local versioned synthetic fixture and checkpoint:
+Create a minimal local synthetic fixture matching `parseSyntheticFixture` and run `start`, `status`, `resume`, and `export` against a local SQLite checkpoint:
 
 ```sh
-mise exec -- npm run build
-mise exec -- node dist/cli.js start --checkpoint ./crawl.db --fixture ./fixture.json --lat 37.77 --lon -122.42 --spacing-m 500 --radius-m 1000 --cells 20 --submissions 20 --active-ms 60000
+cat <<'EOF' > ./fixture.json
+{
+  "version": 1,
+  "discoveries": {
+    "work:0,0": { "id": "obs-0-0", "observationId": "obs-0-0" },
+    "work:0,1": { "id": "obs-0-1", "observationId": "obs-0-1" },
+    "work:0,-1": { "id": "obs-0--1", "observationId": "obs-0--1" },
+    "work:1,0": { "id": "obs-1-0", "observationId": "obs-1-0" },
+    "work:-1,0": { "id": "obs--1-0", "observationId": "obs--1-0" }
+  },
+  "observations": {
+    "obs-0-0": {
+      "elapsed": 10,
+      "result": {
+        "status": "success",
+        "candidates": [
+          {
+            "id": "fixture-place-1",
+            "coordinate": { "latitude": 37.77, "longitude": -122.42 },
+            "verifiedCanonicalKey": "place-key-1"
+          }
+        ]
+      }
+    },
+    "obs-0-1": { "elapsed": 5, "result": { "status": "empty" } },
+    "obs-0--1": { "elapsed": 5, "result": { "status": "empty" } },
+    "obs-1-0": { "elapsed": 5, "result": { "status": "empty" } },
+    "obs--1-0": { "elapsed": 5, "result": { "status": "empty" } }
+  }
+}
+EOF
+
+mise exec -- node dist/cli.js start --checkpoint ./crawl.db --fixture ./fixture.json --lat 37.77 --lon -122.42 --spacing-m 500 --radius-m 550 --cells 5 --submissions 1 --active-ms 60000
 mise exec -- node dist/cli.js status --checkpoint ./crawl.db
-mise exec -- node dist/cli.js resume --checkpoint ./crawl.db --fixture ./fixture.json --submissions 40
+mise exec -- node dist/cli.js resume --checkpoint ./crawl.db --fixture ./fixture.json --submissions 5
 mise exec -- node dist/cli.js export --checkpoint ./crawl.db
+mise exec -- node dist/cli.js export --checkpoint ./crawl.db --format v2
 ```
 
-`start` requires one coordinate, spacing, exactly one radius or bounding box, and independent cell, submission and active-time limits. `resume` requires the same fixture and only accepts explicitly increased limits; it does not change geometry. `status` and `export` inspect an existing checkpoint. This fixture path is offline: no provider or geocoder is called. Keep fixture and checkpoint files local and synthetic.
+`start` requires `--checkpoint`, `--fixture`, `--lat`, `--lon`, `--spacing-m`, exactly one of `--radius-m` or `--bbox` (`SOUTH,NORTH,WEST,EAST`), and independent `--cells`, `--submissions`, and `--active-ms` limits. `resume` requires the same `--fixture` and only accepts strictly increased `--cells`, `--submissions`, or `--active-ms` limits; it does not change geometry. `status`, `export`, and `cancel --checkpoint ./crawl.db` inspect or cancel an existing checkpoint. This fixture path is offline: no provider or geocoder is called. Keep fixture and checkpoint files local and synthetic.
 
 Coverage is heuristic, not exhaustive. In status, `cells` means neighbors were blocked when results were expanded; it does not necessarily mean the cell limit was reached. Raising a limit does not promote neighbors blocked at expansion. Pending detail work is recorded but is not executed by this path. Export preserves source provenance and separates unverified observations from fixture-verified identity groups; this is not a claim about real-provider identity. See [the happy path](docs/happy-path.md) for further boundaries.
+
+## TypeScript library usage
+
+[package.json](package.json) exports the library entrypoint from `./dist/index.js` (with `./dist/index.d.ts` types). After `npm link` (or importing `./dist/index.js` inside a local checkout), the offline operator functions and geometry helpers exported by [src/index.ts](src/index.ts) can be called directly from TypeScript/ESM:
+
+```ts
+import {
+  start,
+  resume,
+  status,
+  exportResults,
+  cancel,
+  validateGeometry,
+  cellCenter,
+  isCellEligible,
+  classifyCandidate,
+  type OperatorConfig,
+} from 'maps-reactive-crawler';
+
+const config: OperatorConfig = {
+  geometry: validateGeometry({
+    seed: { latitude: 37.77, longitude: -122.42 },
+    spacing: 500,
+    area: { type: 'radius', radius: 550 },
+  }),
+  limits: { cells: 5, submissions: 1, activeTime: 60_000 },
+};
+
+const northNeighbor = cellCenter(config.geometry, 0, 1);
+const eligible = isCellEligible(config.geometry, 0, 1);
+const classification = classifyCandidate(config.geometry, northNeighbor);
+
+await start({
+  ...config,
+  checkpoint: './crawl.db',
+  fixture: './fixture.json',
+  onPreflight: preflight => console.error('preflight', preflight),
+});
+
+const currentStatus = status({ checkpoint: './crawl.db' });
+await resume({ checkpoint: './crawl.db', fixture: './fixture.json', limits: { submissions: 5 } });
+const exported = exportResults({ checkpoint: './crawl.db' });
+const exportedV2 = exportResults({ checkpoint: './crawl.db', format: 'v2' });
+const cancelled = cancel({ checkpoint: './crawl.db' });
+```
+
+[src/index.ts](src/index.ts) also exports `validateOperatorConfig`, `parseSyntheticFixture`, `cellKey`, `neighbors`, `haversineDistance`, and low-level traversal state helpers (`createTraversal`, `admitNextCell`, `applyDiscoveryResult`, `reportTraversal`, etc.). Note that `start` and `resume` on the library entrypoint operate on synthetic fixture files; guarded Bright Data direct-API execution runs through the CLI (`--provider bright-data`).
+
+### Provider CLI (Bright Data)
 
 Provider `start` and supported `resume` use the direct Bright Data API (Bright Data MCP is optional). Set `BRIGHT_DATA_API_KEY` securely in the process environment for execution; never put credentials in commands, logs, or checkpoints. A real run may incur charges and requires explicit operator approval; implementation and offline tests do not authorize one. Local `status` and `export` inspect provider-bound checkpoints without provider access or credentials.
 
@@ -68,7 +157,7 @@ Boundaries and safety caveats:
 - One bounded one-cell live run succeeded on 2026-12-05 ([observation](docs/research/bounded-live-discovery-observation.md)); multi-cell live traversal, live recovery, and the complete end-to-end crawler remain unvalidated.
 - All automated tests are offline and use synthetic fixtures/transports (no live or paid provider calls). Polling safety is fixture-tested across single-step pauses and bounded `--wait` sleep/poll loops; cross-resume spacing, aggregate cost bounds, provider cadence, contracts, rights, and account pricing remain live-readiness questions requiring separate operator authorization. See the [polling safety workstream](docs/workstreams/2026-11-28-provider-polling-safety/brief.md).
 
-The example environment file contains a placeholder, not a working integration. Never commit credentials, provider data or checkpoint files. Live provider calls may incur charges and require explicit operator approval.
+The [.env.example](.env.example) file contains a placeholder, not a working integration. Never commit credentials, provider data, location caches, or checkpoint files. Live provider calls may incur charges and require explicit operator approval.
 
 ## Contributing and license
 
