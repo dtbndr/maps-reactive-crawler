@@ -9,7 +9,7 @@
 
 **Exit:** offline integration tests pass and an approved live run demonstrates the intended path, or blockers are documented.
 
-**Exit outcome (2026-12-05):** offline checks pass (565 tests) and the operator ran one separately approved bounded live path: Nominatim lookup for Leeds, then a one-cell, limit-10 Bright Data `pub` submit, resume and export. It returned 10 records with name, place ID and coordinates. See the [observation](../research/bounded-live-discovery-observation.md). This is one observation: it does not establish multi-cell traversal, exhaustive coverage, live crash recovery or the actual charge. The reassessment below is historical.
+**Exit outcome (2026-12-05):** offline checks pass (565 tests) and the operator ran one separately approved bounded live path: Nominatim lookup for Leeds, then a one-cell, limit-10 Bright Data `pub` submit, resume and export. It returned 10 records with name, place ID and coordinates; the dashboard shows 10 records, recorded as $0.015 estimated at $1.50/1k (charge not yet visible). See the [observation](../research/bounded-live-discovery-observation.md). This is one observation: it does not establish multi-cell traversal, exhaustive coverage, live crash recovery or an account-confirmed charge. The reassessment below is historical.
 
 ## Provisional workstream sizing
 

@@ -23,7 +23,7 @@ One operator-run, separately approved live run of the connected path: Nominatim 
 
 ## Cost and limits of this evidence
 
-- Estimate only: roughly $0.02 at the public $1.50 per 1,000 records. The actual dashboard charge is not recorded here; public pricing is neither an account quote nor a cap.
+- Cost: the Bright Data dashboard shows 10 records for this run. Recorded as $0.015, estimated at $1.50 per 1,000 records. The dashboard did not yet show a charge at the time of recording; this is an estimate, not an account quote or a cap.
 - One cell does not demonstrate multi-cell traversal, crash recovery against the live provider, exhaustive coverage, returned-place boundary filtering or account billing limits.
 - `Retry-After: 10` on a 202 submission is one observation; cadence for repeated polling is still unknown.
 

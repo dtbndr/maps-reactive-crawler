@@ -8,6 +8,6 @@ Purge: 2026-12-05 the operator judged the C1–C3 guard, dispatcher and rehearsa
 
 Smoke: 2026-12-05 operator-run, one cell, limit 10, Leeds GB `pub` — Nominatim lookup, submit (202 with Retry-After 10 after about 61 s), resume (about 2 s), 10 of 10 records with name, place ID and coordinates, one `partial` cap gap. See [the observation](../../research/bounded-live-discovery-observation.md). Offline `npm run check`: 565 passed.
 
-Outcome: Milestone 3 exit met with limits: one observation only, actual charge not recorded.
+Outcome: Milestone 3 exit met with limits: one observation only; dashboard shows 10 records, recorded as $0.015 estimated at $1.50/1k (charge not yet visible).
 
 P2/P3: `location` not wired into `start`; evidence JSON repeats the invocation; no wait loop across retry-after; timing-sensitive `bright-data-deadline-abort` test flaked once under load.
