@@ -23,9 +23,28 @@ test('resume preview uses bound state and effective increased limits without mut
   assert.deepEqual(result.binding, binding); assert.deepEqual(result.geometry, geometry);
   assert.match(result.fingerprint, /^[a-f0-9]{64}$/); assert.deepEqual(result.knownIds, []); assert.deepEqual(result.gaps, []);
   assert.equal(result.authorization, 'not-authorized');
+  assert.equal(result.submissionsUsed, 0); assert.equal(result.inFlightObservations, 0);
   assert.notEqual(result.fingerprint, previewProviderResume(path).fingerprint);
   assert.deepEqual(rows(path), before);
 }));
+test('resume preview counts used submissions and only unresolved known-ID attempts as in flight', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'resume-preview-')); const path = join(dir, 'checkpoint.db');
+  try {
+    const keys = ['0,0', '1,0', '-1,0', '0,1', '0,-1'];
+    const attempt = (n, status, knownId) => ({ id: `work:${keys[n]}:attempt:0`, workId: `work:${keys[n]}`, cellKey: keys[n], status, ...(knownId ? { knownId } : {}) });
+    const attempts = [attempt(0, 'observed', 'done-1'), attempt(1, 'uncertain', 'open-2'), attempt(2, 'observing', 'open-3'), attempt(3, 'uncertain'), attempt(4, 'confirmed_no_send')];
+    const base = createTraversal(geometry, limits);
+    const cells = { ...Object.fromEntries(attempts.map(a => [a.cellKey, { outcome: a.status === 'confirmed_no_send' ? 'failed' : 'nonempty' }])) };
+    const gaps = [{ cellKey: keys[4], cause: 'failed', scope: 'isolated', status: 'unresolved' }];
+    const state = { ...base, queue: [], admitted: keys, submissions: attempts.length, attempts, cells, gaps };
+    DurableState.createBound(path, binding, state);
+    const before = rows(path); const result = previewProviderResume(path);
+    assert.equal(result.knownIds.length, 3);
+    assert.equal(result.submissionsUsed, 5);
+    assert.equal(result.inFlightObservations, 2);
+    assert.deepEqual(rows(path), before);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
 test('invalid limits and corrupt or fixture bindings fail closed', () => withDb(path => {
   for (const invalid of [{ cells: 5 }, { submissions: 4 }, { activeTime: 1.5 }, { extra: 9 }, null]) assert.throws(() => previewProviderResume(path, invalid));
   const db = new DatabaseSync(path);
