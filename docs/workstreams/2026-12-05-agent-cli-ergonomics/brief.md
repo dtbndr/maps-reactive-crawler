@@ -1,7 +1,7 @@
 # Agent CLI Ergonomics Workstream Brief
 
 **Date**: 2026-12-05
-**Status**: Planned
+**Status**: Approved
 
 ## Why
 Milestone 3 proved one bounded live run, but the CLI still needs a ~4 KB `--evidence` JSON that repeats the whole invocation, TTY-only prompts for `location` and provider runs, and manual re-runs across `Retry-After` and polling. This makes the CLI usable by an AI agent acting for the operator, without weakening fail-closed approval for direct terminal use.
