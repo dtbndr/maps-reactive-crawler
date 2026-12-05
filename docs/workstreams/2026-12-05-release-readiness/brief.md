@@ -1,7 +1,7 @@
 # Release Readiness Workstream Brief
 
 **Date**: 2026-12-05
-**Status**: Approved
+**Status**: Done
 
 ## Why
 Complete Milestone 4 offline release readiness for a reproducible v0.1.0 Git release: wire the CLI `bin` entry and package metadata, audit secrets/dependencies/licenses/attribution with P0/P1 fixes, and bring user-facing docs into alignment with implemented behavior and the 2026-12-05 bounded live observation.
