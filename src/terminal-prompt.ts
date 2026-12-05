@@ -24,6 +24,8 @@ export async function terminalPrompt(preview: string): Promise<boolean> {
   if (!process.stdin.isTTY || !process.stdout.isTTY || process.stdin.readableLength !== 0 || process.stdin.readableFlowing === true) return false;
   return await new Promise((resolve) => {
     const child = spawn('/usr/bin/python3', ['-I', '-c', helper, preview], {
+      // Do not inherit operator credentials (BRIGHT_DATA_API_KEY) into the helper.
+      env: {},
       stdio: ['inherit', 'inherit', 'ignore'],
     });
     child.once('error', () => resolve(false));
