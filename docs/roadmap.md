@@ -1,6 +1,6 @@
 # First-release roadmap
 
-Status: **provisional; the synthetic offline operator workstream is complete; live integrations remain**. Use [SDLC priorities](sdlc-priorities.md) to keep work tied to the [happy path](happy-path.md). Milestone labels indicate order, not priority grade or authorization. A milestone may span multiple Solopowers workstreams; a workstream is a separately scoped execution unit.
+Status: **provisional; the offline operator workstream and one bounded live discovery run ([observation](research/bounded-live-discovery-observation.md)) are complete; release readiness remains**. Use [SDLC priorities](sdlc-priorities.md) to keep work tied to the [happy path](happy-path.md). Milestone labels indicate order, not priority grade or authorization. A milestone may span multiple Solopowers workstreams; a workstream is a separately scoped execution unit.
 
 ## Milestones
 

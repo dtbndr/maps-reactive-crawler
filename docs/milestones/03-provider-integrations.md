@@ -9,6 +9,8 @@
 
 **Exit:** offline integration tests pass and an approved live run demonstrates the intended path, or blockers are documented.
 
+**Exit outcome (2026-12-05):** offline checks pass (565 tests) and the operator ran one separately approved bounded live path: Nominatim lookup for Leeds, then a one-cell, limit-10 Bright Data `pub` submit, resume and export. It returned 10 records with name, place ID and coordinates. See the [observation](../research/bounded-live-discovery-observation.md). This is one observation: it does not establish multi-cell traversal, exhaustive coverage, live crash recovery or the actual charge. The reassessment below is historical.
+
 ## Provisional workstream sizing
 
 These workstreams and their order are a planning proposal, not implementation authorization or an estimate of slice count. Each workstream requires its own scope and operator-approved brief; dependencies and sizing may change as current contracts are verified. Apply the [SDLC priorities](../sdlc-priorities.md) to the first-release [happy path](../happy-path.md). Synthetic tests are credential-free and do not establish live-provider behavior.

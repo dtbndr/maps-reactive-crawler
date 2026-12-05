@@ -1,7 +1,7 @@
 # Bounded Live Discovery Workstream Brief
 
 **Date**: 2026-11-28
-**Status**: Approved
+**Status**: Complete
 
 ## Why
 Prepare an independently operated, bounded Bright Data coordinate discovery for a useful, separately authorized live observation, or document why it cannot safely run. Existing connected behavior is fixture-tested, not live-validated.

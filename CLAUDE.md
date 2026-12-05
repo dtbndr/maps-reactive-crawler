@@ -1,6 +1,6 @@
 # Agent guidance
 
-This repository is an early-stage public, MIT-licensed, operator-run Google Maps reactive spatial crawler. The offline bounded traversal core, synthetic SQLite durable recovery/result-identity behavior, fixture-backed operator CLI and guarded direct-provider discovery path are implemented and fixture-tested; live-provider behavior and the complete end-to-end crawler remain unvalidated. Synthetic identity tests do not establish live-provider identity or behavior.
+This repository is an early-stage public, MIT-licensed, operator-run Google Maps reactive spatial crawler. The offline bounded traversal core, synthetic SQLite durable recovery/result-identity behavior, fixture-backed operator CLI and guarded direct-provider discovery path are implemented and fixture-tested; one bounded one-cell live Nominatim plus Bright Data run succeeded on 2026-12-05 (`docs/research/bounded-live-discovery-observation.md`); multi-cell live traversal and the complete end-to-end crawler remain unvalidated. Synthetic identity tests do not establish live-provider identity or behavior.
 
 ## Start here
 
