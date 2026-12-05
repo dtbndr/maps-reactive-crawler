@@ -81,10 +81,12 @@ test('--select and --json together are accepted in either order', async () => {
 });
 
 test('--json is boolean and does not consume the next token', async () => {
-  for (const args of [['--json', '--text', 'other'], ['--text', 'other', '--json']]) {
-    const r = await injected(args);
-    assert.equal(r.code, 0, r.err);
-    assert.equal(JSON.parse(r.out).candidates.length, 2);
+  for (const args of [['--json', '--text', 'place', '--country', 'GB'], ['--text', 'place', '--json', '--country', 'GB'], ['--text', 'place', '--country', 'GB', '--json']]) {
+    let out = ''; let err = '';
+    const resolver = async () => ({ candidates: [first, second], attribution: 'Synthetic source' });
+    const code = await runCli(['location', ...args], lib, { stdout: s => { out += s; }, stderr: s => { err += s; } }, { resolver, select: async () => { throw Error('unexpected'); } });
+    assert.equal(code, 0, err);
+    assert.equal(JSON.parse(out).candidates.length, 2);
   }
 });
 

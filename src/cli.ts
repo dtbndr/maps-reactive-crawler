@@ -1,5 +1,5 @@
 import { pathToFileURL } from 'node:url';
-import { resolveLocation, type LocationResolver, type LocationSelection } from './location-input.js';
+import { lookupLocation, resolveLocation, type LocationResolver, type LocationSelection } from './location-input.js';
 import { selectLocationOnTerminal } from './location-terminal.js';
 import { createGuardedLocationResolver } from './guarded-location-resolver.js';
 import { readFileSync } from 'node:fs';
@@ -185,11 +185,24 @@ async function providerPreview(args: string[], io: CliIo): Promise<number> {
 export async function runCli(args: string[], library: CliLibrary, io: CliIo, location?: { resolver: LocationResolver; select: LocationSelection }): Promise<number> {
   try {
     if (args[0] === 'location') {
+      const injected = location !== undefined;
       const values = new Map<string, string>();
-      for (let i = 1; i < args.length; i += 2) {
-        const flag = args[i]!; const value = args[i + 1];
-        if (!['--text', '--country', '--fixture', '--endpoint', '--cache', '--user-agent'].includes(flag) || !value || value.startsWith('--') || values.has(flag)) throw new Error('Invalid location option');
-        values.set(flag, value);
+      let json = false;
+      for (let i = 1; i < args.length;) {
+        const flag = args[i]!;
+        if (flag === '--json') {
+          if (json) throw new Error('Invalid location option');
+          json = true; i += 1; continue;
+        }
+        const value = args[i + 1];
+        if (!['--text', '--country', '--fixture', '--endpoint', '--cache', '--user-agent', '--select'].includes(flag) || !value || value.startsWith('--') || values.has(flag)) throw new Error('Invalid location option');
+        values.set(flag, value); i += 2;
+      }
+      let selectNumber: number | undefined;
+      if (values.has('--select')) {
+        const raw = values.get('--select')!;
+        selectNumber = /^[1-9]\d*$/.test(raw) ? Number(raw) : NaN;
+        if (!Number.isSafeInteger(selectNumber)) throw new Error('Invalid --select: expected a positive integer candidate number');
       }
       if (!values.get('--country')) throw new Error('Missing required option --country');
       if (!values.get('--text')) throw new Error('Missing required option --text');
@@ -205,8 +218,20 @@ export async function runCli(args: string[], library: CliLibrary, io: CliIo, loc
         location = { resolver: async () => JSON.parse(readFileSync(path, 'utf8')), select: selectLocationOnTerminal };
       }
       if (!location) throw new Error('Location resolver unavailable; specify a synthetic --fixture');
-      const result = await resolveLocation(values.get('--text')!, values.get('--country')!, location.resolver, location.select);
-      io.stdout(`${JSON.stringify(result)}\n`);
+      const interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY);
+      if (selectNumber === undefined && !json && (injected || interactive)) {
+        const result = await resolveLocation(values.get('--text')!, values.get('--country')!, location.resolver, location.select);
+        io.stdout(`${JSON.stringify(result)}\n`);
+        return 0;
+      }
+      const { country, attribution, candidates } = await lookupLocation(values.get('--text')!, values.get('--country')!, location.resolver);
+      if (selectNumber === undefined) {
+        io.stdout(`${JSON.stringify({ country, attribution, candidates: candidates.map((c, i) => ({ index: i + 1, label: c.label, country: c.country, latitude: c.latitude, longitude: c.longitude })) })}\n`);
+        return 0;
+      }
+      const chosen = candidates[selectNumber - 1];
+      if (!chosen) throw new Error(`--select ${selectNumber} exceeds the ${candidates.length} candidates returned`);
+      io.stdout(`${JSON.stringify({ country, latitude: chosen.latitude, longitude: chosen.longitude, label: chosen.label, attribution })}\n`);
       return 0;
     }
     if (args.includes('--provider')) return await providerPreview(args, io);
