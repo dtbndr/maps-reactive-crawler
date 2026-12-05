@@ -2,75 +2,80 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { previewProviderInvocation } from '../dist/provider-preview.js';
 
-const today = '2026-06-01';
-const input = (operation = 'start') => {
-  const invocation = { operation, query: { keyword: 'pizza', country: 'GB' }, geometry: { seed: { latitude: 1, longitude: 2 }, spacing: 500, area: { type: 'radius', radius: 1000 } }, limits: { cells: 4, submissions: 3, activeTime: 1000 }, account: 'synthetic-account', dataset: 'gd_m8ebnr0q2qlklc02fz', zoom: 15, limitPerInput: 20 };
-  const document = { reference: 'fake document', date: '2026-01-01', validThrough: '2026-12-31', scope: 'fake scope' };
-  const technical = method => ({ ...document, attestation: { method, invocation: structuredClone(invocation) } });
-  const commercial = () => ({ ...document, account: invocation.account, dataset: invocation.dataset, attestation: { invocation: structuredClone(invocation), collection: true, storage: true, export: true } });
-  return { invocation, evidence: { submission: technical('submission'), observation: technical('observation'), retrieval: technical('retrieval'), pricing: commercial() }, estimate: { currency: 'USD', amount: 5, assumptions: 'up to three submissions', uncertainty: 'actual charges may differ', pricingReference: 'fake document' } };
-};
-const preview = value => previewProviderInvocation(value, today);
-const categories = ['submission', 'observation', 'retrieval', 'pricing'];
+const invocation = (operation = 'start') => ({ operation, query: { keyword: 'pizza', country: 'GB' }, geometry: { seed: { latitude: 1, longitude: 2 }, spacing: 500, area: { type: 'radius', radius: 1000 } }, limits: { cells: 4, submissions: 3, activeTime: 1000 }, account: 'synthetic-account', dataset: 'gd_m8ebnr0q2qlklc02fz', zoom: 15, limitPerInput: 20 });
+const preview = (value, counts = {}) => previewProviderInvocation({ invocation: value, ...counts });
 
-test('positive controls for start and resume snapshot non-authorizing attestations', () => {
-  for (const operation of ['start', 'resume']) {
-    const value = input(operation); const result = preview(value);
-    assert.deepEqual(result, { kind: 'preview', invocation: value.invocation, evidence: value.evidence, estimate: value.estimate, authorization: 'not-authorized' });
-    value.invocation.query.keyword = 'changed';
-    assert.equal(result.invocation.query.keyword, 'pizza');
+test('start preview computes the indicative estimate from limits and snapshots the invocation', () => {
+  const value = invocation(); const result = preview(value);
+  assert.equal(result.kind, 'preview');
+  assert.deepEqual(result.invocation, value);
+  assert.equal(result.authorization, 'not-authorized');
+  assert.equal(result.estimate.currency, 'USD');
+  assert.equal(result.estimate.ratePerThousandRecords, 1.5);
+  assert.equal(result.estimate.remainingNewSubmissions, 3);
+  assert.equal(result.estimate.maxNewRecords, 60);
+  assert.equal(result.estimate.estimatedMaxAmount, 0.09);
+  assert.equal(result.estimate.inFlightObservations, 0);
+  value.query.keyword = 'changed';
+  assert.equal(result.invocation.query.keyword, 'pizza');
+});
+
+test('resume preview subtracts used submissions and reports in-flight observations without recounting their cost', () => {
+  const result = preview(invocation('resume'), { submissionsUsed: 2, inFlightObservations: 1 });
+  assert.equal(result.kind, 'preview');
+  assert.equal(result.estimate.remainingNewSubmissions, 1);
+  assert.equal(result.estimate.maxNewRecords, 20);
+  assert.equal(result.estimate.estimatedMaxAmount, 0.03);
+  assert.equal(result.estimate.inFlightObservations, 1);
+});
+
+test('estimate is zero when submissions are exhausted or exceeded', () => {
+  for (const submissionsUsed of [3, 5]) {
+    const result = preview(invocation('resume'), { submissionsUsed });
+    assert.equal(result.kind, 'preview');
+    assert.equal(result.estimate.remainingNewSubmissions, 0);
+    assert.equal(result.estimate.maxNewRecords, 0);
+    assert.equal(result.estimate.estimatedMaxAmount, 0);
   }
 });
 
-test('each evidence category requires current complete dated evidence', () => {
-  for (const category of categories) {
-    for (const mutate of [v => delete v.evidence[category], v => delete v.evidence[category].attestation, v => { v.evidence[category].date = '2026-02-30'; }, v => { v.evidence[category].date = '2026-06-02'; }, v => { v.evidence[category].validThrough = '2026-05-31'; }, v => delete v.evidence[category].validThrough, v => { v.evidence[category].scope = ''; }]) {
-      const value = input(); mutate(value);
-      assert.deepEqual(preview(value), { kind: 'blocked', reason: `Missing or invalid ${category} evidence` }, category);
-    }
-  }
-  assert.equal(previewProviderInvocation(input(), 'bad-date').kind, 'blocked');
+test('preview states assumptions, disclaimer and notice without implying authorization', () => {
+  const result = preview(invocation()); assert.equal(result.kind, 'preview');
+  const { estimate, notice } = result;
+  assert.match(estimate.assumptions, /limit-per-input|limitPerInput|per input/i);
+  assert.match(estimate.disclaimer, /indicative/i);
+  assert.match(estimate.disclaimer, /not an account quote or cap/i);
+  assert.match(notice, /direct API/i);
+  assert.match(notice, /MCP is optional/i);
+  assert.match(notice, /account, billing and data rights/i);
+  assert.match(notice, /local abort does not cancel remote work/i);
+  assert.match(notice, /not (?:automatically )?spaced/i);
+  assert.match(notice, /no authorization/i);
 });
 
-test('technical attestations bind their method and entire effective invocation', () => {
-  for (const category of categories.slice(0, 3)) {
-    for (const mutate of [a => { a.method = 'other'; }, a => { delete a.method; }, a => { delete a.invocation; }, a => { a.invocation.operation = 'resume'; }, a => { a.invocation.dataset = 'other'; }, a => { a.invocation.account = 'other'; }, a => { a.invocation.query.keyword = 'other'; }, a => { a.invocation.query.country = 'other'; }, a => { a.invocation.geometry.area.radius++; }, a => { a.invocation.limits.cells++; }, a => { a.invocation.limits.submissions++; }, a => { a.invocation.limits.activeTime++; }]) {
-      const value = input(); mutate(value.evidence[category].attestation);
-      assert.deepEqual(preview(value), { kind: 'blocked', reason: `Missing or invalid ${category} evidence` }, category);
-    }
-  }
+test('preview rejects an invalid invocation before any estimate', () => {
+  const blocked = { kind: 'blocked', reason: 'Invalid effective invocation' };
+  const mutations = [
+    i => { i.dataset = 'other'; }, i => { delete i.zoom; }, i => { delete i.limitPerInput; }, i => { i.operation = 'cancel'; },
+    i => { i.limits.submissions = -1; }, i => { i.geometry.area.radius = -1; },
+    i => { i.account = ''; }, i => { i.account = '   '; }, i => { i.query.keyword = ' \t'; }, i => { i.query.country = '  '; },
+  ];
+  for (const mutate of mutations) { const value = invocation(); mutate(value); assert.deepEqual(preview(value), blocked, mutate.toString()); }
+  assert.deepEqual(previewProviderInvocation({}), blocked);
+  assert.deepEqual(previewProviderInvocation(undefined), blocked);
 });
 
-test('pricing attests to each use and the entire displayed invocation', () => {
-  for (const category of ['pricing']) {
-    for (const key of ['collection', 'storage', 'export']) {
-      const value = input(); value.evidence[category].attestation[key] = false;
-      assert.equal(preview(value).kind, 'blocked', `${category} ${key}`);
-      delete value.evidence[category].attestation[key]; assert.equal(preview(value).kind, 'blocked');
-    }
-    for (const mutate of [i => { i.account = 'other'; }, i => { i.dataset = 'other'; }, i => { i.operation = 'resume'; }, i => { i.query.keyword = 'other'; }, i => { i.query.country = 'other'; }, i => { i.geometry.area.radius++; }, i => { i.limits.cells++; }]) {
-      const value = input(); mutate(value.evidence[category].attestation.invocation);
-      assert.equal(preview(value).kind, 'blocked', category);
-    }
-  }
-});
-
-test('canonical dataset and request settings are required and bound in every attestation', () => {
-  for (const mutate of [i => { i.dataset = 'other'; }, i => { delete i.zoom; }, i => { delete i.limitPerInput; }]) {
-    const value = input(); mutate(value.invocation); for (const c of categories) mutate(value.evidence[c].attestation.invocation);
-    assert.equal(preview(value).kind, 'blocked');
-  }
-  for (const category of categories) for (const key of ['zoom', 'limitPerInput']) for (const omitted of [true, false]) {
-    const value = input(); const invocation = value.evidence[category].attestation.invocation;
-    if (omitted) delete invocation[key]; else invocation[key]++;
-    assert.equal(preview(value).kind, 'blocked', `${category} ${key} ${omitted}`);
+test('preview rejects counts that are not nonnegative safe integers', () => {
+  for (const counts of [{ submissionsUsed: -1 }, { submissionsUsed: 1.5 }, { submissionsUsed: NaN }, { submissionsUsed: Number.MAX_SAFE_INTEGER + 1 }, { submissionsUsed: '1' }, { inFlightObservations: -1 }, { inFlightObservations: 0.5 }, { inFlightObservations: Infinity }]) {
+    const result = preview(invocation('resume'), counts);
+    assert.equal(result.kind, 'blocked', JSON.stringify(counts));
+    assert.match(result.reason, /count/i);
   }
 });
 
-test('invalid estimate and invocation remain blocked', () => {
-  for (const [key, invalid] of [['amount', NaN], ['assumptions', ''], ['uncertainty', ''], ['pricingReference', 'other']]) {
-    const value = input(); value.estimate[key] = invalid; assert.equal(preview(value).kind, 'blocked');
-  }
-  const value = input(); delete value.estimate; assert.equal(preview(value).kind, 'blocked');
-  const bad = input(); bad.invocation.limits.submissions = -1; assert.equal(preview(bad).kind, 'blocked');
+test('evidence and estimate inputs are no longer accepted or required', () => {
+  const result = previewProviderInvocation({ invocation: invocation(), evidence: { bogus: true }, estimate: { amount: 999 } });
+  assert.equal(result.kind, 'preview');
+  assert.ok(!('evidence' in result));
+  assert.equal(result.estimate.estimatedMaxAmount, 0.09);
 });

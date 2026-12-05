@@ -14,11 +14,12 @@ export async function runConfirmedSyntheticOperator(command, input, affirm, tran
   const geometry = resume?.geometry ?? options.geometry;
   const limits = resume?.limits ?? options.limits;
   const invocation = { operation: command, query: { keyword: binding.keyword, country: binding.country }, geometry, limits, account: options.account, dataset: options.dataset, zoom: binding.zoom, limitPerInput: binding.limitPerInput };
-  const preview = previewProviderInvocation({ invocation, evidence: options.evidence, estimate: options.estimate });
+  const counts = { submissionsUsed: resume?.submissionsUsed ?? 0, inFlightObservations: resume?.inFlightObservations ?? 0 };
+  const preview = previewProviderInvocation({ invocation, ...counts });
   if (preview.kind === 'blocked') throw new Error(preview.reason);
   if (await affirm(structuredClone(preview)) !== true) throw new Error('Synthetic confirmation declined');
-  // Revalidate current evidence immediately before any checkpoint mutation.
-  const checked = previewProviderInvocation({ invocation, evidence: options.evidence, estimate: options.estimate });
+  // Revalidate the invocation immediately before any checkpoint mutation.
+  const checked = previewProviderInvocation({ invocation, ...counts });
   if (checked.kind === 'blocked') throw new Error(checked.reason);
   if (command === 'start') DurableState.createBound(options.checkpoint, binding, createTraversal(preview.invocation.geometry, preview.invocation.limits));
   const state = resume

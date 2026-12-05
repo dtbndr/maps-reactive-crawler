@@ -9,7 +9,7 @@ import { status, exportResults } from '../dist/operator.js';
 
 const cli = (...args) => spawnSync(process.execPath, ['dist/cli.js', ...args], { encoding: 'utf8' });
 
-test('provider start and resume fail closed before checkpoint mutation', () => {
+test('provider start and resume without required options fail closed with preview and confirm guidance before checkpoint mutation', () => {
  const dir = mkdtempSync(join(tmpdir(), 'provider-cli-'));
  try {
   const checkpoint = join(dir, 'state.db');
@@ -17,10 +17,11 @@ test('provider start and resume fail closed before checkpoint mutation', () => {
    const result = cli(command, '--checkpoint', checkpoint, '--provider', 'bright-data');
    assert.equal(result.status, 1);
    assert.equal(result.stdout, '');
-   assert.match(result.stderr, /contract.*lifecycle/i);
-   assert.match(result.stderr, /pricing/i);
+   assert.match(result.stderr, /direct API/i);
+   assert.match(result.stderr, /--preview/);
+   assert.match(result.stderr, /--confirm/);
    assert.match(result.stderr, /confirmation/i);
-   assert.match(result.stderr, /not implemented/i);
+   assert.doesNotMatch(result.stderr, /not implemented|evidence/i);
    assert.equal(existsSync(checkpoint), false);
   }
  } finally { rmSync(dir, { recursive: true, force: true }); }
