@@ -1,4 +1,3 @@
-import { isDeepStrictEqual } from 'node:util';
 import { readOnlyBoundSnapshot, validateProviderBinding, type ProviderBinding } from './durable-state.js';
 import { MAPS_DATASET } from './bright-data-mapping.js';
 import { validateOperatorConfig, type OperatorConfig } from './operator.js';
@@ -7,26 +6,23 @@ export { effectiveResumeLimits } from './provider-resume-fingerprint.js';
 import type { TraversalLimits, TraversalState } from './traversal.js';
 
 type Invocation = OperatorConfig & { operation: 'start' | 'resume'; query: { keyword: string; country: string }; account: string; dataset: string; zoom: number; limitPerInput: number };
-type Document = Record<string, unknown> & { reference: string; date: string; validThrough: string; scope: string };
-type TechnicalDocument = Document & { attestation: { method: string; invocation: Invocation } };
-type CommercialDocument = Document & { attestation: { invocation: Invocation; collection: true; storage: true; export: true } };
-type Evidence = { submission: TechnicalDocument; observation: TechnicalDocument; retrieval: TechnicalDocument; pricing: CommercialDocument };
-type Estimate = { currency: string; amount: number; assumptions: string; uncertainty: string; pricingReference: string };
-export type ProviderPreview = { kind: 'blocked'; reason: string } | { kind: 'preview'; invocation: Invocation; evidence: Evidence; estimate: Estimate; authorization: 'not-authorized' };
+type Estimate = {
+  currency: 'USD'; ratePerThousandRecords: number; remainingNewSubmissions: number; maxNewRecords: number; estimatedMaxAmount: number;
+  inFlightObservations: number; assumptions: string; disclaimer: string;
+};
+export type ProviderPreview = { kind: 'blocked'; reason: string } | { kind: 'preview'; invocation: Invocation; estimate: Estimate; notice: string; authorization: 'not-authorized' };
+
+// Observed in docs/research/bounded-live-discovery-observation.md; indicative only, not an account quote.
+const REFERENCE_RATE_USD_PER_THOUSAND_RECORDS = 1.5;
+const NOTICE = 'Direct API use; MCP is optional. The operator owns the account, billing and data rights. Local abort does not cancel remote work. Observations are not automatically spaced across resumes. This preview implies no authorization.';
 
 const object = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 const text = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0;
-const validDate = (value: unknown): value is string => {
-  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
-  const date = new Date(value);
-  return Number.isFinite(date.valueOf()) && date.toISOString().slice(0, 10) === value;
-};
-const doc = (value: unknown, today: string): value is Document => object(value) && text(value.reference) && text(value.scope) && validDate(value.date) && validDate(value.validThrough) && value.date <= today && today <= value.validThrough;
+const count = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 
-/** Documentary attestation preview only: never grants authority or performs I/O. */
-export function previewProviderInvocation(input: unknown, today: string = new Date().toISOString().slice(0, 10)): ProviderPreview {
+/** Read-only preview of an effective invocation; never grants authority or performs I/O. The estimate is computed, not attested. */
+export function previewProviderInvocation(input: unknown): ProviderPreview {
   const blocked = (reason: string): ProviderPreview => ({ kind: 'blocked', reason });
-  if (!validDate(today)) return blocked('Invalid current date');
   if (!object(input) || !object(input.invocation)) return blocked('Invalid effective invocation');
   const invocation = input.invocation;
   if ((invocation.operation !== 'start' && invocation.operation !== 'resume') || !object(invocation.query) || !text(invocation.query.keyword) || !text(invocation.query.country) || !text(invocation.account) || !text(invocation.dataset)) return blocked('Invalid effective invocation');
@@ -36,20 +32,20 @@ export function previewProviderInvocation(input: unknown, today: string = new Da
     validateOperatorConfig({ geometry: invocation.geometry, limits: invocation.limits } as OperatorConfig);
   }
   catch { return blocked('Invalid effective invocation'); }
-  const evidence = object(input.evidence) ? input.evidence : {};
-  for (const category of ['submission', 'observation', 'retrieval', 'pricing'] as const) {
-    const item = evidence[category];
-    if (!doc(item, today) || !object(item.attestation)) return blocked(`Missing or invalid ${category} evidence`);
-    const attestation = item.attestation;
-    const applicable = category === 'pricing'
-      ? attestation.collection === true && attestation.storage === true && attestation.export === true && isDeepStrictEqual(attestation.invocation, invocation)
-      : attestation.method === category && isDeepStrictEqual(attestation.invocation, invocation);
-    if (!applicable) return blocked(`Missing or invalid ${category} evidence`);
-  }
-  const estimate = input.estimate;
-  if (!object(estimate) || !text(estimate.currency) || typeof estimate.amount !== 'number' || !Number.isFinite(estimate.amount) || estimate.amount < 0 || !text(estimate.assumptions) || !text(estimate.uncertainty) || !object(evidence.pricing) || estimate.pricingReference !== evidence.pricing.reference) return blocked('Missing or invalid cost estimate');
+  const submissionsUsed = input.submissionsUsed ?? 0; const inFlightObservations = input.inFlightObservations ?? 0;
+  if (!count(submissionsUsed) || !count(inFlightObservations)) return blocked('Invalid submission or in-flight count');
+  const { limits, limitPerInput } = invocation as unknown as Invocation;
+  const remainingNewSubmissions = Math.max(0, limits.submissions - submissionsUsed);
+  const maxNewRecords = remainingNewSubmissions * limitPerInput;
   // Snapshot the displayed values; later caller mutation cannot change the preview.
-  return structuredClone({ kind: 'preview', invocation: invocation as Invocation, evidence: evidence as Evidence, estimate: estimate as Estimate, authorization: 'not-authorized' });
+  return structuredClone({
+    kind: 'preview', invocation: invocation as Invocation, notice: NOTICE, authorization: 'not-authorized',
+    estimate: {
+      currency: 'USD', ratePerThousandRecords: REFERENCE_RATE_USD_PER_THOUSAND_RECORDS, remainingNewSubmissions, maxNewRecords, estimatedMaxAmount: maxNewRecords * REFERENCE_RATE_USD_PER_THOUSAND_RECORDS / 1000, inFlightObservations,
+      assumptions: 'Upper bound: every remaining new submission returns the full limit-per-input records. Already-submitted (in-flight) observations are not recounted; later retrievals are not priced separately.',
+      disclaimer: 'Indicative reference rate observed in one run, not an account quote or cap; actual charges may differ.',
+    },
+  });
 }
 
 export type ProviderResumePreview = {
@@ -57,6 +53,8 @@ export type ProviderResumePreview = {
   geometry: TraversalState['geometry'];
   limits: TraversalLimits;
   knownIds: { attemptId: string; id: string }[];
+  submissionsUsed: number;
+  inFlightObservations: number;
   gaps: TraversalState['gaps'];
   fingerprint: string;
   authorization: 'not-authorized';
@@ -68,5 +66,5 @@ export function previewProviderResume(path: string, requested: Partial<Traversal
   if (snapshot.binding.version !== 2) throw new Error('Checkpoint is not provider-bound');
   const limits = effectiveResumeLimits(snapshot.traversal, requested);
   const fingerprint = providerResumeFingerprint(snapshot.binding, snapshot.traversal, snapshot.checkpointPayload, snapshot.ownerPid, limits);
-  return { binding: snapshot.binding, geometry: snapshot.traversal.geometry, limits, knownIds: snapshot.traversal.attempts.filter(a => a.knownId !== undefined).map(a => ({ attemptId: a.id, id: a.knownId! })), gaps: snapshot.traversal.gaps, fingerprint, authorization: 'not-authorized' };
+  return { binding: snapshot.binding, geometry: snapshot.traversal.geometry, limits, knownIds: snapshot.traversal.attempts.filter(a => a.knownId !== undefined).map(a => ({ attemptId: a.id, id: a.knownId! })), submissionsUsed: snapshot.traversal.submissions, inFlightObservations: snapshot.traversal.attempts.filter(a => a.knownId !== undefined && a.status !== 'observed').length, gaps: snapshot.traversal.gaps, fingerprint, authorization: 'not-authorized' };
 }
