@@ -17,7 +17,7 @@ Milestone 3 proved one bounded live run, but the CLI still needs a ~4 KB `--evid
 ## Key decisions
 - Remove `--evidence`; preview computes an indicative estimate from the observed $1.50/1k rate and remaining submissions x limit-per-input — removes the 4 KB boilerplate while keeping direct-API notice and not-a-quote disclaimer.
 - `--preview` and `--confirm` are mutually exclusive provider flags; TTY prompt remains default — gives agents a two-step contract without PTY hacks and stays fail-closed.
-- `--confirm` after a read-only preview is the operator's approval of that displayed invocation — the agent can only run what the operator was shown; live-call and spend approval stay with the operator.
+- `--confirm` is an explicit caller assertion of operator approval, not CLI-enforced binding to a prior `--preview` — keeps LCM low with no approval ledger; the caller/agent must pass the invocation the operator approved, and TTY stays fail-closed by default.
 - `location` never auto-selects; JSON lists 1-based candidates and always carries attribution — prevents silent disambiguation and keeps OSM attribution.
 - `--wait` sleeps only through a valid numeric `Retry-After` or `starting`/`running`, capped by active time and max observations, with no open active interval while sleeping — fails closed on gaps, 429, invalid retry, failed or canceled.
 - Defer `--location` on `start` and a poll-interval flag as P2 issues — keeps CLI surface and LCM small.
