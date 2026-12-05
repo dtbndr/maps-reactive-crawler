@@ -71,9 +71,9 @@ None (open questions in `brief.md` are confirmation items for the operator at br
 
 ## Final verification
 Run all applicable commands before final handoff and record exact commands/results. Every required final verification command must pass. Any failing required check blocks completion.
-- [ ] Type check, tests, and build: `mise exec -- npm run check` (runs `tsc --noEmit`, `node --test test/*.test.mjs`, and `npm run build`)
+- [ ] Type check, build, and tests: `mise exec -- npm run check` (runs `tsc --noEmit`, `npm run build`, and `node --test test/*.test.mjs`)
 - [ ] Package tarball dry-run: `mise exec -- npm pack --dry-run`
-- [ ] Direct CLI bin entrypoint: `mise exec -- node dist/cli.js` (plus `location --fixture` or usage check)
+- [ ] Direct CLI bin entrypoint: negative check (`mise exec -- node dist/cli.js` exits `1` with missing-command diagnostic) and positive check (symlinked executable `./dist/cli.js` exits `0` on an offline synthetic fixture invocation such as `location --fixture`)
 
 ---
 
@@ -91,7 +91,7 @@ Run all applicable commands before final handoff and record exact commands/resul
 - [ ] Add `#!/usr/bin/env node` as line 1 of `src/cli.ts`, and update the entrypoint guard in `src/cli.ts` to resolve `process.argv[1]` with `realpathSync` before comparing against `import.meta.url` so symlinked `bin` calls execute.
 - [ ] Update `package.json` to add `"description"`, `"license": "MIT"`, `"repository": "git+https://github.com/dtbndr/maps-reactive-crawler.git"`, `"bin": { "maps-reactive-crawler": "./dist/cli.js" }`, `chmodSync('dist/cli.js', 0o755)` in `build`, and reorder `"check"` to `"npm run typecheck && npm run build && npm test"` while keeping `"private": true`, `"files"`, `"exports"`, and `"engines"`. Do not regenerate `package-lock.json` for metadata-only edits.
 - [ ] Add `.solopowers/` to `.gitignore` if not already ignored.
-- [ ] Run `mise exec -- npm run check`, `mise exec -- npm pack --dry-run`, and `mise exec -- node dist/cli.js` (plus `./dist/cli.js`) to verify zero unintended packed files and clean CLI execution.
+- [ ] Run `mise exec -- npm run check`, `mise exec -- npm pack --dry-run`, verify bare `mise exec -- node dist/cli.js` exits `1` with its missing-command diagnostic (do not add a help feature just to exit `0`), and verify the executable/symlinked `dist/cli.js` exits `0` on an offline synthetic fixture invocation (e.g. `location --fixture`).
 - [ ] Commit Slice A changes only after implementation and verification pass.
 
 #### Watch out
@@ -102,7 +102,7 @@ Run all applicable commands before final handoff and record exact commands/resul
 #### Verification
 - `mise exec -- npm run check` (runs `typecheck`, then `build`, then `test`)
 - `mise exec -- npm pack --dry-run`
-- `mise exec -- node dist/cli.js` and `./dist/cli.js` (exits cleanly with usage/help or deterministic error without requiring credentials)
+- Negative check: `mise exec -- node dist/cli.js` exits `1` with missing-command diagnostic; positive check: executable/symlinked `dist/cli.js` exits `0` on an offline synthetic fixture invocation.
 
 #### Carry-forward
 - `package.json` metadata, `bin` entry (`maps-reactive-crawler`), `dist/cli.js` shebang, and `.gitignore` entry for `.solopowers/` are in place for Slice B audit and Slice C docs.
@@ -116,9 +116,9 @@ Run all applicable commands before final handoff and record exact commands/resul
 #### Tasks
 
 **Repo-wide read-only audit + targeted P0/P1 fixes (if any)**
-- [ ] Run offline secret/credential scan across tracked files, fixtures, docs, `.env.example`, `.gitignore`, and git history (`git grep` / `rg` / `git log -S` or regex scan for API keys, tokens, private URLs, absolute home paths, emails).
+- [ ] Run offline secret/credential scan across tracked files (including already-tracked `.solopowers/wsd/` files without copying sensitive matches to `log.md` and without rewriting git history), fixtures, docs, `.env.example`, `.gitignore`, and git history (`git grep` / `rg` / `git log -S` or regex scan for API keys, tokens, private URLs, absolute home paths, emails).
 - [ ] Audit `package.json` and `package-lock.json`: confirm zero runtime dependencies, `devDependencies` (`typescript`, `@types/node`) licenses, `LICENSE` (MIT), and `CODE_OF_CONDUCT.md`.
-- [ ] Audit Nominatim and Bright Data attribution and collected-data restrictions across `src/` and `docs/` (confirm `attribution` is preserved in `location` output, direct API notice is displayed in `preview`, and docs do not claim redistribution rights).
+- [ ] Audit Nominatim and Bright Data attribution and collected-data restrictions across `src/` and `docs/` (confirm `attribution` is preserved in `location` output, direct API notice is displayed in `preview`, and docs do not claim redistribution rights). Record what the offline repository audit establishes separately from unresolved operator account/provider rights (`docs/milestones/03-provider-integrations.md`, `README.md`) and the remaining live-use gate; do not treat unresolved account rights as a blocker to the offline code release or as authorization for live use.
 - [ ] If any evidenced P0/P1 finding is discovered, write a failing test/repro first (RED), apply the smallest safe fix, and re-verify. Record any P2/P3 findings in `log.md` for operator triage (do not create external GitHub issues without approval).
 - [ ] Run `mise exec -- npm run check` and `mise exec -- npm pack --dry-run`, then commit any Slice B fixes (or note clean audit with no code changes needed).
 
@@ -147,6 +147,7 @@ Run all applicable commands before final handoff and record exact commands/resul
 - [ ] Update `README.md`:
   - Reconcile the opening paragraph with the 2026-12-05 bounded one-cell live Nominatim + Bright Data run (`docs/research/bounded-live-discovery-observation.md`) while explicitly stating multi-cell live traversal, live recovery, and returned-place filtering remain unvalidated.
   - Finalize Git-only/local installation and `bin` CLI usage (`mise exec -- node dist/cli.js`, `./dist/cli.js`, or `npm link` -> `maps-reactive-crawler`; do not document `npx maps-reactive-crawler` for the `"private": true` checkout).
+  - Make the documented offline `start`/`resume`/`status`/`export` example runnable from a clean checkout by providing a minimal inline synthetic `./fixture.json` (or pointing to a supplied fixture) and running the exact documented commands.
   - Add a concise TypeScript library usage snippet matching actual `src/index.ts` exports (`start`, `resume`, `status`, `exportResults`, `cancel`, geometry helpers).
   - Preserve all safety, coverage, attribution, and collected-data caveats.
 - [ ] Review and update `CONTRIBUTING.md`, `SECURITY.md`, `docs/roadmap.md`, and `docs/milestones/04-release-readiness.md` for accuracy, Milestone 4 exit status, and consistent reporting/contribution guidance.

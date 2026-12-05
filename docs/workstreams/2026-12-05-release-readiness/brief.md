@@ -1,7 +1,7 @@
 # Release Readiness Workstream Brief
 
 **Date**: 2026-12-05
-**Status**: Planned
+**Status**: Approved
 
 ## Why
 Complete Milestone 4 offline release readiness for a reproducible v0.1.0 Git release: wire the CLI `bin` entry and package metadata, audit secrets/dependencies/licenses/attribution with P0/P1 fixes, and bring user-facing docs into alignment with implemented behavior and the 2026-12-05 bounded live observation.
@@ -21,9 +21,7 @@ Complete Milestone 4 offline release readiness for a reproducible v0.1.0 Git rel
 - Sequence into three sequential slices (A: packaging/bin, B: audit/fixes, C: docs) — keeps each reviewable and independently verifiable.
 
 ## Open questions
-- Confirm `bin` name `maps-reactive-crawler` -> `./dist/cli.js` (no shorter alias like `mrc`).
-- Confirm Git-only v0.1.0 scope (`"private": true` retained; no npm publication in this workstream).
-- Confirm `package.json` metadata (`description`, `license: "MIT"`, `repository: "git+https://github.com/dtbndr/maps-reactive-crawler.git"`).
+- None (confirmed: `bin` `maps-reactive-crawler` -> `./dist/cli.js`, Git-only `"private": true`, and `package.json` metadata)
 
 ## Final smoke checks
 - None
