@@ -17,6 +17,9 @@ import { cancelCheckpoint, exportResults, resume, start, status, type OperatorRe
 // Allow a 15-second buffer; the handoff still enforces remaining active time.
 export const PROVIDER_REQUEST_MILLISECONDS = 75000;
 
+const PROVIDER_REQUIREMENTS = 'Bright Data runs use the direct API (MCP is optional) and require --preview (read-only) or --confirm (non-interactive), or fresh interactive terminal confirmation. No checkpoint was changed or provider called.';
+const EVIDENCE_REMOVED = 'The --evidence option was removed. Use --preview to inspect the computed estimate (read-only) and --confirm to run without a terminal after the operator approves.';
+
 export type CliIo = { stdout: (text: string) => void; stderr: (text: string) => void };
 export type CliLibrary = {
   start: (options: OperatorStartOptions) => Promise<unknown>;
@@ -60,7 +63,7 @@ function parseArgs(args: string[]): ParsedCommand {
   }
   if (values.has('provider')) {
     if (values.get('provider') !== 'bright-data') throw new Error('Unsupported provider');
-    throw new Error('Bright Data CLI execution is not implemented. The planned provider integration uses the direct API; MCP is optional. Independent contract and lifecycle evidence, account and dataset pricing evidence and fresh invocation confirmation are required; none authorizes execution until a safe production boundary is implemented. No checkpoint was changed or provider called.');
+    throw new Error(PROVIDER_REQUIREMENTS);
   }
   const required = (name: string): string => {
     const value = values.get(name);
@@ -112,21 +115,30 @@ async function providerPreview(args: string[], io: CliIo): Promise<number> {
   const [command, ...tokens] = args;
   if (command !== 'start' && command !== 'resume') throw new Error('Unsupported provider command');
   const extra = new Map<string, string>();
+  const booleans = new Set<string>();
   const ordinary: string[] = [command];
-  for (let i = 0; i < tokens.length; i += 2) {
-    const flag = tokens[i]!; const value = tokens[i + 1];
+  const providerValueFlags = ['--provider', '--account', '--dataset', '--keyword', '--country', '--zoom', '--limit-per-input'];
+  for (let i = 0; i < tokens.length;) {
+    const flag = tokens[i]!;
+    if (flag === '--evidence') throw new Error(EVIDENCE_REMOVED);
+    if (flag === '--preview' || flag === '--confirm') {
+      if (booleans.has(flag)) throw new Error(`Duplicate option: ${flag}`);
+      booleans.add(flag); i += 1; continue;
+    }
+    const value = tokens[i + 1];
     if (!flag.startsWith('--') || value === undefined || value.startsWith('--')) throw new Error(`Invalid option ${flag}`);
-    if (['--provider', '--evidence', '--account', '--dataset', '--keyword', '--country', '--zoom', '--limit-per-input'].includes(flag)) {
+    if (providerValueFlags.includes(flag)) {
       if (extra.has(flag)) throw new Error(`Duplicate option: ${flag}`);
       extra.set(flag, value);
     } else {
       if (flag === '--fixture') throw new Error('Fixture cannot be combined with provider');
       ordinary.push(flag, value);
     }
+    i += 2;
   }
+  if (booleans.has('--preview') && booleans.has('--confirm')) throw new Error('--preview and --confirm are mutually exclusive');
   if (extra.get('--provider') !== 'bright-data') throw new Error('Unsupported provider');
-  const required = (name: string): string => { const value = extra.get(name); if (!value) throw new Error(`Missing required option ${name}; direct API use (MCP optional) requires contract and lifecycle, pricing and confirmation; execution is not implemented`); return value; };
-  const evidencePath = required('--evidence');
+  const required = (name: string): string => { const value = extra.get(name); if (!value) throw new Error(`Missing required option ${name}. ${PROVIDER_REQUIREMENTS}`); return value; };
   const account = required('--account'); const dataset = required('--dataset');
   if (dataset !== MAPS_DATASET) throw new Error('Unsupported Maps dataset');
   ordinary.push('--fixture', 'unused');
@@ -142,14 +154,11 @@ async function providerPreview(args: string[], io: CliIo): Promise<number> {
     geometry = resumeDetails.geometry; limits = resumeDetails.limits;
     binding = resumeDetails.binding;
   }
-  let record: unknown;
-  try { record = JSON.parse(readFileSync(evidencePath, 'utf8')); } catch { throw new Error('Cannot read valid evidence record'); }
-  if (!record || typeof record !== 'object' || Array.isArray(record)) throw new Error('Invalid evidence record');
-  const value = record as Record<string, unknown>;
-  const preview = previewProviderInvocation({ invocation: { operation: command, query: { keyword: binding.keyword, country: binding.country }, geometry, limits, account, dataset, zoom: binding.zoom, limitPerInput: binding.limitPerInput }, evidence: value.evidence, estimate: value.estimate });
+  const preview = previewProviderInvocation({ invocation: { operation: command, query: { keyword: binding.keyword, country: binding.country }, geometry, limits, account, dataset, zoom: binding.zoom, limitPerInput: binding.limitPerInput }, submissionsUsed: resumeDetails?.submissionsUsed ?? 0, inFlightObservations: resumeDetails?.inFlightObservations ?? 0 });
   if (preview.kind === 'blocked') throw new Error(preview.reason);
-  const display = JSON.stringify({ notice: 'Direct API use; MCP is optional. Estimate is not a quote or cost cap; evidence is operator attestation, not independent verification. Local abort does not cancel remote work. Observations are not automatically spaced across resumes.', ...preview, ...(resumeDetails ? { resume: resumeDetails, ...(resumeDetails.gaps.some(g => g.status !== 'resolved' && g.status !== 'skipped') ? { gapWarning: 'Gaps are keyed by cell and cause, not attempt; ambiguous recovery remains blocked.' } : {}) } : {}) }, null, 2);
-  if (!await terminalPrompt(display)) throw new Error('Confirmation requires fresh affirmative terminal input; declined or unavailable. No checkpoint changed or provider called.');
+  const display = JSON.stringify({ ...preview, ...(resumeDetails ? { resume: resumeDetails, ...(resumeDetails.gaps.some(g => g.status !== 'resolved' && g.status !== 'skipped') ? { gapWarning: 'Gaps are keyed by cell and cause, not attempt; ambiguous recovery remains blocked.' } : {}) } : {}) }, null, 2);
+  if (booleans.has('--preview')) { io.stdout(`${display}\n`); return 0; }
+  if (!booleans.has('--confirm') && !await terminalPrompt(display)) throw new Error('Confirmation requires fresh affirmative terminal input; declined or unavailable. Use --preview to inspect and --confirm to run without a terminal. No checkpoint changed or provider called.');
   const key = process.env.BRIGHT_DATA_API_KEY;
   if (!key) throw new Error('Missing BRIGHT_DATA_API_KEY');
   let state: DurableState | undefined;

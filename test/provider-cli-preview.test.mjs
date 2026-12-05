@@ -172,7 +172,8 @@ test('blank account, keyword or country fails validation before any prompt, cred
   for (const flag of ['--account','--keyword','--country']) for (const mode of ['--confirm','--preview']) {
    const result = cli(dir, [...replaceValue(startArgs(checkpoint), flag, '   '), mode]);
    assert.equal(result.status, 1, `${flag} ${mode}`); assert.equal(result.stdout, '');
-   assert.match(result.stderr, /Invalid effective invocation/);
+   // A blank keyword or country is already rejected by binding validation; a blank account by the preview function.
+   assert.match(result.stderr, flag === '--account' ? /Invalid effective invocation/ : /Invalid effective invocation|invalid operator binding/);
    untouched(result, checkpoint);
   }
   const prompted = pty(dir, 'expect-blocked', replaceValue(startArgs(checkpoint), '--account', '   '));
