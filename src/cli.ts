@@ -1,8 +1,9 @@
-import { pathToFileURL } from 'node:url';
+#!/usr/bin/env node
+import { fileURLToPath } from 'node:url';
 import { lookupLocation, resolveLocation, type LocationResolver, type LocationSelection } from './location-input.js';
 import { selectLocationOnTerminal } from './location-terminal.js';
 import { createGuardedLocationResolver } from './guarded-location-resolver.js';
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { previewProviderInvocation, previewProviderResume } from './provider-preview.js';
 import { terminalPrompt } from './terminal-prompt.js';
 import { MAPS_DATASET } from './bright-data-mapping.js';
@@ -254,7 +255,7 @@ export async function runCli(args: string[], library: CliLibrary, io: CliIo, loc
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] && realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1])) {
   void runCli(process.argv.slice(2), { start, resume, cancelCheckpoint, status, exportResults }, {
     stdout: text => process.stdout.write(text),
     stderr: text => process.stderr.write(text),
