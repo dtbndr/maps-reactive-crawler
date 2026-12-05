@@ -5,6 +5,13 @@ globalThis.fetch = async (url, options) => {
     if (options.method !== 'POST' || new URL(url).pathname !== '/datasets/v3/scrape') throw new Error('Unexpected synthetic request');
     return new Response(JSON.stringify({snapshot_id:'synthetic-id'}), {status:202, headers:{'retry-after':'3600'}});
   }
+  if (process.env.SYNTHETIC_SCENARIO === 'retry-then-ready') {
+    const path = new URL(url).pathname;
+    if (options.method === 'POST' && path === '/datasets/v3/scrape') return new Response(JSON.stringify({snapshot_id:'synthetic-id'}), {status:202, headers:{'retry-after':'1'}});
+    if (options.method === 'GET' && path === '/datasets/v3/progress/synthetic-id') return new Response(JSON.stringify({status:'ready'}), {status:200});
+    if (options.method === 'GET' && path === '/datasets/v3/snapshot/synthetic-id') return new Response(JSON.stringify([{name:'Synthetic place',place_id:'synthetic-place'}]), {status:200});
+    throw new Error('Unexpected synthetic request');
+  }
   if (process.env.SYNTHETIC_SCENARIO === 'unsupported-retry') {
     if (options.method !== 'POST') throw new Error('Unexpected synthetic observation');
     return new Response(JSON.stringify({snapshot_id:'synthetic-id'}), {status:202, headers:{'retry-after':'Wed, 21 Oct 2015 07:28:00 GMT'}});

@@ -3,6 +3,8 @@ import { submitOnce, observeOnce, retrieveOnce, type SyntheticTransport, type Ha
 import { mapAdmittedDiscoveryRequest } from './bright-data-mapping.js';
 import { admitNextCell, reserveSubmission, dispatchSubmission, confirmNoSend, markUncertain, applyDiscoveryResult, unresolvedSubmissionBlock, type Attempt } from './traversal.js';
 
+export const DEFAULT_WAIT_POLL_INTERVAL_MS = 5000;
+export type WaitBounds = { pollIntervalMs?: number; sleep?: (milliseconds: number) => Promise<void> };
 type Clock = { monotonicNow: () => number; wallNow?: () => number };
 const defaultClock: Clock = { monotonicNow: () => performance.now(), wallNow: () => Date.now() };
 function wallSample(clock: Clock): number { try { return (clock.wallNow ?? Date.now)(); } catch { return NaN; } }
@@ -15,7 +17,7 @@ function retryReady(state: DurableState, attempt: Attempt, clock: Clock): boolea
 }
 
 /** Offline injected-transport runner. The caller owns the bound checkpoint for the whole invocation. */
-export async function runSyntheticBrightData(state: DurableState, transport: SyntheticTransport & { retrieve(id: string, signal?: AbortSignal): Promise<{ status: number; body: unknown }> }, bounds: HandoffBounds & { maxObservations: number; observationDeadline: number }, clock: Clock = defaultClock): Promise<{ reason: string }> {
+export async function runSyntheticBrightData(state: DurableState, transport: SyntheticTransport & { retrieve(id: string, signal?: AbortSignal): Promise<{ status: number; body: unknown }> }, bounds: HandoffBounds & { maxObservations: number; observationDeadline: number; wait?: WaitBounds }, clock: Clock = defaultClock): Promise<{ reason: string }> {
   state.providerBinding();
   for (;;) {
     const current = state.readTraversal();
