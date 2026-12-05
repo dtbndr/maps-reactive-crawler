@@ -127,12 +127,12 @@ test('boolean provider flags never consume the next token and are rejected when 
  } finally { rmSync(dir, {recursive:true, force:true}); }
 });
 
-test('--wait stays rejected as an unknown option', () => {
+test('--wait is a boolean flag and rejects a stray value', () => {
  const dir = mkdtempSync(join(tmpdir(), 'cli-wait-'));
  try {
   const checkpoint = join(dir, 'checkpoint');
-  for (const extra of [['--wait','5'], ['--wait']]) {
-   const result = cli(dir, [...startArgs(checkpoint), '--preview', ...extra]);
+  for (const args of [[...startArgs(checkpoint), '--preview', '--wait', '5'], withFlag(startArgs(checkpoint), 2, '--preview', '--wait', '5')]) {
+   const result = cli(dir, args);
    assert.equal(result.status, 1); assert.equal(result.stdout, ''); assert.match(result.stderr, /--wait/);
    untouched(result, checkpoint);
   }

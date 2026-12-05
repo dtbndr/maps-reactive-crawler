@@ -78,7 +78,7 @@ test('maxObservations is one invocation-wide budget across snapshots and cells',
   });
   const result = await runSyntheticBrightData(ctx.state, transport, bounds({ maxObservations: 3, wait: ctx.wait({ pollIntervalMs: 10 }) }), ctx.clock);
   assert.equal(ctx.sends, 2); assert.equal(ctx.observes, 3, 'one shared budget of three observations');
-  assert.equal(result.reason, 'observation-pending'); assert.deepEqual(ctx.sleeps, [10, 10]);
+  assert.equal(result.reason, 'observation-pending'); assert.deepEqual(ctx.sleeps, [10], 'one sleep between the second and third observation');
 }));
 
 // Submits with a long Retry-After through the unchanged default path, leaving a persisted not-before for the wait cases.

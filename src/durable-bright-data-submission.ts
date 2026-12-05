@@ -16,9 +16,36 @@ function retryReady(state: DurableState, attempt: Attempt, clock: Clock): boolea
   return now >= attempt.retryAfterNotBeforeEpochMs;
 }
 
+const MAX_TIMER_MILLISECONDS = 2147483647;
+const defaultSleep = (milliseconds: number): Promise<void> => new Promise(resolve => setTimeout(resolve, milliseconds));
+
+/** Remaining local budget in ms: persisted active time and both caller deadlines, from real time. */
+function remainingBudget(state: DurableState, bounds: { activeUntil: number; observationDeadline: number }): number {
+  const current = state.readTraversal();
+  return Math.min(current.limits.activeTime - current.activeTime, bounds.activeUntil - Date.now(), bounds.observationDeadline - Date.now());
+}
+
+/** Sleep outside any active interval; debit the sleep to persisted active time even if it is interrupted. */
+async function sleepDebited(state: DurableState, milliseconds: number, sleep: (milliseconds: number) => Promise<void>, clock: Clock): Promise<void> {
+  const started = clock.monotonicNow();
+  try { await sleep(milliseconds); } finally {
+    const now = clock.monotonicNow();
+    const spent = Number.isFinite(started) && Number.isFinite(now) && now >= started ? now - started : milliseconds;
+    state.transitionTraversal(s => ({ ...s, activeTime: s.activeTime + spent }));
+  }
+}
+
 /** Offline injected-transport runner. The caller owns the bound checkpoint for the whole invocation. */
 export async function runSyntheticBrightData(state: DurableState, transport: SyntheticTransport & { retrieve(id: string, signal?: AbortSignal): Promise<{ status: number; body: unknown }> }, bounds: HandoffBounds & { maxObservations: number; observationDeadline: number; wait?: WaitBounds }, clock: Clock = defaultClock): Promise<{ reason: string }> {
   state.providerBinding();
+  const wait = bounds.wait;
+  const pollIntervalMs = wait?.pollIntervalMs ?? DEFAULT_WAIT_POLL_INTERVAL_MS;
+  if (wait) {
+    if (!Number.isFinite(pollIntervalMs) || pollIntervalMs <= 0 || pollIntervalMs > MAX_TIMER_MILLISECONDS) throw new Error('Invalid wait bounds');
+    if (!Number.isSafeInteger(bounds.maxObservations) || bounds.maxObservations < 1) throw new Error('Invalid observation bounds');
+  }
+  const sleep = wait?.sleep ?? defaultSleep;
+  let observations = 0;
   for (;;) {
     const current = state.readTraversal();
     const submissionBlock = unresolvedSubmissionBlock(current);
@@ -38,11 +65,29 @@ export async function runSyntheticBrightData(state: DurableState, transport: Syn
     if (gaps.length && !resumable) return { reason: 'gap' };
     if (outstanding.length > 1) return { reason: 'unsupported-recovery' };
     if (outstanding.length === 1) {
-      if (!retryReady(state, outstanding[0]!, clock)) return { reason: 'retry-after-pending' };
-      await observeDurableBrightData(state, transport, bounds, clock);
+      if (!retryReady(state, outstanding[0]!, clock)) {
+        if (!wait) return { reason: 'retry-after-pending' };
+        // Wait only under the conditions retryReady uses to trust the wall clock; never past the budget.
+        const persisted = state.readTraversal().attempts.find(a => a.id === outstanding[0]!.id);
+        const now = wallSample(clock);
+        if (!persisted || persisted.retryAfterNotBeforeEpochMs === undefined || persisted.retryAfterLastWallEpochMs === undefined || !Number.isSafeInteger(now) || now < 0 || now < persisted.retryAfterLastWallEpochMs) return { reason: 'retry-after-pending' };
+        const delay = persisted.retryAfterNotBeforeEpochMs - now;
+        if (delay <= 0) continue;
+        const budget = remainingBudget(state, bounds);
+        if (delay > MAX_TIMER_MILLISECONDS || !Number.isFinite(budget) || !(delay < budget)) return { reason: 'retry-after-pending' };
+        await sleepDebited(state, delay, sleep, clock);
+        continue;
+      }
+      if (wait && observations >= bounds.maxObservations) return { reason: 'observation-pending' };
+      observations++;
+      await observeDurableBrightData(state, transport, wait ? { ...bounds, maxObservations: bounds.maxObservations - observations + 1 } : bounds, clock);
       const observed = state.readTraversal();
       if (observed.gaps.some(g => g.status !== 'resolved' && g.status !== 'skipped')) return { reason: 'gap' };
-      if (observed.attempts.some(a => a.id === outstanding[0]!.id && a.status === 'observing')) return { reason: 'observation-pending' };
+      if (observed.attempts.some(a => a.id === outstanding[0]!.id && a.status === 'observing')) {
+        const budget = remainingBudget(state, bounds);
+        if (!wait || observations >= bounds.maxObservations || !Number.isFinite(budget) || !(pollIntervalMs < budget)) return { reason: 'observation-pending' };
+        await sleepDebited(state, pollIntervalMs, sleep, clock);
+      }
       continue;
     }
     if (current.attempts.some(a => ['reserved', 'dispatched', 'uncertain'].includes(a.status))) return { reason: 'unsupported-recovery' };
