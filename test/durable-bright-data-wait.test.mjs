@@ -117,15 +117,15 @@ async function pendingRetry(ctx, delay = '60') {
 }
 
 for (const [label, limits, extra, delay] of [
-  ['persisted active-time budget', { activeTime: 30000 }, {}, '60'],
-  ['activeUntil', {}, { activeUntil: Date.now() + 30000 }, '60'],
-  ['observationDeadline', {}, { observationDeadline: Date.now() + 30000 }, '60'],
-  ['non-finite activeUntil', {}, { activeUntil: NaN }, '60'],
-  ['non-finite observationDeadline', {}, { observationDeadline: NaN }, '60'],
-  ['32-bit timer limit', { activeTime: 1e13 }, { activeUntil: Date.now() + 1e13, observationDeadline: Date.now() + 1e13 }, '3000000'],
+  ['persisted active-time budget', { activeTime: 30000 }, () => ({}), '60'],
+  ['activeUntil', {}, () => ({ activeUntil: Date.now() + 30000 }), '60'],
+  ['observationDeadline', {}, () => ({ observationDeadline: Date.now() + 30000 }), '60'],
+  ['non-finite activeUntil', {}, () => ({ activeUntil: NaN }), '60'],
+  ['non-finite observationDeadline', {}, () => ({ observationDeadline: NaN }), '60'],
+  ['32-bit timer limit', { activeTime: 1e13 }, () => ({ activeUntil: Date.now() + 1e13, observationDeadline: Date.now() + 1e13 }), '3000000'],
 ]) test(`wait does not sleep or observe when Retry-After exceeds the budget: ${label}`, () => scenario(limits, async ctx => {
   const transport = await pendingRetry(ctx, delay);
-  const result = await runSyntheticBrightData(ctx.state, transport, bounds({ ...extra, wait: ctx.wait() }), ctx.clock);
+  const result = await runSyntheticBrightData(ctx.state, transport, bounds({ ...extra(), wait: ctx.wait() }), ctx.clock);
   assert.equal(result.reason, 'retry-after-pending'); assert.deepEqual(ctx.sleeps, []); assert.equal(ctx.observes, 0); assert.equal(ctx.sends, 1);
 }));
 
@@ -136,12 +136,12 @@ test('wait sleeps through a Retry-After that fits the budget (control for the bu
 }));
 
 for (const [label, limits, extra] of [
-  ['persisted active-time budget', { activeTime: 1000 }, {}],
-  ['activeUntil', {}, { activeUntil: Date.now() + 1000 }],
-  ['observationDeadline', {}, { observationDeadline: Date.now() + 1000 }],
+  ['persisted active-time budget', { activeTime: 1000 }, () => ({})],
+  ['activeUntil', {}, () => ({ activeUntil: Date.now() + 2000 })],
+  ['observationDeadline', {}, () => ({ observationDeadline: Date.now() + 2000 })],
 ]) test(`wait does not sleep when the poll interval is not below the budget: ${label}`, () => scenario(limits, async ctx => {
   const transport = transportFor(ctx, { progress: () => ({ status: 200, body: { status: 'running' } }) });
-  const result = await runSyntheticBrightData(ctx.state, transport, bounds({ ...extra, wait: ctx.wait({ pollIntervalMs: 5000 }) }), ctx.clock);
+  const result = await runSyntheticBrightData(ctx.state, transport, bounds({ ...extra(), wait: ctx.wait({ pollIntervalMs: 5000 }) }), ctx.clock);
   assert.equal(result.reason, 'observation-pending'); assert.deepEqual(ctx.sleeps, []); assert.equal(ctx.observes, 1);
 }));
 
