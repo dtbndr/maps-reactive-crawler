@@ -1,4 +1,14 @@
-import { projectV2Checkpoint, type OperatorExport, type OperatorOccurrence } from './operator-v2-projection-internal.js';
+import {
+  projectV2Checkpoint,
+  type ExportCaveats,
+  type ExportCounts,
+  type ExportDedupeInfo,
+  type ExportProjection,
+  type OperatorDedupedExport,
+  type OperatorExport,
+  type OperatorOccurrence,
+  type ProviderPlaceIdGroup,
+} from './operator-v2-projection-internal.js';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { DurableState, readOnlyCheckpointSnapshot } from './durable-state.js';
@@ -320,10 +330,26 @@ export function status(options: { checkpoint: string }): OperatorStatus {
   return projectOperatorStatus(snapshot.traversal, { pid: snapshot.ownerPid, alive: snapshot.ownerAlive });
 }
 
-export type { OperatorExport, OperatorOccurrence };
-export function exportResults(options: { checkpoint: string; format?: 'json' }): OperatorExport {
+export type {
+  ExportCaveats,
+  ExportCounts,
+  ExportDedupeInfo,
+  ExportProjection,
+  OperatorDedupedExport,
+  OperatorExport,
+  OperatorOccurrence,
+  ProviderPlaceIdGroup,
+};
+export function exportResults(options: { checkpoint: string; format?: 'json'; insideOnly?: boolean; dedupe: true }): OperatorDedupedExport;
+export function exportResults(options: { checkpoint: string; format?: 'json'; insideOnly?: boolean; dedupe?: false }): OperatorExport;
+export function exportResults(options: { checkpoint: string; format?: 'json'; insideOnly?: boolean; dedupe?: boolean }): OperatorExport | OperatorDedupedExport;
+export function exportResults(options: { checkpoint: string; format?: 'json'; insideOnly?: boolean; dedupe?: boolean }): OperatorExport | OperatorDedupedExport {
   if (options.format !== undefined && options.format !== 'json') throw new Error('Unsupported export format');
-  return projectV2Checkpoint({ checkpoint: options.checkpoint });
+  return projectV2Checkpoint({
+    checkpoint: options.checkpoint,
+    ...(options.insideOnly !== undefined ? { insideOnly: options.insideOnly } : {}),
+    ...(options.dedupe !== undefined ? { dedupe: options.dedupe } : {}),
+  });
 }
 
 export function cancelCheckpoint(options: { checkpoint: string }): { version: 1; command: 'cancel'; status: OperatorStatus } {

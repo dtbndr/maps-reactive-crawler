@@ -35,6 +35,22 @@ test('v2 projects stored fields, identity, provenance and work association', () 
   const candidate = state.candidates[0];
   assert.deepEqual(result, {
     version: 2, status: status({ checkpoint }),
+    projection: {
+      insideOnly: false,
+      dedupe: null,
+      counts: {
+        rawObservations: 5,
+        insideObservations: 1,
+        outsideObservations: 0,
+        unverifiedObservations: 4,
+        exportedObservations: 5,
+      },
+      caveats: {
+        exhaustive: false,
+        returnedPlacesFiltered: false,
+        hasPartialOrUnresolvedGaps: false,
+      },
+    },
     verifiedPlaces: [
       { canonicalKey: 'place:Z', observations: [occurrence(state.candidates[4], state)] },
       { canonicalKey: 'place:a', observations: [occurrence(candidate, state), occurrence(state.candidates[1], state)] },
@@ -226,3 +242,227 @@ test('export projects populated, zero, and absent optional metadata as flat null
   { id: 'p-zero', name: 'Zero', rating: 0, reviewsCount: 0 },
   { id: 'p-absent' },
 ]));
+
+function multiCellFixture(fn, cellCandidates) {
+  const dir = mkdtempSync(join(tmpdir(), 'projection-multi-'));
+  const checkpoint = join(dir, 'state.db');
+  try {
+    let state = createTraversal(
+      validateGeometry({ seed: { latitude: 0, longitude: 0 }, spacing: 100, area: { type: 'bbox', south: -1, north: 1, west: -1, east: 1 } }),
+      { cells: Math.max(5, cellCandidates.length + 2), submissions: cellCandidates.length, activeTime: 100 },
+    );
+    for (let index = 0; index < cellCandidates.length; index++) {
+      const key = state.queue[0];
+      state = reserveSubmission(admitNextCell(state), key);
+      const id = `synthetic-${index + 1}`;
+      state = { ...state, attempts: state.attempts.map(a => a.cellKey === key && a.status === 'reserved' ? { ...a, status: 'dispatched', knownId: id } : a) };
+      state = observeKnownId(state, key, id, 0);
+      state = applyDiscoveryResult(state, key, { status: 'success', candidates: cellCandidates[index] });
+    }
+    DurableState.createBound(checkpoint, 'a'.repeat(64), state);
+    fn({ checkpoint, state });
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+
+test('default export attaches uniform projection metadata and omits uniqueProviderPlaceIds', () => fixture(({ checkpoint }) => {
+  const result = projectV2Checkpoint({ checkpoint });
+  assert.deepEqual(result.projection, {
+    insideOnly: false,
+    dedupe: null,
+    counts: {
+      rawObservations: 3,
+      insideObservations: 1,
+      outsideObservations: 1,
+      unverifiedObservations: 1,
+      exportedObservations: 3,
+    },
+    caveats: {
+      exhaustive: false,
+      returnedPlacesFiltered: false,
+      hasPartialOrUnresolvedGaps: false,
+    },
+  });
+  assert.equal(Object.hasOwn(result.projection.counts, 'uniqueProviderPlaceIds'), false);
+}, [
+  { id: 'inside-1', coordinate: { latitude: 0, longitude: 0 }, verifiedCanonicalKey: 'place:in' },
+  { id: 'outside-1', coordinate: { latitude: 5, longitude: 5 }, verifiedCanonicalKey: 'place:out' },
+  { id: 'unverified-1' },
+]));
+
+test('insideOnly filters strictly to inside observations and drops empty verifiedPlaces groups', () => fixture(({ checkpoint }) => {
+  const result = projectV2Checkpoint({ checkpoint, insideOnly: true });
+  assert.deepEqual(result.projection, {
+    insideOnly: true,
+    dedupe: null,
+    counts: {
+      rawObservations: 5,
+      insideObservations: 2,
+      outsideObservations: 2,
+      unverifiedObservations: 1,
+      exportedObservations: 2,
+    },
+    caveats: {
+      exhaustive: false,
+      returnedPlacesFiltered: true,
+      hasPartialOrUnresolvedGaps: false,
+    },
+  });
+  assert.equal(Object.hasOwn(result.projection.counts, 'uniqueProviderPlaceIds'), false);
+  assert.deepEqual(result.verifiedPlaces.map(g => g.canonicalKey), ['place:mixed']);
+  assert.deepEqual(result.verifiedPlaces[0].observations.map(o => o.candidateId), ['inside-verified']);
+  assert.deepEqual(result.unverifiedObservations.map(o => o.candidateId), ['inside-unverified']);
+}, [
+  { id: 'inside-verified', coordinate: { latitude: 0, longitude: 0 }, verifiedCanonicalKey: 'place:mixed' },
+  { id: 'outside-verified', coordinate: { latitude: 5, longitude: 5 }, verifiedCanonicalKey: 'place:mixed' },
+  { id: 'outside-only-group', coordinate: { latitude: 6, longitude: 6 }, verifiedCanonicalKey: 'place:drop-me' },
+  { id: 'inside-unverified', coordinate: { latitude: 0.5, longitude: 0.5 } },
+  { id: 'no-coord-unverified' },
+]));
+
+test('dedupe groups by provider_place_id in code-unit order with explicit unverified-identity label', () => fixture(({ checkpoint }) => {
+  const result = projectV2Checkpoint({ checkpoint, dedupe: true });
+  assert.equal(result.version, 2);
+  assert.equal('verifiedPlaces' in result, false);
+  assert.equal('unverifiedObservations' in result, false);
+  assert.deepEqual(result.projection, {
+    insideOnly: false,
+    dedupe: {
+      mode: 'provider_place_id',
+      verifiedIdentity: false,
+      note: 'Grouped by provider-reported place_id (candidateId); not independently verified canonical identity.',
+    },
+    counts: {
+      rawObservations: 3,
+      insideObservations: 1,
+      outsideObservations: 1,
+      unverifiedObservations: 1,
+      exportedObservations: 3,
+      uniqueProviderPlaceIds: 2,
+    },
+    caveats: {
+      exhaustive: false,
+      returnedPlacesFiltered: false,
+      hasPartialOrUnresolvedGaps: false,
+    },
+  });
+  assert.deepEqual(result.providerPlaceIdGroups.map(g => g.providerPlaceId), ['place:Z', 'place:a']);
+  assert.equal(result.providerPlaceIdGroups[0].grouping, 'provider_place_id');
+  assert.equal(result.providerPlaceIdGroups[0].verifiedIdentity, false);
+}, [
+  { id: 'place:a', coordinate: { latitude: 0, longitude: 0 }, verifiedCanonicalKey: 'vk:1' },
+  { id: 'place:a', coordinate: { latitude: 5, longitude: 5 } },
+  { id: 'place:Z' },
+]));
+
+test('dedupe representative merge preserves numeric zero, pairs coordinate and classification, and sorts provenance', () => multiCellFixture(({ checkpoint }) => {
+  const result = projectV2Checkpoint({ checkpoint, dedupe: true });
+  assert.deepEqual(result.providerPlaceIdGroups?.map(g => g.providerPlaceId), ['p-all-null', 'p-merged']);
+
+  const allNull = result.providerPlaceIdGroups[0];
+  assert.equal(allNull.coordinate, null);
+  assert.equal(allNull.classification, 'unverified');
+  assert.equal(allNull.name, null);
+  assert.deepEqual(allNull.verifiedCanonicalKeys, []);
+  assert.equal(allNull.observationCount, 2);
+
+  const merged = result.providerPlaceIdGroups[1];
+  assert.equal(merged.name, 'Later Name');
+  assert.equal(merged.rating, 0);
+  assert.equal(merged.reviewsCount, 0);
+  assert.equal(merged.address, '123 Main St');
+  assert.equal(merged.url, 'https://maps.example.test/p');
+  assert.equal(merged.category, 'Cafe');
+  assert.equal(merged.phoneNumber, '+1 555-0100');
+  assert.equal(merged.website, 'https://cafe.example.test');
+  assert.deepEqual(merged.coordinate, { latitude: 5, longitude: 5 });
+  assert.equal(merged.classification, 'outside');
+  assert.equal(merged.observationCount, 3);
+  assert.deepEqual(merged.sourceCells, ['0,0', '0,1']);
+  assert.deepEqual(merged.verifiedCanonicalKeys, ['vk:B', 'vk:a']);
+  assert.equal(merged.observationIds.length, 3);
+  assert.deepEqual(merged.observations.map(o => o.observationId), merged.observationIds);
+}, [
+  [
+    { id: 'p-merged', rating: 0, reviewsCount: 0, verifiedCanonicalKey: 'vk:a' },
+    { id: 'p-merged', name: 'Later Name', coordinate: { latitude: 5, longitude: 5 }, address: '123 Main St', rating: 4.5, reviewsCount: 99, verifiedCanonicalKey: 'vk:B' },
+    { id: 'p-all-null' },
+  ],
+  [
+    { id: 'p-merged', name: 'Ignored Name', coordinate: { latitude: 0, longitude: 0 }, url: 'https://maps.example.test/p', category: 'Cafe', phoneNumber: '+1 555-0100', website: 'https://cafe.example.test', verifiedCanonicalKey: 'vk:a' },
+    { id: 'p-all-null' },
+  ],
+]));
+
+test('insideOnly runs strictly before dedupe so every group and provenance entry is inside', () => multiCellFixture(({ checkpoint }) => {
+  const result = projectV2Checkpoint({ checkpoint, insideOnly: true, dedupe: true });
+  assert.deepEqual(result.projection?.counts, {
+    rawObservations: 4,
+    insideObservations: 2,
+    outsideObservations: 1,
+    unverifiedObservations: 1,
+    exportedObservations: 2,
+    uniqueProviderPlaceIds: 1,
+  });
+  assert.equal(result.projection.insideOnly, true);
+  assert.equal(result.projection.caveats.returnedPlacesFiltered, true);
+  assert.deepEqual(result.providerPlaceIdGroups.map(g => g.providerPlaceId), ['p-mixed']);
+  const group = result.providerPlaceIdGroups[0];
+  assert.equal(group.classification, 'inside');
+  assert.deepEqual(group.coordinate, { latitude: 0, longitude: 0 });
+  assert.equal(group.observationCount, 2);
+  assert.deepEqual(group.sourceCells, ['0,0', '0,1']);
+  assert.equal(group.observations.every(o => o.classification === 'inside'), true);
+}, [
+  [
+    { id: 'p-mixed', coordinate: { latitude: 5, longitude: 5 }, name: 'Outside First' },
+    { id: 'p-mixed', coordinate: { latitude: 0, longitude: 0 }, name: 'Inside Cell 0' },
+    { id: 'p-outside-only', coordinate: null },
+  ],
+  [
+    { id: 'p-mixed', coordinate: { latitude: 0.1, longitude: 0.1 }, name: 'Inside Cell 1' },
+  ],
+]));
+
+test('hasPartialOrUnresolvedGaps distinguishes unresolved, legacy null, and detail gaps from resolved or skipped', () => fixture(({ checkpoint, state }) => {
+  const write = next => {
+    const durable = DurableState.openBound(checkpoint, 'a'.repeat(64));
+    durable.writeTraversal(next);
+    durable.close();
+  };
+
+  // Baseline: no gaps -> false
+  assert.equal(projectV2Checkpoint({ checkpoint }).projection?.caveats?.hasPartialOrUnresolvedGaps, false);
+
+  // Resolved and skipped discovery gaps only -> false
+  write({
+    ...state,
+    gaps: [
+      { id: 'g1', cellKey: '0,0', cause: 'failed', scope: 'isolated', status: 'resolved' },
+      { id: 'g2', cellKey: '0,1', cause: 'failed', scope: 'isolated', status: 'skipped' },
+    ],
+  });
+  assert.equal(projectV2Checkpoint({ checkpoint }).projection?.caveats?.hasPartialOrUnresolvedGaps, false);
+
+  // Unresolved discovery gap -> true
+  write({
+    ...state,
+    gaps: [{ id: 'g3', cellKey: '0,0', cause: 'failed', scope: 'isolated', status: 'unresolved' }],
+  });
+  assert.equal(projectV2Checkpoint({ checkpoint }).projection?.caveats?.hasPartialOrUnresolvedGaps, true);
+
+  // Legacy null status (e.g. isolated partial cap-hit gap without explicit status) -> true
+  write({
+    ...state,
+    gaps: [{ cellKey: '0,0', cause: 'partial', scope: 'isolated' }],
+  });
+  assert.equal(projectV2Checkpoint({ checkpoint }).projection?.caveats?.hasPartialOrUnresolvedGaps, true);
+
+  // Unresolved detail gap with no discovery gaps -> true
+  const work = state.detailWork[0];
+  write({
+    ...state,
+    gaps: [],
+    detailGaps: [{ workId: work.id, identity: work.identity, observationIds: [...work.observationIds], status: 'unresolved' }],
+  });
+  assert.equal(projectV2Checkpoint({ checkpoint }).projection?.caveats?.hasPartialOrUnresolvedGaps, true);
+}));
