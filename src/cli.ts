@@ -11,8 +11,7 @@ import { DurableState, validateProviderBinding, type ProviderBinding } from './d
 import { createTraversal } from './traversal.js';
 import { createBrightDataHttpCandidate } from './bright-data-http-candidate.js';
 import { runSyntheticBrightData } from './durable-bright-data-submission.js';
-import { projectOperatorStatus } from './operator.js';
-import { cancelCheckpoint, exportResults, resume, start, status, type OperatorResumeOptions, type OperatorStartOptions } from './operator.js';
+import { cancelCheckpoint, exportResults, projectOperatorStatus, resume, start, status, type ExportFormat, type FormattedExport, type OperatorResumeOptions, type OperatorStartOptions } from './operator.js';
 
 // The documented synchronous scrape acknowledgement can take one minute.
 // Allow a 15-second buffer; the handoff still enforces remaining active time.
@@ -45,7 +44,7 @@ export type CliLibrary = {
   resume: (options: OperatorResumeOptions) => Promise<unknown>;
   cancelCheckpoint: (options: { checkpoint: string }) => unknown;
   status: (options: { checkpoint: string }) => unknown;
-  exportResults: (options: { checkpoint: string; format?: 'json' }) => unknown;
+  exportResults: (options: { checkpoint: string; format?: ExportFormat; insideOnly?: boolean; dedupe?: boolean }) => unknown;
 };
 
 type ParsedCommand =
@@ -53,7 +52,7 @@ type ParsedCommand =
   | { command: 'resume'; options: OperatorResumeOptions }
   | { command: 'cancel'; checkpoint: string }
   | { command: 'status'; checkpoint: string }
-  | { command: 'export'; checkpoint: string; format?: 'json' };
+  | { command: 'export'; checkpoint: string; format?: ExportFormat; insideOnly?: boolean; dedupe?: boolean };
 
 const startOptions = new Set(['checkpoint', 'fixture', 'provider', 'lat', 'lon', 'spacing-m', 'radius-m', 'bbox', 'cells', 'submissions', 'active-ms']);
 const resumeOptions = new Set(['checkpoint', 'fixture', 'provider', 'cells', 'submissions', 'active-ms']);
@@ -69,11 +68,20 @@ function parseArgs(args: string[]): ParsedCommand {
   const [command, ...tokens] = args;
   if (command !== 'start' && command !== 'resume' && command !== 'cancel' && command !== 'status' && command !== 'export') throw new Error('Expected command: start, resume, cancel, status, or export');
   const allowed = command === 'start' ? startOptions : command === 'resume' ? resumeOptions : command === 'export' ? new Set(['checkpoint', 'format']) : new Set(['checkpoint']);
+  const exportBooleans = command === 'export' ? new Set(['inside-only', 'dedupe']) : new Set<string>();
   const values = new Map<string, string>();
+  const booleans = new Set<string>();
   for (let index = 0; index < tokens.length; index++) {
     const token = tokens[index]!;
     if (!token.startsWith('--') || token.length === 2) throw new Error(`Unexpected argument: ${token}`);
     const name = token.slice(2);
+    if (exportBooleans.has(name)) {
+      if (booleans.has(name)) throw new Error(`Duplicate option: ${token}`);
+      const next = tokens[index + 1];
+      if (next !== undefined && !next.startsWith('--')) throw new Error(`Boolean option ${token} does not take a value: ${next}`);
+      booleans.add(name);
+      continue;
+    }
     if (!allowed.has(name)) throw new Error(`Unknown option: ${token}`);
     if (values.has(name)) throw new Error(`Duplicate option: ${token}`);
     const value = tokens[++index];
@@ -94,8 +102,14 @@ function parseArgs(args: string[]): ParsedCommand {
   const checkpoint = required('checkpoint');
   if (command === 'export') {
     const format = values.get('format');
-    if (format !== undefined && format !== 'json') throw new Error('Unsupported export format');
-    return { command, checkpoint, ...(format ? { format } : {}) };
+    if (format !== undefined && format !== 'json' && format !== 'jsonl' && format !== 'csv') throw new Error('Unsupported export format');
+    return {
+      command,
+      checkpoint,
+      ...(format ? { format } : {}),
+      ...(booleans.has('inside-only') ? { insideOnly: true } : {}),
+      ...(booleans.has('dedupe') ? { dedupe: true } : {}),
+    };
   }
   if (command === 'cancel' || command === 'status') return { command, checkpoint };
   const fixture = required('fixture');
@@ -203,6 +217,12 @@ async function providerPreview(args: string[], io: CliIo): Promise<number> {
   } finally { state?.close(); }
 }
 
+function isFormattedExport(value: unknown): value is FormattedExport {
+  return typeof value === 'object' && value !== null
+    && typeof (value as { content?: unknown }).content === 'string'
+    && 'summary' in value && (value as { summary?: unknown }).summary !== undefined;
+}
+
 export async function runCli(args: string[], library: CliLibrary, io: CliIo, location?: { resolver: LocationResolver; select: LocationSelection }): Promise<number> {
   try {
     if (args[0] === 'location') {
@@ -265,7 +285,20 @@ export async function runCli(args: string[], library: CliLibrary, io: CliIo, loc
     } else if (parsed.command === 'resume') result = await library.resume(parsed.options);
     else if (parsed.command === 'cancel') result = library.cancelCheckpoint({ checkpoint: parsed.checkpoint });
     else if (parsed.command === 'status') result = library.status({ checkpoint: parsed.checkpoint });
-    else result = library.exportResults({ checkpoint: parsed.checkpoint, ...(parsed.format ? { format: parsed.format } : {}) });
+    else {
+      result = library.exportResults({
+        checkpoint: parsed.checkpoint,
+        ...(parsed.format ? { format: parsed.format } : {}),
+        ...(parsed.insideOnly ? { insideOnly: true } : {}),
+        ...(parsed.dedupe ? { dedupe: true } : {}),
+      });
+      if (parsed.format === 'jsonl' || parsed.format === 'csv') {
+        if (!isFormattedExport(result)) throw new Error('Invalid formatted export result');
+        io.stdout(result.content);
+        io.stderr(`${JSON.stringify(result.summary)}\n`);
+        return 0;
+      }
+    }
     io.stdout(`${JSON.stringify(result)}\n`);
     return 0;
   } catch (error) {

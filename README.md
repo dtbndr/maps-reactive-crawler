@@ -73,7 +73,7 @@ mise exec -- node dist/cli.js start --checkpoint ./crawl.db --fixture ./fixture.
 mise exec -- node dist/cli.js status --checkpoint ./crawl.db
 mise exec -- node dist/cli.js resume --checkpoint ./crawl.db --fixture ./fixture.json --submissions 5
 mise exec -- node dist/cli.js export --checkpoint ./crawl.db
-mise exec -- node dist/cli.js export --checkpoint ./crawl.db --format v2
+mise exec -- node dist/cli.js export --checkpoint ./crawl.db --inside-only --dedupe --format csv
 ```
 
 `start` requires `--checkpoint`, `--fixture`, `--lat`, `--lon`, `--spacing-m`, exactly one of `--radius-m` or `--bbox` (`SOUTH,NORTH,WEST,EAST`), and independent `--cells`, `--submissions`, and `--active-ms` limits. `resume` requires the same `--fixture` and only accepts strictly increased `--cells`, `--submissions`, or `--active-ms` limits; it does not change geometry. `status`, `export`, and `cancel --checkpoint ./crawl.db` inspect or cancel an existing checkpoint. This fixture path is offline: no provider or geocoder is called. Keep fixture and checkpoint files local and synthetic.
@@ -121,7 +121,7 @@ await start({
 const currentStatus = status({ checkpoint: './crawl.db' });
 await resume({ checkpoint: './crawl.db', fixture: './fixture.json', limits: { submissions: 5 } });
 const exported = exportResults({ checkpoint: './crawl.db' });
-const exportedV2 = exportResults({ checkpoint: './crawl.db', format: 'v2' });
+const exportedCsv = exportResults({ checkpoint: './crawl.db', format: 'csv', insideOnly: true, dedupe: true });
 const cancelled = cancel({ checkpoint: './crawl.db' });
 ```
 
@@ -139,7 +139,7 @@ Agent-first preview and confirmation workflow:
 - `--confirm` (non-TTY execution): explicit caller/agent assertion of operator approval for non-interactive execution after reviewing `--preview`. Mutually exclusive with `--preview`. The CLI does not cryptographically or statefully bind `--confirm` to a prior `--preview`; the caller is responsible for ensuring the executed invocation matches what the operator approved.
 - Interactive TTY default (neither `--preview` nor `--confirm`): uses an internal terminal-prompt primitive requiring TTY stdin/stdout and `/usr/bin/python3` with POSIX `termios.tcflush`. It displays the preview and prompt, flushes pending terminal input, prints `READY`, and accepts only `yes` followed by Enter; non-TTY or missing terminal support fails closed.
 - `--wait` (optional): by default, provider `start` and `resume` stay single-step for async agent control (pausing with `retry-after-pending` or `observation-pending`). With `--wait`, the CLI sleeps through valid numeric `Retry-After` delays and polls `starting`/`running` snapshots every `5,000` ms within the remaining `--active-ms` budget and `20`-observation cap, keeping `activeInterval: false` during sleep, debiting sleep duration against `activeTime`, and failing closed on gaps, HTTP `429`, invalid `Retry-After`, or delays exceeding remaining budget. Passing `--preview --wait` sets `wait: true` in the preview JSON.
-- Execution output: provider `start` and `resume` print JSON `{ version: 1, command, status, reason, nextStep }` where `nextStep` is a concise, deterministic, secret-free diagnostic string mapped from `reason` (guiding local `status`, `export --format v2`, or approved `resume`, while preserving fail-closed crash recovery).
+- Execution output: provider `start` and `resume` print JSON `{ version: 1, command, status, reason, nextStep }` where `nextStep` is a concise, deterministic, secret-free diagnostic string mapped from `reason` (guiding local `status`, `export`, or approved `resume`, while preserving fail-closed crash recovery).
 
 ```sh
 # 1. Read-only preview (no credentials, network calls, or checkpoint writes)
@@ -164,9 +164,15 @@ The [.env.example](.env.example) file contains a placeholder, not a working inte
 
 Contributions are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) and [SECURITY.md](SECURITY.md). Licensed under [MIT](LICENSE). The license does not itself grant rights to redistribute collected data.
 
-### Optional v2 result export
+### Result export
 
-The default `exportResults({ checkpoint })` and `export --checkpoint PATH` remain v1. Opt in with `exportResults({ checkpoint, format: 'v2' })` or `export --checkpoint PATH --format v2`. V2 projects stored fields, not new detail requests: missing names and coordinates are null with `not_present` field status, while seven optional top-level discovery metadata fields (`address`, `url`, `category`, `rating`, `reviewsCount`, `phoneNumber`, `website`) are projected as flat nullable properties (defaulting to `null` when absent, retained from existing Bright Data discovery responses with zero extra paid detail calls; `v1` export and `v2` `fieldStatus` remain unchanged). These optional fields are unverified discovery metadata, not a provider completeness guarantee or data-rights grant. Candidate IDs themselves remain unverified, even when a separate explicitly fixture-verified canonical key was persisted to group occurrences; only verified keys are grouped. Each occurrence retains provenance. Its detail state reflects associated persisted work, with pending mapped to `not_attempted` and legacy absent metadata to `unknown`; it does not prove an occurrence was requested. Discovery gaps can include detail-origin blockers also in detail gaps. Coverage remains non-exhaustive and returned places are not strictly filtered to the requested area.
+`exportResults({ checkpoint })` and `export --checkpoint PATH` emit the rich `version: 2` JSON projection by default (`--format json` is equivalent; the legacy `v1`/`v2` format split was removed). Supported formats are `--format json` (default), `--format jsonl`, and `--format csv`. Export projects stored checkpoint fields with zero extra detail requests: missing names and coordinates are `null` with `not_present` field status, while seven optional top-level discovery metadata fields (`address`, `url`, `category`, `rating`, `reviewsCount`, `phoneNumber`, `website`) are projected as flat nullable properties (unverified discovery metadata, not a provider completeness guarantee or data-rights grant).
+
+- **Boundary filtering (`--inside-only` / `insideOnly: true`)**: by default, export retains all returned places (`returnedPlacesFiltered: false`). Opting in with `--inside-only` filters exported rows to `classification === 'inside'` (excluding `outside` and `unverified` coordinates) while reporting raw vs. filtered counts (`rawObservations`, `insideObservations`, `outsideObservations`, `unverifiedObservations`, `exportedObservations`) in `projection.counts` and setting `projection.caveats.returnedPlacesFiltered: true`. Raw checkpoint rows and `OperatorStatus` remain unchanged.
+- **Provider place-ID grouping (`--dedupe` / `dedupe: true`)**: groups exported rows by provider-reported `place_id` (`candidateId`), explicitly labeled `mode: "provider_place_id"` with `verifiedIdentity: false` and per-cell provenance (`observationCount`, `sourceCells`, `observationIds`). This is a convenience grouping, not independently verified canonical identity.
+- **Stream separation (`--format jsonl` and `--format csv`)**: `stdout` emits pure records (one compact JSON object per line for `jsonl`, RFC 4180 CSV with a header row for `csv`) and `stderr` emits a single JSON `export_summary` object carrying `projection` counts/caveats (including `hasPartialOrUnresolvedGaps`) and compact `status`. For default/explicit `--format json`, `stdout` emits the full JSON document and `stderr` is empty on success.
+
+Each occurrence retains provenance, and its detail state reflects associated persisted work (pending mapped to `not_attempted`, legacy absent metadata to `unknown`; it does not prove an occurrence was requested). Discovery gaps can include detail-origin blockers also in detail gaps. Coverage remains non-exhaustive.
 
 ### Standalone location selection
 
