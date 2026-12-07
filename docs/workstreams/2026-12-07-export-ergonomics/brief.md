@@ -1,7 +1,7 @@
 # Export Ergonomics Workstream Brief
 
 **Date**: 2026-12-07
-**Status**: Approved
+**Status**: Done
 
 ## Why
 Operators and CLI-capable AI apps currently hit a bare `export` default (`v1`) that drops `name` and all 7 discovery metadata fields, lacks `--inside-only` filtering and cross-cell deduplication, and offers no tabular or streaming output. Milestone 5 Workstream 2 drops legacy `v1` export, makes rich `json` the single default (`--format json | jsonl | csv`), and adds opt-in `--inside-only` and provider-`place_id` `--dedupe` with zero changes to core traversal or SQLite persistence.
