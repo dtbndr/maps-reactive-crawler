@@ -107,6 +107,33 @@ test('package.json exposes maps-reactive-crawler bin pointing to ./dist/cli.js',
   assert.deepEqual(pkg.bin, { 'maps-reactive-crawler': './dist/cli.js' });
 });
 
+test('package.json sets version to 0.2.0 and preserves private: true', () => {
+  const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
+  assert.deepEqual(
+    { version: pkg.version, private: pkg.private },
+    { version: '0.2.0', private: true },
+  );
+});
+
+test('package-lock.json synchronizes root and packages[""] version to 0.2.0', () => {
+  const lock = JSON.parse(readFileSync('package-lock.json', 'utf8'));
+  assert.deepEqual(
+    { version: lock.version, rootPackageVersion: lock.packages?.['']?.version },
+    { version: '0.2.0', rootPackageVersion: '0.2.0' },
+  );
+});
+
+test('package.json files includes SKILL.md alongside dist, README.md, and LICENSE', () => {
+  const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
+  assert.deepEqual(pkg.files, [
+    'dist/**/*.js',
+    'dist/**/*.d.ts',
+    'README.md',
+    'LICENSE',
+    'SKILL.md',
+  ]);
+});
+
 test('package.json check script runs typecheck, then build, then test', () => {
   const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
   assert.equal(pkg.scripts.check, 'npm run typecheck && npm run build && npm test');
