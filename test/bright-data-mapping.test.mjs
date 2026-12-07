@@ -18,7 +18,80 @@ test('malformed submit is a gap', () => { assert.equal(mapSubmitResponse(202, {}
 test('rate limit is classified without exposing body', () => { assert.deepEqual(mapSubmitResponse(429, { error: 'secret' }), { kind: 'gap', reason: 'rate-limited' }); });
 test('maps documented progress', () => { assert.deepEqual(mapProgressResponse(200, { status: 'running' }), { kind: 'progress', state: 'running' }); });
 test('unknown progress is a gap', () => { assert.equal(mapProgressResponse(200, { status: 'mystery' }).kind, 'gap'); });
-test('maps synthetic candidate fields only', () => { assert.deepEqual(mapResultsResponse(200, [{ name: 'A', place_id: 'p', lat: 1, lon: 2, phone_number: 'ignored' }], 2), { kind: 'results', candidates: [{ name: 'A', placeId: 'p', coordinates: { lat: 1, lon: 2 } }], gap: false, expand: true }); });
+test('maps synthetic candidate fields and drops unmapped extra fields', () => { assert.deepEqual(mapResultsResponse(200, [{ name: 'A', place_id: 'p', lat: 1, lon: 2, business_details: { hours: '9-5' }, extra_field: 'ignored' }], 2), { kind: 'results', candidates: [{ name: 'A', placeId: 'p', coordinates: { lat: 1, lon: 2 } }], gap: false, expand: true }); });
+test('maps all seven optional discovery metadata fields with trimmed strings', () => {
+  assert.deepEqual(
+    mapResultsResponse(200, [{
+      name: 'A',
+      place_id: 'p',
+      address: '  123 Main St  ',
+      url: ' https://maps.example/p1 ',
+      category: ' Coffee shop ',
+      rating: 4.5,
+      reviews_count: 128,
+      phone_number: ' +1-555-0100 ',
+      open_website: ' https://example.test ',
+      business_details: { raw: true },
+    }], 2),
+    {
+      kind: 'results',
+      candidates: [{
+        name: 'A',
+        placeId: 'p',
+        address: '123 Main St',
+        url: 'https://maps.example/p1',
+        category: 'Coffee shop',
+        rating: 4.5,
+        reviewsCount: 128,
+        phoneNumber: '+1-555-0100',
+        website: 'https://example.test',
+      }],
+      gap: false,
+      expand: true,
+    },
+  );
+});
+test('retains zero values for rating and reviews_count', () => {
+  assert.deepEqual(
+    mapResultsResponse(200, [{ name: 'A', place_id: 'p', rating: 0, reviews_count: 0 }], 2),
+    { kind: 'results', candidates: [{ name: 'A', placeId: 'p', rating: 0, reviewsCount: 0 }], gap: false, expand: true },
+  );
+});
+test('retains boundary rating of 5', () => {
+  assert.deepEqual(
+    mapResultsResponse(200, [{ name: 'A', place_id: 'p', rating: 5 }], 2),
+    { kind: 'results', candidates: [{ name: 'A', placeId: 'p', rating: 5 }], gap: false, expand: true },
+  );
+});
+test('omits null, blank, and wrong-type optional string metadata without marking incomplete', () => {
+  assert.deepEqual(
+    mapResultsResponse(200, [{
+      name: 'A',
+      place_id: 'p',
+      address: null,
+      url: '   ',
+      category: '',
+      phone_number: 12345,
+      open_website: ['https://example.test'],
+      rating: 4.2,
+    }], 2),
+    { kind: 'results', candidates: [{ name: 'A', placeId: 'p', rating: 4.2 }], gap: false, expand: true },
+  );
+});
+test('omits out-of-range, non-finite, and wrong-type rating and reviews_count without marking incomplete', () => {
+  for (const rating of [-0.1, 5.1, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, '4.5', null]) {
+    assert.deepEqual(
+      mapResultsResponse(200, [{ name: 'A', place_id: 'p', rating, category: 'Cafe' }], 2),
+      { kind: 'results', candidates: [{ name: 'A', placeId: 'p', category: 'Cafe' }], gap: false, expand: true },
+    );
+  }
+  for (const reviews_count of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1, '10', null]) {
+    assert.deepEqual(
+      mapResultsResponse(200, [{ name: 'A', place_id: 'p', reviews_count, category: 'Cafe' }], 2),
+      { kind: 'results', candidates: [{ name: 'A', placeId: 'p', category: 'Cafe' }], gap: false, expand: true },
+    );
+  }
+});
 test('empty results are not expanded', () => { assert.deepEqual(mapResultsResponse(200, [], 2), { kind: 'results', candidates: [], gap: false, expand: false }); });
 test('clean cap-hit retains candidates, reports gap, and enables expansion', () => { assert.deepEqual(mapResultsResponse(200, [{ name: 'A', place_id: 'p' }], 1), { kind: 'results', candidates: [{ name: 'A', placeId: 'p' }], gap: true, expand: true }); });
 test('mixed error below cap retains candidate as incomplete without expansion', () => {

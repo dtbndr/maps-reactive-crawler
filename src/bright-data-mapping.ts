@@ -16,11 +16,25 @@ export function mapAdmittedDiscoveryRequest(state: TraversalState, attempt: Atte
 }
 type RecordValue = Record<string, unknown>;
 type Gap = { kind: 'gap'; reason: string };
-type Candidate = { name: string; placeId: string; coordinates?: { lat: number; lon: number } };
+export type Candidate = {
+  name: string;
+  placeId: string;
+  coordinates?: { lat: number; lon: number };
+  address?: string;
+  url?: string;
+  category?: string;
+  rating?: number;
+  reviewsCount?: number;
+  phoneNumber?: string;
+  website?: string;
+};
 type Results = Gap | { kind: 'results'; candidates: Candidate[]; gap: boolean; expand: boolean };
 const gap = (reason = 'unrecognized-response'): Gap => ({ kind: 'gap', reason });
 const record = (value: unknown): value is RecordValue => typeof value === 'object' && value !== null && !Array.isArray(value);
 const text = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0;
+const trimmedText = (value: unknown): string | undefined => (typeof value === 'string' ? value.trim() || undefined : undefined);
+const optionalRating = (value: unknown): number | undefined => (typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 5 ? (value === 0 ? 0 : value) : undefined);
+const optionalReviewsCount = (value: unknown): number | undefined => (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? (value === 0 ? 0 : value) : undefined);
 
 export const MAPS_DATASET = 'gd_m8ebnr0q2qlklc02fz';
 export interface MappingInput { country: string; keyword: string; lat: number; lon: number; zoom: number; limit: number }
@@ -57,6 +71,20 @@ export function mapResultsResponse(status: number, body: unknown, limit: number)
       if (typeof item.lat !== 'number' || !Number.isFinite(item.lat) || Math.abs(item.lat) > 90 || typeof item.lon !== 'number' || !Number.isFinite(item.lon) || Math.abs(item.lon) > 180) { incomplete = true; continue; }
       candidate.coordinates = { lat: item.lat, lon: item.lon };
     }
+    const address = trimmedText(item.address);
+    if (address !== undefined) candidate.address = address;
+    const url = trimmedText(item.url);
+    if (url !== undefined) candidate.url = url;
+    const category = trimmedText(item.category);
+    if (category !== undefined) candidate.category = category;
+    const rating = optionalRating(item.rating);
+    if (rating !== undefined) candidate.rating = rating;
+    const reviewsCount = optionalReviewsCount(item.reviews_count);
+    if (reviewsCount !== undefined) candidate.reviewsCount = reviewsCount;
+    const phoneNumber = trimmedText(item.phone_number);
+    if (phoneNumber !== undefined) candidate.phoneNumber = phoneNumber;
+    const website = trimmedText(item.open_website);
+    if (website !== undefined) candidate.website = website;
     candidates.push(candidate);
   }
   if (incomplete && candidates.length === 0) return gap();
