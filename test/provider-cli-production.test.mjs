@@ -60,7 +60,7 @@ test('actual CLI affirmative start executes only downstream synthetic fetch', ()
   const resume=['dist/cli.js','resume','--provider','bright-data','--checkpoint',checkpoint,'--account','synthetic','--dataset',DATASET,'--submissions','4'];
   const beforeStale=logicalState(checkpoint);
   const stale=spawnSync('/usr/bin/python3',['test/helpers/provider-cli-pty.py','stale-yes',process.execPath,...resume],{encoding:'utf8',timeout:15000,env:{...env,SYNTHETIC_CHECKPOINT:checkpoint}});
-  assert.equal(stale.status,0,stale.stderr+stale.stdout); assert.match(stale.stdout,/Provider execution failed; inspect checkpoint locally with status or export --format v2\. No automatic resend is safe\./);
+  assert.equal(stale.status,0,stale.stderr+stale.stdout); assert.match(stale.stdout,/Provider execution failed; inspect checkpoint locally with status or export\. No automatic resend is safe\./);
   assert.equal(requestsOf(calls).length,1);
   assert.deepEqual(logicalState(checkpoint),beforeStale);
   const resumed=spawnSync('/usr/bin/python3',['test/helpers/provider-cli-pty.py','yes-success',process.execPath,...resume],{encoding:'utf8',timeout:15000,env});
@@ -123,7 +123,7 @@ test('--confirm on resume still rejects state changed after the read-only previe
   const before=logicalState(checkpoint), count=requestsOf(calls).length;
   const resume=['dist/cli.js','resume','--provider','bright-data','--checkpoint',checkpoint,'--account','synthetic','--dataset',DATASET,'--submissions','4','--confirm'];
   const stale=spawnSync(process.execPath,resume,{encoding:'utf8',timeout:15000,env:{...env,SYNTHETIC_STALE_CHECKPOINT:checkpoint,NODE_OPTIONS:preloads('provider-fetch-preload','stale-on-credential-read-preload')},stdio:['ignore','pipe','pipe']});
-  assert.equal(stale.status,1,stale.stderr+stale.stdout); assert.match(stale.stderr,/Provider execution failed; inspect checkpoint locally with status or export --format v2\. No automatic resend is safe\./);
+  assert.equal(stale.status,1,stale.stderr+stale.stdout); assert.match(stale.stderr,/Provider execution failed; inspect checkpoint locally with status or export\. No automatic resend is safe\./);
   assert.equal(requestsOf(calls).length,count); assert.deepEqual(logicalState(checkpoint),before);
  } finally {rmSync(dir,{recursive:true,force:true});}
 });
@@ -217,4 +217,12 @@ test('guarded CLI persists unsupported submission retry instruction without expo
   const resumed=run(['resume',...common]); assert.equal(resumed.status,0,resumed.stderr+resumed.stdout); assert.match(resumed.stdout,/invalid-retry-after/); assert.doesNotMatch(resumed.stdout,/Wed, 21 Oct/);
   assert.equal(requestsOf(calls).length,1); assert.equal(readFileSync(reads,'utf8'),'read\nread\n');
  } finally {rmSync(dir,{recursive:true,force:true});}
+});
+
+test('providerNextStep recommends bare export without legacy --format v2', () => {
+ for (const reason of ['exhausted', 'submission-limit', 'gap', 'unsupported-recovery', 'unsupported-submission-state', 'unknown-future-reason']) {
+  const step = providerNextStep(reason);
+  assert.match(step, /\bexport\b/, `expected export guidance for ${reason}`);
+  assert.doesNotMatch(step, /--format\s+v2/, `legacy --format v2 should not appear for ${reason}`);
+ }
 });
