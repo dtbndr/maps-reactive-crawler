@@ -5,6 +5,7 @@ import type { CandidateObservation, DetailWork } from './traversal.js';
 type DetailState = Exclude<DetailWork['status'], 'pending'> | 'not_attempted' | 'unknown';
 type Occurrence = {
   candidateId: string; name: string | null; coordinate: CandidateObservation['coordinate'];
+  address: string | null; url: string | null; category: string | null; rating: number | null; reviewsCount: number | null; phoneNumber: string | null; website: string | null;
   classification: CandidateObservation['classification']; fieldStatus: { name: 'present' | 'not_present'; coordinate: 'present' | 'not_present' };
   detailState: DetailState; sourceCell: string; workId: string; attemptId: string; observationId: string; occurrence: number;
 };
@@ -25,7 +26,9 @@ export function projectV2Checkpoint(options: { checkpoint: string }): V2Export {
     const detailState = state.detailWork === undefined ? 'unknown' : details.get(candidate.observationId);
     if (!detailState) throw new Error('Corrupt traversal checkpoint: occurrence detail work is missing');
     const occurrence: Occurrence = {
-      candidateId: candidate.id, name: candidate.name ?? null, coordinate: candidate.coordinate ?? null, classification: candidate.classification,
+      candidateId: candidate.id, name: candidate.name ?? null, coordinate: candidate.coordinate ?? null,
+      address: candidate.address ?? null, url: candidate.url ?? null, category: candidate.category ?? null, rating: candidate.rating ?? null, reviewsCount: candidate.reviewsCount ?? null, phoneNumber: candidate.phoneNumber ?? null, website: candidate.website ?? null,
+      classification: candidate.classification,
       fieldStatus: { name: candidate.name == null ? 'not_present' : 'present', coordinate: candidate.coordinate == null ? 'not_present' : 'present' },
       detailState, sourceCell: candidate.sourceCell, workId: attempt.workId, attemptId: candidate.attemptId, observationId: candidate.observationId, occurrence: candidate.occurrence,
     };

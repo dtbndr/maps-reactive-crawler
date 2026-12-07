@@ -69,3 +69,45 @@ for (const progress of ['starting', 'running']) test(`${progress} pauses after o
   assert.equal(s.gaps.filter(g => g.status === 'unresolved').length, 0);
   assert.equal(s.candidates.length, 0); assert.equal(s.queue.length, 0);
 }));
+
+test('async retrieve persists all 7 optional metadata fields including zero values and omits absent fields', async () => setup(async (state, _path, reopen) => {
+  const body = [
+    {
+      name: 'Async Full',
+      place_id: 'p-async-full',
+      lat: 51,
+      lon: -1,
+      address: '  456 Async Rd  ',
+      url: 'https://maps.example.test/async-full',
+      category: 'Bakery',
+      rating: 4.8,
+      reviews_count: 85,
+      phone_number: '+44 20 7946 0001',
+      open_website: 'https://async.example.test',
+    },
+    {
+      name: 'Async Zero',
+      place_id: 'p-async-zero',
+      rating: 0,
+      reviews_count: 0,
+    },
+  ];
+  await observeDurableBrightData(state, {
+    observe: async () => ({ status: 200, body: { status: 'ready' } }),
+    retrieve: async () => ({ status: 200, body }),
+  }, { ...bounds(), maxObservations: 2, observationDeadline: Date.now() + 5000 });
+  const reopened = reopen();
+  const [full, zero] = reopened.readTraversal().candidates;
+  assert.equal(full.address, '456 Async Rd');
+  assert.equal(full.url, 'https://maps.example.test/async-full');
+  assert.equal(full.category, 'Bakery');
+  assert.equal(full.rating, 4.8);
+  assert.equal(full.reviewsCount, 85);
+  assert.equal(full.phoneNumber, '+44 20 7946 0001');
+  assert.equal(full.website, 'https://async.example.test');
+  assert.equal(zero.rating, 0);
+  assert.equal(zero.reviewsCount, 0);
+  for (const field of ['address', 'url', 'category', 'phoneNumber', 'website']) {
+    assert.equal(Object.hasOwn(zero, field), false, `expected absent ${field} to be omitted`);
+  }
+}));

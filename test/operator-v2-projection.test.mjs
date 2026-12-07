@@ -45,7 +45,9 @@ test('v2 projects stored fields, identity, provenance and work association', () 
 }));
 
 function occurrence(c, state, detailState = 'not_attempted') {
-  return { candidateId: c.id, name: c.name ?? null, coordinate: c.coordinate ?? null, classification: c.classification,
+  return { candidateId: c.id, name: c.name ?? null, coordinate: c.coordinate ?? null,
+    address: c.address ?? null, url: c.url ?? null, category: c.category ?? null, rating: c.rating ?? null, reviewsCount: c.reviewsCount ?? null, phoneNumber: c.phoneNumber ?? null, website: c.website ?? null,
+    classification: c.classification,
     fieldStatus: { name: c.name == null ? 'not_present' : 'present', coordinate: c.coordinate == null ? 'not_present' : 'present' }, detailState,
     sourceCell: c.sourceCell, workId: state.attempts.find(a => a.id === c.attemptId).workId, attemptId: c.attemptId, observationId: c.observationId, occurrence: c.occurrence };
 }
@@ -180,3 +182,51 @@ test('public v2 export preserves representative internal projection and fails cl
   assert.throws(() => exportResults({ checkpoint, format: 'v2' }));
   assert.deepEqual(readFileSync(checkpoint), damaged);
 }));
+
+test('v2 projects populated, zero, and absent optional metadata as flat nullable properties while keeping fieldStatus and v1 unchanged', () => fixture(({ checkpoint }) => {
+  const v2 = exportResults({ checkpoint, format: 'v2' });
+  const [full, zero, absent] = v2.unverifiedObservations;
+  assert.equal(full.address, '789 Projection Ave');
+  assert.equal(full.url, 'https://maps.example.test/proj');
+  assert.equal(full.category, 'Restaurant');
+  assert.equal(full.rating, 4.2);
+  assert.equal(full.reviewsCount, 37);
+  assert.equal(full.phoneNumber, '+1 555-0199');
+  assert.equal(full.website, 'https://proj.example.test');
+  assert.deepEqual(full.fieldStatus, { name: 'present', coordinate: 'present' });
+
+  assert.equal(zero.rating, 0);
+  assert.equal(zero.reviewsCount, 0);
+  assert.equal(zero.address, null);
+  assert.equal(zero.url, null);
+  assert.equal(zero.category, null);
+  assert.equal(zero.phoneNumber, null);
+  assert.equal(zero.website, null);
+  assert.deepEqual(zero.fieldStatus, { name: 'present', coordinate: 'not_present' });
+
+  for (const field of ['address', 'url', 'category', 'rating', 'reviewsCount', 'phoneNumber', 'website']) {
+    assert.equal(absent[field], null, `expected absent ${field} to project as null`);
+  }
+  assert.deepEqual(absent.fieldStatus, { name: 'not_present', coordinate: 'not_present' });
+
+  const v1 = exportResults({ checkpoint });
+  assert.equal(v1.version, 1);
+  for (const field of ['address', 'url', 'category', 'rating', 'reviewsCount', 'phoneNumber', 'website']) {
+    assert.equal(Object.hasOwn(v1.unverifiedObservations[0], field), false, `v1 should not expose ${field}`);
+  }
+}, [
+  {
+    id: 'p-full',
+    name: 'Full',
+    coordinate: { latitude: 0, longitude: 0 },
+    address: '789 Projection Ave',
+    url: 'https://maps.example.test/proj',
+    category: 'Restaurant',
+    rating: 4.2,
+    reviewsCount: 37,
+    phoneNumber: '+1 555-0199',
+    website: 'https://proj.example.test',
+  },
+  { id: 'p-zero', name: 'Zero', rating: 0, reviewsCount: 0 },
+  { id: 'p-absent' },
+]));
