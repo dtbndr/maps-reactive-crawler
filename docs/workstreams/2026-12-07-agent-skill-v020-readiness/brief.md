@@ -1,7 +1,7 @@
 # Agent Skill and v0.2.0 Release Readiness Workstream Brief
 
 **Date**: 2026-12-07
-**Status**: Approved
+**Status**: Done
 
 ## Why
 Complete Milestone 5 (`v0.2.0`) by adding a reusable `SKILL.md` that teaches CLI-capable AI apps the safe crawl-and-export workflow, and by verifying `v0.2.0` offline packaging, release audit, and documentation alignment. The operator gets a verified, truthful `v0.2.0` local/Git release candidate with an optional operator-gated bounded live smoke check before tagging.
