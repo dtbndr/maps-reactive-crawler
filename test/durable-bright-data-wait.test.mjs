@@ -81,6 +81,34 @@ test('maxObservations is one invocation-wide budget across snapshots and cells',
   assert.equal(result.reason, 'observation-pending'); assert.deepEqual(ctx.sleeps, [10], 'one sleep between the second and third observation');
 }));
 
+test('wait skips Retry-After sleep when maxObservations is already exhausted and preserves pacing for resume', () => scenario({ cells: 2, submissions: 2 }, async ctx => {
+  const transport = transportFor(ctx, {
+    submitResponse: () => ctx.sends === 1
+      ? { status: 202, body: { snapshot_id: 'id-1' } }
+      : { status: 202, body: { snapshot_id: 'id-2' }, retryAfter: '30' },
+    results: id => id === 'id-1' ? [{ name: 'Synthetic', place_id: 'one' }] : [],
+  });
+  const result = await runSyntheticBrightData(ctx.state, transport, bounds({ maxObservations: 1, wait: ctx.wait({ pollIntervalMs: 10 }) }), ctx.clock);
+  assert.equal(result.reason, 'observation-pending');
+  assert.deepEqual(ctx.sleeps, []);
+  assert.equal(ctx.sends, 2);
+  assert.equal(ctx.observes, 1);
+  const stored = ctx.state.readTraversal();
+  assert.ok(stored.activeTime < 30000, `expected zero sleep activeTime debit, got ${stored.activeTime}`);
+  const pending = stored.attempts.find(a => a.knownId === 'id-2');
+  assert.ok(pending, 'second submission knownId should remain persisted');
+  assert.equal(pending.retryAfterNotBeforeEpochMs, 1000000 + 30000);
+  // Subsequent resume honors persisted Retry-After pacing without losing the acknowledged snapshot.
+  const nonWaitResume = await runSyntheticBrightData(ctx.state, transport, bounds({ maxObservations: 1 }), ctx.clock);
+  assert.equal(nonWaitResume.reason, 'retry-after-pending');
+  assert.equal(ctx.observes, 1);
+  const waitResume = await runSyntheticBrightData(ctx.state, transport, bounds({ maxObservations: 1, wait: ctx.wait({ pollIntervalMs: 10 }) }), ctx.clock);
+  assert.equal(waitResume.reason, 'submission-limit');
+  assert.deepEqual(ctx.sleeps, [30000]);
+  assert.equal(ctx.sends, 2);
+  assert.equal(ctx.observes, 2);
+}));
+
 // Submits with a long Retry-After through the unchanged default path, leaving a persisted not-before for the wait cases.
 async function pendingRetry(ctx, delay = '60') {
   const transport = transportFor(ctx, { retryAfter: delay });
