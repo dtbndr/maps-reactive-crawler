@@ -39,3 +39,56 @@ for (const [label, body, outcome] of [
   if (outcome === 'parked') { await runSyntheticBrightData(state,transport,bounds()); assert.equal(sends,1); }
  } finally { state?.close(); rmSync(dir,{recursive:true,force:true}); }
 });
+
+test('inline 200 persists all 7 optional metadata fields including zero values and omits absent fields', async () => {
+ const dir = mkdtempSync(join(tmpdir(), 'inline-metadata-'));
+ const path = join(dir, 'state.db');
+ const binding = { version: 2, mode: 'bright-data', keyword: 'coffee', country: 'GB', zoom: 14, limitPerInput: 10 };
+ let state;
+ try {
+  DurableState.createBound(path, binding, createTraversal({ seed: { latitude: 51, longitude: -1 }, spacing: 1000, area: { type: 'radius', radius: 2000 } }, { cells: 5, submissions: 1, activeTime: 10000 }));
+  state = DurableState.openBound(path, binding);
+  const body = [
+   {
+    name: 'Full Place',
+    place_id: 'p-full',
+    lat: 51,
+    lon: -1,
+    address: '  123 Synthetic St  ',
+    url: 'https://maps.example.test/full',
+    category: 'Cafe',
+    rating: 4.5,
+    reviews_count: 120,
+    phone_number: '+44 20 7946 0000',
+    open_website: 'https://full.example.test',
+   },
+   {
+    name: 'Zero Place',
+    place_id: 'p-zero',
+    rating: 0,
+    reviews_count: 0,
+   },
+  ];
+  const transport = {
+   submit: async () => ({ status: 200, body }),
+   observe: async () => { throw Error('unexpected'); },
+   retrieve: async () => { throw Error('unexpected'); },
+  };
+  await runSyntheticBrightData(state, transport, { requestMilliseconds: 1000, activeUntil: Date.now() + 10000, maxObservations: 1, observationDeadline: Date.now() + 10000 });
+  state.close();
+  state = DurableState.openBound(path, binding);
+  const [full, zero] = state.readTraversal().candidates;
+  assert.equal(full.address, '123 Synthetic St');
+  assert.equal(full.url, 'https://maps.example.test/full');
+  assert.equal(full.category, 'Cafe');
+  assert.equal(full.rating, 4.5);
+  assert.equal(full.reviewsCount, 120);
+  assert.equal(full.phoneNumber, '+44 20 7946 0000');
+  assert.equal(full.website, 'https://full.example.test');
+  assert.equal(zero.rating, 0);
+  assert.equal(zero.reviewsCount, 0);
+  for (const field of ['address', 'url', 'category', 'phoneNumber', 'website']) {
+   assert.equal(Object.hasOwn(zero, field), false, `expected absent ${field} to be omitted`);
+  }
+ } finally { state?.close(); rmSync(dir, { recursive: true, force: true }); }
+});

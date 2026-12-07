@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { spawn, spawnSync } from 'node:child_process';
-import { DurableState, setAfterCreateForTest, setAfterOwnerReadForTest, setBeforePublishForTest } from '../dist/durable-state.js';
+import { DurableState, readOnlyCheckpointSnapshot, setAfterCreateForTest, setAfterOwnerReadForTest, setBeforePublishForTest } from '../dist/durable-state.js';
+import { createTraversal, validateGeometry, admitNextCell, reserveSubmission, observeKnownId, applyDiscoveryResult } from '../dist/index.js';
 
 const temp = () => { const dir = mkdtempSync(join(tmpdir(), 'crawler-state-')); return { dir, path: join(dir, 'state.db') }; };
 test('public DurableState.open rejects bound checkpoints before application mutation', () => {
@@ -168,4 +169,82 @@ test('reacquires ownership after abrupt owner process death', () => {
     assert.equal(child.status,0,child.stderr);
     const recovered=DurableState.open(path); recovered.close();
   } finally { rmSync(dir,{recursive:true,force:true}); }
+});
+
+function createTraversalWithCandidates(candidates) {
+  let state = createTraversal(validateGeometry({ seed: { latitude: 0, longitude: 0 }, spacing: 100, area: { type: 'bbox', south: -1, north: 1, west: -1, east: 1 } }), { cells: 5, submissions: 1, activeTime: 100 });
+  const key = state.queue[0];
+  state = reserveSubmission(admitNextCell(state), key);
+  state = { ...state, attempts: state.attempts.map(a => ({ ...a, status: 'dispatched', knownId: 'synthetic' })) };
+  state = observeKnownId(state, key, 'synthetic', 0);
+  return applyDiscoveryResult(state, key, { status: 'success', candidates });
+}
+
+test('v0.1.0 legacy checkpoint without optional candidate metadata opens cleanly alongside valid optional metadata', () => {
+  const { dir, path } = temp();
+  const identity = 'a'.repeat(64);
+  try {
+    const state = createTraversalWithCandidates([
+      { id: 'legacy', name: 'Legacy Place', coordinate: { latitude: 0, longitude: 0 } },
+      {
+        id: 'enriched',
+        name: 'Enriched Place',
+        address: '10 Test Way',
+        url: 'https://maps.example.test/enriched',
+        category: 'Coffee Shop',
+        rating: 0,
+        reviewsCount: 0,
+        phoneNumber: '+1 555-0100',
+        website: 'https://enriched.example.test',
+      },
+    ]);
+    DurableState.createBound(path, identity, state);
+    const snapshot = readOnlyCheckpointSnapshot(path);
+    assert.equal(snapshot.traversal.candidates[0].id, 'legacy');
+    assert.equal(Object.hasOwn(snapshot.traversal.candidates[0], 'address'), false);
+    assert.equal(snapshot.traversal.candidates[1].rating, 0);
+    assert.equal(snapshot.traversal.candidates[1].reviewsCount, 0);
+    const reopened = DurableState.openBound(path, identity);
+    reopened.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('fails closed with Corrupt traversal checkpoint on malformed persisted optional candidate metadata', () => {
+  const { dir, path } = temp();
+  const identity = 'b'.repeat(64);
+  try {
+    const baseState = createTraversalWithCandidates([{ id: 'p1', name: 'Place One' }]);
+    DurableState.createBound(path, identity, baseState);
+    const malformedCases = [
+      ['address null', { address: null }],
+      ['address empty', { address: '' }],
+      ['address whitespace', { address: '   ' }],
+      ['address number', { address: 42 }],
+      ['url empty', { url: '' }],
+      ['url null', { url: null }],
+      ['category whitespace', { category: '\t\n' }],
+      ['phoneNumber number', { phoneNumber: 12345 }],
+      ['website boolean', { website: true }],
+      ['rating null', { rating: null }],
+      ['rating negative', { rating: -0.1 }],
+      ['rating above 5', { rating: 5.1 }],
+      ['rating string', { rating: '4.5' }],
+      ['reviewsCount null', { reviewsCount: null }],
+      ['reviewsCount negative', { reviewsCount: -1 }],
+      ['reviewsCount float', { reviewsCount: 1.5 }],
+      ['reviewsCount unsafe integer', { reviewsCount: Number.MAX_SAFE_INTEGER + 1 }],
+      ['reviewsCount string', { reviewsCount: '10' }],
+    ];
+    const db = new DatabaseSync(path);
+    const update = db.prepare('UPDATE traversal SET payload = ? WHERE id = 1');
+    try {
+      for (const [label, patch] of malformedCases) {
+        const corrupt = structuredClone(baseState);
+        Object.assign(corrupt.candidates[0], patch);
+        update.run(JSON.stringify(corrupt));
+        assert.throws(() => readOnlyCheckpointSnapshot(path), /Corrupt traversal checkpoint/, `readOnlyCheckpointSnapshot should reject ${label}`);
+        assert.throws(() => DurableState.openBound(path, identity), /Corrupt traversal checkpoint/, `openBound should reject ${label}`);
+      }
+    } finally { db.close(); }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

@@ -1,6 +1,6 @@
 import type { DurableState } from './durable-state.js';
 import { submitOnce, observeOnce, retrieveOnce, type SyntheticTransport, type HandoffBounds } from './bright-data-handoff.js';
-import { mapAdmittedDiscoveryRequest } from './bright-data-mapping.js';
+import { mapAdmittedDiscoveryRequest, type Candidate } from './bright-data-mapping.js';
 import { admitNextCell, reserveSubmission, dispatchSubmission, confirmNoSend, markUncertain, applyDiscoveryResult, unresolvedSubmissionBlock, type Attempt } from './traversal.js';
 
 export const DEFAULT_WAIT_POLL_INTERVAL_MS = 5000;
@@ -37,6 +37,21 @@ async function sleepDebited(state: DurableState, milliseconds: number, sleep: (m
 
 const isBlockingGap = (g: { cause: string; scope?: string; status?: string }): boolean =>
   g.status !== 'resolved' && g.status !== 'skipped' && !(g.cause === 'partial' && g.scope === 'isolated');
+
+function toDiscoveryCandidate(candidate: Candidate) {
+  return {
+    id: candidate.placeId,
+    name: candidate.name,
+    ...(candidate.coordinates ? { coordinate: { latitude: candidate.coordinates.lat, longitude: candidate.coordinates.lon } } : {}),
+    ...(candidate.address !== undefined ? { address: candidate.address } : {}),
+    ...(candidate.url !== undefined ? { url: candidate.url } : {}),
+    ...(candidate.category !== undefined ? { category: candidate.category } : {}),
+    ...(candidate.rating !== undefined ? { rating: candidate.rating } : {}),
+    ...(candidate.reviewsCount !== undefined ? { reviewsCount: candidate.reviewsCount } : {}),
+    ...(candidate.phoneNumber !== undefined ? { phoneNumber: candidate.phoneNumber } : {}),
+    ...(candidate.website !== undefined ? { website: candidate.website } : {}),
+  };
+}
 
 /** Offline injected-transport runner. The caller owns the bound checkpoint for the whole invocation. */
 export async function runSyntheticBrightData(state: DurableState, transport: SyntheticTransport & { retrieve(id: string, signal?: AbortSignal): Promise<{ status: number; body: unknown }> }, bounds: HandoffBounds & { maxObservations: number; observationDeadline: number; wait?: WaitBounds }, clock: Clock = defaultClock): Promise<{ reason: string }> {
@@ -152,7 +167,7 @@ export async function observeDurableBrightData(state: DurableState, transport: {
         const latest = s.attempts.find(a => a.id === attempt.id);
         if (latest?.status !== 'observing' || latest.knownId !== id || s.paused || s.cancelled) throw new Error('Observation no longer applicable');
         const attempts = s.attempts.map(a => a.id === attempt.id ? { ...a, status: 'observed' as const } : a);
-        const candidates = result.candidates.map(c => ({ id: c.placeId, name: c.name, ...(c.coordinates ? { coordinate: { latitude: c.coordinates.lat, longitude: c.coordinates.lon } } : {}) }));
+        const candidates = result.candidates.map(toDiscoveryCandidate);
         return applyDiscoveryResult({ ...s, attempts, gaps: removeStaleGap(s.gaps) }, attempt.cellKey, candidates.length ? (result.gap ? { status: 'partial', candidates, ...(result.expand ? { expand: true } : { gapScope: 'global' as const }) } : { status: 'success', candidates }) : { status: 'empty' });
       });
       return;
@@ -215,7 +230,7 @@ export async function submitDurableBrightData(state: DurableState, transport: Pi
         const attempt = s.attempts.at(-1);
         if (!attempt || attempt.id !== current.attempts.at(-1)!.id || attempt.status !== 'dispatched' || s.paused || s.cancelled) throw new Error('Inline result no longer applicable');
         const attempts = s.attempts.map(a => a.id === attempt.id ? { ...a, status: 'observed' as const, inlineResult: true as const } : a);
-        const candidates = result.candidates.map(c => ({ id: c.placeId, name: c.name, ...(c.coordinates ? { coordinate: { latitude: c.coordinates.lat, longitude: c.coordinates.lon } } : {}) }));
+        const candidates = result.candidates.map(toDiscoveryCandidate);
         return applyDiscoveryResult({ ...s, attempts }, cell, candidates.length ? (result.gap ? { status: 'partial', candidates, ...(result.expand ? { expand: true } : { gapScope: 'global' as const }) } : { status: 'success', candidates }) : { status: 'empty' });
       });
     } else if (!called) state.transitionTraversal(s => confirmNoSend(s, cell));
