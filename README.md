@@ -1,6 +1,6 @@
 # Maps Reactive Crawler
 
-An early-stage operator-run, open-source Google Maps spatial crawler. The bounded traversal, SQLite recovery path, fixture-backed operator CLI, guarded direct-provider path, and standalone location selection are implemented and offline fixture-tested. One bounded one-cell live Nominatim plus Bright Data run succeeded on 2026-12-05 ([observation](docs/research/bounded-live-discovery-observation.md)), and a bounded 3-cell live Bright Data validation (`--wait`, reactive expansion, live `resume`, and `export --format v2`) succeeded on 2026-12-07 ([observation](docs/research/bounded-multicell-live-validation.md)); live mid-flight crash recovery, live detail enrichment, returned-place boundary filtering, and the complete end-to-end crawler remain unvalidated. Synthetic fixture identity tests do not establish live-provider identity or behavior. The intended first release starts from one location and expands to neighboring cells based on results, within explicit geographic and work limits.
+An early-stage operator-run, open-source Google Maps spatial crawler. The bounded traversal, SQLite recovery path, fixture-backed operator CLI, guarded direct-provider path, standalone location selection, `v0.2.0` discovery metadata extraction, and `--inside-only`/`--dedupe`/`jsonl`/`csv` export are implemented and offline fixture-tested. One bounded one-cell live Nominatim plus Bright Data run succeeded on 2026-12-05 ([observation](docs/research/bounded-live-discovery-observation.md)), and a bounded 3-cell live Bright Data validation (`--wait`, reactive expansion, live `resume`, and `v0.1.0` `export --format v2`) succeeded on 2026-12-07 ([observation](docs/research/bounded-multicell-live-validation.md)); `v0.2.0` discovery metadata extraction and `--inside-only`/`--dedupe`/`jsonl`/`csv` export remain offline fixture-tested (pending an optional operator-gated bounded live smoke check), and live mid-flight crash recovery, live detail enrichment, and the complete end-to-end crawler remain unvalidated. Synthetic fixture identity tests do not establish live-provider identity or behavior. The intended first release starts from one location and expands to neighboring cells based on results, within explicit geographic and work limits.
 
 ## First-release direction
 
@@ -13,7 +13,7 @@ See the [happy path](docs/happy-path.md), [roadmap](docs/roadmap.md), and [SDLC 
 
 ## Installation and setup
 
-`v0.1.0` is packaged for local/Git-only checkout use (`"private": true` in [package.json](package.json); not published to npm—do not use `npx maps-reactive-crawler`).
+`v0.2.0` is packaged for local/Git-only checkout use (`"private": true` in [package.json](package.json); not published to npm—do not use `npx maps-reactive-crawler`).
 
 Install [mise](https://mise.jdx.dev/), then clone and verify locally:
 
@@ -30,7 +30,11 @@ mise exec -- npm run check
 - `./dist/cli.js <command> ...` (when Node 26 is active on `PATH`, e.g., via mise shell activation)
 - `mise exec -- npm link`, then `maps-reactive-crawler <command> ...` (exposes the `bin` entrypoint locally)
 
-Tests are offline and require no Bright Data credentials. They cover geometry, traversal, work limits, CLI argument/preview/polling guards, and synthetic SQLite durable recovery and result identity across fresh-process restarts. They do not validate a live provider or its multi-cell traversal, identity, retry, billing, lookup, or cancellation contracts.
+Tests are offline and require no Bright Data credentials. They cover geometry, traversal, work limits, CLI argument/preview/polling guards, `v0.2.0` discovery metadata extraction and export ergonomics, and synthetic SQLite durable recovery and result identity across fresh-process restarts. They do not validate a live provider or its multi-cell traversal, identity, retry, billing, lookup, or cancellation contracts.
+
+## Agent Skill
+
+CLI-capable AI coding agents can load the repo-root Agent Skill in [SKILL.md](SKILL.md) (included in the `v0.2.0` package `files` list). It encodes the safe, approval-gated operator workflow (`location` → read-only `start --preview` → explicit operator spend approval → `start --confirm --wait` / `resume --confirm --wait` → `status` / `cancel` → `export`), fail-closed recovery rules, and stream-separated tabular export where `--format jsonl` and `--format csv` write pure records to `stdout` and one JSON `export_summary` object to `stderr` (capture both streams, e.g., `export --checkpoint ./crawl.db --inside-only --dedupe --format csv > ./places.csv 2> ./export-summary.json`, and inspect `export_summary` for counts, `verifiedIdentity: false`, and partial/unresolved gap caveats).
 
 ## Offline operator CLI
 
@@ -155,7 +159,7 @@ Boundaries and safety caveats:
 - Direct API use is permitted with notice (displayed in every preview).
 - A local stop or abort does not cancel a remote provider job; preserve known IDs and unresolved gaps for manual investigation rather than automatically resending uncertain work.
 - Clean cap-hit cells (`limit_per_input` reached with no malformed/error entries) record an isolated `partial` gap (cannot establish complete coverage) while still expanding eligible cardinal neighbors; malformed or error-bearing partial responses fail closed as global gaps without expansion. Returned places are not strictly filtered to the requested area and may fall outside it.
-- Bounded live runs succeeded on 2026-12-05 (one-cell Nominatim + Bright Data, [observation](docs/research/bounded-live-discovery-observation.md)) and 2026-12-07 (3-cell reactive expansion, inline `200` and async `202`/`Retry-After` `--wait` polling, live `resume`, and `export --format v2`, [observation](docs/research/bounded-multicell-live-validation.md)); live crash recovery, live detail lookup, returned-place filtering, and the complete end-to-end crawler remain unvalidated.
+- Bounded live runs succeeded on 2026-12-05 (one-cell Nominatim + Bright Data, [observation](docs/research/bounded-live-discovery-observation.md)) and 2026-12-07 (3-cell reactive expansion, inline `200` and async `202`/`Retry-After` `--wait` polling, live `resume`, and `v0.1.0` `export --format v2`, [observation](docs/research/bounded-multicell-live-validation.md)); `v0.2.0` discovery metadata extraction and `--inside-only`/`--dedupe`/`jsonl`/`csv` export are offline fixture-tested (pending an optional operator-gated smoke check), while live crash recovery, live detail lookup, and the complete end-to-end crawler remain unvalidated.
 - All automated tests are offline and use synthetic fixtures/transports (no live or paid provider calls). Polling safety is fixture-tested across single-step pauses and bounded `--wait` sleep/poll loops; cross-resume spacing, aggregate cost bounds, provider cadence, contracts, rights, and account pricing remain live-readiness questions requiring separate operator authorization. See the [polling safety workstream](docs/workstreams/2026-11-28-provider-polling-safety/brief.md).
 
 The [.env.example](.env.example) file contains a placeholder, not a working integration. Never commit credentials, provider data, location caches, or checkpoint files. Live provider calls may incur charges and require explicit operator approval.
