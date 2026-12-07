@@ -78,7 +78,28 @@ test('CLI emits successful status and export documents for an existing checkpoin
       discoveryGaps: [], detailGaps: [], pendingDetails: [],
       coverage: { cellCenterEligibility: true, returnedPlacesFiltered: false, exhaustive: false, detailComplete: false },
     };
-    const expectedExport = { version: 2, status: expectedStatus, verifiedPlaces: [], unverifiedObservations: [] };
+    const expectedExport = {
+      version: 2,
+      status: expectedStatus,
+      projection: {
+        insideOnly: false,
+        dedupe: null,
+        counts: {
+          rawObservations: 0,
+          insideObservations: 0,
+          outsideObservations: 0,
+          unverifiedObservations: 0,
+          exportedObservations: 0,
+        },
+        caveats: {
+          exhaustive: false,
+          returnedPlacesFiltered: false,
+          hasPartialOrUnresolvedGaps: false,
+        },
+      },
+      verifiedPlaces: [],
+      unverifiedObservations: [],
+    };
     const libraryExport = operator.exportResults({ checkpoint });
     assert.deepEqual(libraryExport, expectedExport);
     assert.equal(libraryExport.version, 2);
@@ -310,5 +331,40 @@ test('read-only export preserves occurrence provenance and classifies a live-app
       assert.equal(document.status.state, 'potentially_interrupted');
       assert.deepEqual(operator.status({ checkpoint }), document.status);
     } finally { after.close(); }
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});
+
+test('exportResults supports insideOnly and dedupe directly on default json export without altering OperatorStatus', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'inspection-projection-flags-'));
+  const checkpoint = join(directory, 'state.db');
+  const fixturePath = join(directory, 'fixture.json');
+  try {
+    writeFileSync(fixturePath, JSON.stringify({ version: 1, discoveries: { 'work:0,0': { id: 'seed', observationId: 'seed' } }, observations: { seed: { result: { status: 'success', candidates: [
+      { id: 'dup', coordinate: { latitude: 0, longitude: 0 }, verifiedCanonicalKey: 'vk:dup' },
+      { id: 'dup', coordinate: { latitude: 5, longitude: 5 } },
+      { id: 'out', coordinate: { latitude: 6, longitude: 6 }, verifiedCanonicalKey: 'vk:out' },
+    ] }, elapsed: 0 } } }));
+    await operator.start({ checkpoint, fixture: fixturePath, geometry, limits: { cells: 1, submissions: 1, activeTime: 100 }, onPreflight() {} });
+
+    const insideOnly = operator.exportResults({ checkpoint, insideOnly: true });
+    assert.equal(insideOnly.version, 2);
+    assert.equal(insideOnly.projection?.insideOnly, true);
+    assert.equal(insideOnly.projection?.caveats?.returnedPlacesFiltered, true);
+    assert.equal(insideOnly.projection?.counts?.exportedObservations, 1);
+    assert.equal(insideOnly.status.version, 1);
+    assert.equal(insideOnly.status.coverage.returnedPlacesFiltered, false);
+
+    const deduped = operator.exportResults({ checkpoint, dedupe: true });
+    assert.equal(deduped.version, 2);
+    assert.equal(deduped.projection?.dedupe?.mode, 'provider_place_id');
+    assert.equal(deduped.projection?.dedupe?.verifiedIdentity, false);
+    assert.equal(deduped.projection?.counts?.uniqueProviderPlaceIds, 2);
+    assert.deepEqual(deduped.providerPlaceIdGroups?.map(g => g.providerPlaceId), ['dup', 'out']);
+    assert.equal(deduped.status.version, 1);
+    assert.equal(deduped.status.coverage.returnedPlacesFiltered, false);
+
+    const statusDoc = operator.status({ checkpoint });
+    assert.equal(statusDoc.version, 1);
+    assert.equal(statusDoc.coverage.returnedPlacesFiltered, false);
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
