@@ -9,6 +9,7 @@ import {
   type OperatorOccurrence,
   type ProviderPlaceIdGroup,
 } from './operator-v2-projection-internal.js';
+import { formatExport, type ExportSummary, type FormattedExport } from './export-formats.js';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { DurableState, readOnlyCheckpointSnapshot } from './durable-state.js';
@@ -330,11 +331,14 @@ export function status(options: { checkpoint: string }): OperatorStatus {
   return projectOperatorStatus(snapshot.traversal, { pid: snapshot.ownerPid, alive: snapshot.ownerAlive });
 }
 
+export type ExportFormat = 'json' | 'jsonl' | 'csv';
 export type {
   ExportCaveats,
   ExportCounts,
   ExportDedupeInfo,
   ExportProjection,
+  ExportSummary,
+  FormattedExport,
   OperatorDedupedExport,
   OperatorExport,
   OperatorOccurrence,
@@ -343,7 +347,17 @@ export type {
 export function exportResults(options: { checkpoint: string; format?: 'json'; insideOnly?: boolean; dedupe: true }): OperatorDedupedExport;
 export function exportResults(options: { checkpoint: string; format?: 'json'; insideOnly?: boolean; dedupe?: false }): OperatorExport;
 export function exportResults(options: { checkpoint: string; format?: 'json'; insideOnly?: boolean; dedupe?: boolean }): OperatorExport | OperatorDedupedExport;
-export function exportResults(options: { checkpoint: string; format?: 'json'; insideOnly?: boolean; dedupe?: boolean }): OperatorExport | OperatorDedupedExport {
+export function exportResults(options: { checkpoint: string; format: 'jsonl' | 'csv'; insideOnly?: boolean; dedupe?: boolean }): FormattedExport;
+export function exportResults(options: { checkpoint: string; format?: ExportFormat; insideOnly?: boolean; dedupe?: boolean }): OperatorExport | OperatorDedupedExport | FormattedExport;
+export function exportResults(options: { checkpoint: string; format?: ExportFormat; insideOnly?: boolean; dedupe?: boolean }): OperatorExport | OperatorDedupedExport | FormattedExport {
+  if (options.format === 'jsonl' || options.format === 'csv') {
+    return formatExport({
+      checkpoint: options.checkpoint,
+      format: options.format,
+      ...(options.insideOnly !== undefined ? { insideOnly: options.insideOnly } : {}),
+      ...(options.dedupe !== undefined ? { dedupe: options.dedupe } : {}),
+    });
+  }
   if (options.format !== undefined && options.format !== 'json') throw new Error('Unsupported export format');
   return projectV2Checkpoint({
     checkpoint: options.checkpoint,
