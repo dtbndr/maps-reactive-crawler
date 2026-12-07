@@ -172,12 +172,26 @@ test('blank account, keyword or country fails validation before any prompt, cred
   for (const flag of ['--account','--keyword','--country']) for (const mode of ['--confirm','--preview']) {
    const result = cli(dir, [...replaceValue(startArgs(checkpoint), flag, '   '), mode]);
    assert.equal(result.status, 1, `${flag} ${mode}`); assert.equal(result.stdout, '');
-   // A blank keyword or country is already rejected by binding validation; a blank account by the preview function.
-   assert.match(result.stderr, flag === '--account' ? /Invalid effective invocation/ : /Invalid effective invocation|invalid operator binding/);
+   assert.match(result.stderr, /Invalid effective invocation/);
+   assert.doesNotMatch(result.stderr, /invalid operator binding/i);
    untouched(result, checkpoint);
   }
   const prompted = pty(dir, 'expect-blocked', replaceValue(startArgs(checkpoint), '--account', '   '));
   assert.equal(prompted.status, 0, prompted.stderr + prompted.stdout); assert.doesNotMatch(prompted.stdout, /READY: Type yes/); untouched(prompted, checkpoint);
+ } finally { rmSync(dir, {recursive:true, force:true}); }
+});
+
+test('out-of-range zoom or limit-per-input on start fails with Invalid effective invocation before any prompt, credential read or network call', () => {
+ const dir = mkdtempSync(join(tmpdir(), 'cli-range-'));
+ try {
+  const checkpoint = join(dir, 'checkpoint');
+  for (const [flag, badValue] of [['--zoom', '22'], ['--limit-per-input', '201']]) for (const mode of ['--confirm', '--preview']) {
+   const result = cli(dir, [...replaceValue(startArgs(checkpoint), flag, badValue), mode]);
+   assert.equal(result.status, 1, `${flag}=${badValue} ${mode}`); assert.equal(result.stdout, '');
+   assert.match(result.stderr, /Invalid effective invocation/);
+   assert.doesNotMatch(result.stderr, /invalid operator binding/i);
+   untouched(result, checkpoint);
+  }
  } finally { rmSync(dir, {recursive:true, force:true}); }
 });
 
