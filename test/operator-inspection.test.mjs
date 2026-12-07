@@ -78,10 +78,10 @@ test('CLI emits successful status and export documents for an existing checkpoin
       discoveryGaps: [], detailGaps: [], pendingDetails: [],
       coverage: { cellCenterEligibility: true, returnedPlacesFiltered: false, exhaustive: false, detailComplete: false },
     };
-    const expectedExport = { version: 1, status: expectedStatus, verifiedPlaces: [], unverifiedObservations: [] };
+    const expectedExport = { version: 2, status: expectedStatus, verifiedPlaces: [], unverifiedObservations: [] };
     const libraryExport = operator.exportResults({ checkpoint });
     assert.deepEqual(libraryExport, expectedExport);
-    assert.equal(libraryExport.version, 1);
+    assert.equal(libraryExport.version, 2);
     for (const command of ['status', 'export']) {
       const result = spawnSync(process.execPath, [new URL(cli).pathname, command, '--checkpoint', checkpoint], { encoding: 'utf8' });
       assert.equal(result.status, 0, result.stderr);
@@ -96,31 +96,52 @@ test('CLI emits successful status and export documents for an existing checkpoin
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
 
-test('explicit v2 library and CLI export select the internal projection', () => {
-  const directory = mkdtempSync(join(tmpdir(), 'inspection-v2-'));
+test('default and json library export select the rich version 2 projection', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'inspection-json-'));
   const checkpoint = join(directory, 'state.db');
   try {
     DurableState.createBound(checkpoint, createHash('sha256').update('fixture').digest('hex'), createTraversal(validateGeometry(geometry), { cells: 1, submissions: 2, activeTime: 100 }));
-    const v1 = operator.exportResults({ checkpoint });
-    assert.equal(v1.version, 1);
-    const v2 = operator.exportResults({ checkpoint, format: 'v2' });
-    assert.equal(v2.version, 2);
-    assert.deepEqual(v2, projectV2Checkpoint({ checkpoint }));
+    const projected = projectV2Checkpoint({ checkpoint });
+    const bare = operator.exportResults({ checkpoint });
+    assert.equal(bare.version, 2);
+    assert.deepEqual(bare, projected);
+    const explicit = operator.exportResults({ checkpoint, format: 'json' });
+    assert.equal(explicit.version, 2);
+    assert.deepEqual(explicit, projected);
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
 
-test('CLI accepts explicit v2 export and rejects unknown and repeated formats', () => {
-  const directory = mkdtempSync(join(tmpdir(), 'inspection-v2-cli-'));
+test('library export rejects v1, v2, and unknown formats', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'inspection-reject-format-'));
+  const checkpoint = join(directory, 'state.db');
+  try {
+    DurableState.createBound(checkpoint, createHash('sha256').update('fixture').digest('hex'), createTraversal(validateGeometry(geometry), { cells: 1, submissions: 2, activeTime: 100 }));
+    for (const format of ['v1', 'v2', 'unknown']) {
+      assert.throws(() => operator.exportResults({ checkpoint, format }), /Unsupported export format/);
+    }
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});
+
+test('CLI defaults to version 2 json export and rejects v1, v2, unknown, and repeated formats', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'inspection-json-cli-'));
   const checkpoint = join(directory, 'state.db');
   try {
     DurableState.createBound(checkpoint, createHash('sha256').update('fixture').digest('hex'), createTraversal(validateGeometry(geometry), { cells: 1, submissions: 2, activeTime: 100 }));
     const invoke = (...args) => spawnSync(process.execPath, [new URL(cli).pathname, 'export', '--checkpoint', checkpoint, ...args], { encoding: 'utf8' });
-    assert.equal(JSON.parse(invoke().stdout).version, 1);
-    assert.notEqual(invoke('--format', 'unknown').status, 0);
-    assert.notEqual(invoke('--format', 'v2', '--format', 'v2').status, 0);
-    const result = invoke('--format', 'v2');
-    assert.equal(result.status, 0);
-    assert.equal(JSON.parse(result.stdout).version, 2);
+    const bare = invoke();
+    assert.equal(bare.status, 0, bare.stderr);
+    assert.equal(JSON.parse(bare.stdout).version, 2);
+    const explicit = invoke('--format', 'json');
+    assert.equal(explicit.status, 0, explicit.stderr);
+    assert.equal(JSON.parse(explicit.stdout).version, 2);
+    assert.deepEqual(JSON.parse(explicit.stdout), JSON.parse(bare.stdout));
+    for (const format of ['v1', 'v2', 'unknown']) {
+      const rejected = invoke('--format', format);
+      assert.notEqual(rejected.status, 0);
+      assert.equal(rejected.stdout, '');
+      assert.match(rejected.stderr, /Unsupported export format/);
+    }
+    assert.notEqual(invoke('--format', 'json', '--format', 'json').status, 0);
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
 
@@ -188,8 +209,8 @@ test('export retains exact bbox-boundary and outside occurrences without filteri
     await operator.start({ checkpoint, fixture: fixturePath, geometry: bbox, limits: { cells: 1, submissions: 1, activeTime: 100 }, onPreflight() {} });
     const document = operator.exportResults({ checkpoint });
     assert.deepEqual(document.verifiedPlaces, [
-      { canonicalKey: 'boundary-key', observations: [{ id: 'boundary', coordinate: { latitude: 1, longitude: 1 }, classification: 'inside', sourceCell: '0,0', workId: 'work:0,0', attemptId: 'work:0,0:attempt:1', observationId: 'work:0,0:attempt:1:observation:1', occurrence: 1 }] },
-      { canonicalKey: 'outside-key', observations: [{ id: 'outside', coordinate: { latitude: 1.000001, longitude: 1 }, classification: 'outside', sourceCell: '0,0', workId: 'work:0,0', attemptId: 'work:0,0:attempt:1', observationId: 'work:0,0:attempt:1:observation:2', occurrence: 2 }] },
+      { canonicalKey: 'boundary-key', observations: [{ candidateId: 'boundary', name: null, coordinate: { latitude: 1, longitude: 1 }, address: null, url: null, category: null, rating: null, reviewsCount: null, phoneNumber: null, website: null, classification: 'inside', fieldStatus: { name: 'not_present', coordinate: 'present' }, detailState: 'not_attempted', sourceCell: '0,0', workId: 'work:0,0', attemptId: 'work:0,0:attempt:1', observationId: 'work:0,0:attempt:1:observation:1', occurrence: 1 }] },
+      { canonicalKey: 'outside-key', observations: [{ candidateId: 'outside', name: null, coordinate: { latitude: 1.000001, longitude: 1 }, address: null, url: null, category: null, rating: null, reviewsCount: null, phoneNumber: null, website: null, classification: 'outside', fieldStatus: { name: 'not_present', coordinate: 'present' }, detailState: 'not_attempted', sourceCell: '0,0', workId: 'work:0,0', attemptId: 'work:0,0:attempt:1', observationId: 'work:0,0:attempt:1:observation:2', occurrence: 2 }] },
     ]);
     assert.equal(document.status.geometry.area.type, 'bbox');
     assert.equal(document.status.coverage.returnedPlacesFiltered, false);
@@ -271,15 +292,15 @@ test('read-only export preserves occurrence provenance and classifies a live-app
     const document = operator.exportResults({ checkpoint });
     assert.deepEqual(document.verifiedPlaces, [
       { canonicalKey: 'canonical', observations: [
-        { id: 'inside-one', coordinate: { latitude: 0, longitude: 0 }, classification: 'inside', sourceCell: '0,0', workId: 'work:0,0', attemptId: 'work:0,0:attempt:1', observationId: 'work:0,0:attempt:1:observation:2', occurrence: 2 },
-        { id: 'outside', coordinate: { latitude: 5, longitude: 6 }, classification: 'outside', sourceCell: '0,0', workId: 'work:0,0', attemptId: 'work:0,0:attempt:1', observationId: 'work:0,0:attempt:1:observation:3', occurrence: 3 },
-        { id: 'inside-two', coordinate: { latitude: 0.0001, longitude: 0.0001 }, classification: 'inside', sourceCell: '0,0', workId: 'work:0,0', attemptId: 'work:0,0:attempt:1', observationId: 'work:0,0:attempt:1:observation:4', occurrence: 4 },
+        { candidateId: 'inside-one', name: null, coordinate: { latitude: 0, longitude: 0 }, address: null, url: null, category: null, rating: null, reviewsCount: null, phoneNumber: null, website: null, classification: 'inside', fieldStatus: { name: 'not_present', coordinate: 'present' }, detailState: 'not_attempted', sourceCell: '0,0', workId: 'work:0,0', attemptId: 'work:0,0:attempt:1', observationId: 'work:0,0:attempt:1:observation:2', occurrence: 2 },
+        { candidateId: 'outside', name: null, coordinate: { latitude: 5, longitude: 6 }, address: null, url: null, category: null, rating: null, reviewsCount: null, phoneNumber: null, website: null, classification: 'outside', fieldStatus: { name: 'not_present', coordinate: 'present' }, detailState: 'not_attempted', sourceCell: '0,0', workId: 'work:0,0', attemptId: 'work:0,0:attempt:1', observationId: 'work:0,0:attempt:1:observation:3', occurrence: 3 },
+        { candidateId: 'inside-two', name: null, coordinate: { latitude: 0.0001, longitude: 0.0001 }, address: null, url: null, category: null, rating: null, reviewsCount: null, phoneNumber: null, website: null, classification: 'inside', fieldStatus: { name: 'not_present', coordinate: 'present' }, detailState: 'not_attempted', sourceCell: '0,0', workId: 'work:0,0', attemptId: 'work:0,0:attempt:1', observationId: 'work:0,0:attempt:1:observation:4', occurrence: 4 },
       ] },
       { canonicalKey: 'other-key', observations: [
-        { id: 'other', coordinate: { latitude: 0, longitude: 0 }, classification: 'inside', sourceCell: '0,0', workId: 'work:0,0', attemptId: 'work:0,0:attempt:1', observationId: 'work:0,0:attempt:1:observation:5', occurrence: 5 },
+        { candidateId: 'other', name: null, coordinate: { latitude: 0, longitude: 0 }, address: null, url: null, category: null, rating: null, reviewsCount: null, phoneNumber: null, website: null, classification: 'inside', fieldStatus: { name: 'not_present', coordinate: 'present' }, detailState: 'not_attempted', sourceCell: '0,0', workId: 'work:0,0', attemptId: 'work:0,0:attempt:1', observationId: 'work:0,0:attempt:1:observation:5', occurrence: 5 },
       ] },
     ]);
-    assert.deepEqual(document.unverifiedObservations, [{ id: 'unverified', coordinate: null, classification: 'unverified', sourceCell: '0,0', workId: 'work:0,0', attemptId: 'work:0,0:attempt:1', observationId: 'work:0,0:attempt:1:observation:1', occurrence: 1 }]);
+    assert.deepEqual(document.unverifiedObservations, [{ candidateId: 'unverified', name: null, coordinate: null, address: null, url: null, category: null, rating: null, reviewsCount: null, phoneNumber: null, website: null, classification: 'unverified', fieldStatus: { name: 'not_present', coordinate: 'not_present' }, detailState: 'not_attempted', sourceCell: '0,0', workId: 'work:0,0', attemptId: 'work:0,0:attempt:1', observationId: 'work:0,0:attempt:1:observation:1', occurrence: 1 }]);
     assert.equal(document.status.state, 'potentially_interrupted');
     assert.deepEqual(document.status.conditions, ['cells', 'recovery_pending', 'submissions']);
     const after = new DatabaseSync(checkpoint, { readOnly: true });

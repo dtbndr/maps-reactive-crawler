@@ -19,18 +19,18 @@ import { cancelCheckpoint, exportResults, resume, start, status, type OperatorRe
 export const PROVIDER_REQUEST_MILLISECONDS = 75000;
 
 const PROVIDER_NEXT_STEPS: Record<string, string> = {
-  exhausted: 'Crawl exhausted; export results locally with export --format v2 or inspect with status.',
-  'submission-limit': 'Submission limit reached; export results locally with export --format v2, or resume with a higher --submissions limit after preview and approval.',
+  exhausted: 'Crawl exhausted; export results locally with export or inspect with status.',
+  'submission-limit': 'Submission limit reached; export results locally with export, or resume with a higher --submissions limit after preview and approval.',
   'active-or-observation-limit': 'Active-time or observation limit reached; inspect locally with status, or resume with a higher --active-ms limit after preview and approval.',
   'retry-after-pending': 'Provider Retry-After delay is still pending; wait for the delay to elapse and resume after preview and approval, or pass --wait.',
   'observation-pending': 'Remote snapshot is still processing; resume after preview and approval to continue polling, or pass --wait.',
-  gap: 'Unresolved gap recorded; inspect locally with status or export --format v2 before any manual action. No automatic resend is safe.',
+  gap: 'Unresolved gap recorded; inspect locally with status or export before any manual action. No automatic resend is safe.',
   unavailable: 'Checkpoint is paused, cancelled, active, or pending recovery; inspect locally with status before proceeding.',
   'invalid-retry-after': 'Provider returned an unsupported Retry-After header; inspect locally with status. No automatic resend is safe.',
-  'unsupported-recovery': 'Checkpoint requires manual recovery; inspect locally with status or export --format v2. No automatic resend is safe.',
-  'unsupported-submission-state': 'Checkpoint has an unsupported submission state; inspect locally with status or export --format v2. No automatic resend is safe.',
+  'unsupported-recovery': 'Checkpoint requires manual recovery; inspect locally with status or export. No automatic resend is safe.',
+  'unsupported-submission-state': 'Checkpoint has an unsupported submission state; inspect locally with status or export. No automatic resend is safe.',
 };
-const DEFAULT_PROVIDER_NEXT_STEP = 'Inspect checkpoint locally with status or export --format v2 before proceeding. No automatic resend is safe.';
+const DEFAULT_PROVIDER_NEXT_STEP = 'Inspect checkpoint locally with status or export before proceeding. No automatic resend is safe.';
 
 export function providerNextStep(reason: string): string {
   return Object.hasOwn(PROVIDER_NEXT_STEPS, reason) ? PROVIDER_NEXT_STEPS[reason]! : DEFAULT_PROVIDER_NEXT_STEP;
@@ -45,7 +45,7 @@ export type CliLibrary = {
   resume: (options: OperatorResumeOptions) => Promise<unknown>;
   cancelCheckpoint: (options: { checkpoint: string }) => unknown;
   status: (options: { checkpoint: string }) => unknown;
-  exportResults: (options: { checkpoint: string; format?: 'v2' }) => unknown;
+  exportResults: (options: { checkpoint: string; format?: 'json' }) => unknown;
 };
 
 type ParsedCommand =
@@ -53,7 +53,7 @@ type ParsedCommand =
   | { command: 'resume'; options: OperatorResumeOptions }
   | { command: 'cancel'; checkpoint: string }
   | { command: 'status'; checkpoint: string }
-  | { command: 'export'; checkpoint: string; format?: 'v2' };
+  | { command: 'export'; checkpoint: string; format?: 'json' };
 
 const startOptions = new Set(['checkpoint', 'fixture', 'provider', 'lat', 'lon', 'spacing-m', 'radius-m', 'bbox', 'cells', 'submissions', 'active-ms']);
 const resumeOptions = new Set(['checkpoint', 'fixture', 'provider', 'cells', 'submissions', 'active-ms']);
@@ -94,7 +94,7 @@ function parseArgs(args: string[]): ParsedCommand {
   const checkpoint = required('checkpoint');
   if (command === 'export') {
     const format = values.get('format');
-    if (format !== undefined && format !== 'v2') throw new Error('Unsupported export format');
+    if (format !== undefined && format !== 'json') throw new Error('Unsupported export format');
     return { command, checkpoint, ...(format ? { format } : {}) };
   }
   if (command === 'cancel' || command === 'status') return { command, checkpoint };
@@ -199,7 +199,7 @@ async function providerPreview(args: string[], io: CliIo): Promise<number> {
     io.stdout(`${JSON.stringify({ version: 1, command, status: projectOperatorStatus(state.readTraversalSnapshot()), reason: outcome.reason, nextStep: providerNextStep(outcome.reason) })}\n`);
     return 0;
   } catch {
-    throw new Error('Provider execution failed; inspect checkpoint locally with status or export --format v2. No automatic resend is safe.');
+    throw new Error('Provider execution failed; inspect checkpoint locally with status or export. No automatic resend is safe.');
   } finally { state?.close(); }
 }
 

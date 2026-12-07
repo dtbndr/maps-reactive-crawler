@@ -1,4 +1,4 @@
-import { projectV2Checkpoint } from './operator-v2-projection-internal.js';
+import { projectV2Checkpoint, type OperatorExport, type OperatorOccurrence } from './operator-v2-projection-internal.js';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { DurableState, readOnlyCheckpointSnapshot } from './durable-state.js';
@@ -320,28 +320,10 @@ export function status(options: { checkpoint: string }): OperatorStatus {
   return projectOperatorStatus(snapshot.traversal, { pid: snapshot.ownerPid, alive: snapshot.ownerAlive });
 }
 
-export type OperatorOccurrence = { id: string; coordinate: { latitude: number; longitude: number } | null; classification: string; sourceCell: string; workId: string; attemptId: string; observationId: string; occurrence: number };
-export type OperatorExport = { version: 1; status: OperatorStatus; verifiedPlaces: { canonicalKey: string; observations: OperatorOccurrence[] }[]; unverifiedObservations: OperatorOccurrence[] };
-export function exportResults(options: { checkpoint: string; format: 'v2' }): ReturnType<typeof projectV2Checkpoint>;
-export function exportResults(options: { checkpoint: string }): OperatorExport;
-export function exportResults(options: { checkpoint: string; format?: 'v2' }): OperatorExport | ReturnType<typeof projectV2Checkpoint> {
-  if (options.format === 'v2') return projectV2Checkpoint(options);
-  const snapshot = readOnlyCheckpointSnapshot(options.checkpoint);
-  const state = snapshot.traversal;
-  const occurrences = state.candidates.map(candidate => {
-    const attempt = state.attempts.find(item => item.id === candidate.attemptId);
-    if (!attempt) throw new Error('Corrupt traversal checkpoint: occurrence attempt is missing');
-    return { occurrence: { id: candidate.id, coordinate: candidate.coordinate ?? null, classification: candidate.classification, sourceCell: candidate.sourceCell, workId: attempt.workId, attemptId: candidate.attemptId, observationId: candidate.observationId, occurrence: candidate.occurrence }, canonicalKey: candidate.verifiedCanonicalKey };
-  }).sort((a, b) => lexical(a.occurrence.observationId, b.occurrence.observationId));
-  const groups = new Map<string, OperatorOccurrence[]>();
-  const unverifiedObservations: OperatorOccurrence[] = [];
-  for (const { occurrence, canonicalKey } of occurrences) {
-    if (canonicalKey) {
-      const group = groups.get(canonicalKey) ?? [];
-      group.push(occurrence); groups.set(canonicalKey, group);
-    } else unverifiedObservations.push(occurrence);
-  }
-  return { version: 1, status: projectOperatorStatus(state, { pid: snapshot.ownerPid, alive: snapshot.ownerAlive }), verifiedPlaces: [...groups].sort(([a], [b]) => lexical(a, b)).map(([canonicalKey, observations]) => ({ canonicalKey, observations })), unverifiedObservations };
+export type { OperatorExport, OperatorOccurrence };
+export function exportResults(options: { checkpoint: string; format?: 'json' }): OperatorExport {
+  if (options.format !== undefined && options.format !== 'json') throw new Error('Unsupported export format');
+  return projectV2Checkpoint({ checkpoint: options.checkpoint });
 }
 
 export function cancelCheckpoint(options: { checkpoint: string }): { version: 1; command: 'cancel'; status: OperatorStatus } {

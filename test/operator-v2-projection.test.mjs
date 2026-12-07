@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createTraversal, validateGeometry, admitNextCell, reserveSubmission, observeKnownId, applyDiscoveryResult } from '../dist/index.js';
 import { DurableState } from '../dist/durable-state.js';
-import { exportResults } from '../dist/operator.js';
+import { exportResults, status } from '../dist/operator.js';
 import { projectV2Checkpoint } from '../dist/operator-v2-projection-internal.js';
 
 function fixture(fn, candidates = [
@@ -34,7 +34,7 @@ test('v2 projects stored fields, identity, provenance and work association', () 
   const result = projectV2Checkpoint({ checkpoint });
   const candidate = state.candidates[0];
   assert.deepEqual(result, {
-    version: 2, status: exportResults({ checkpoint }).status,
+    version: 2, status: status({ checkpoint }),
     verifiedPlaces: [
       { canonicalKey: 'place:Z', observations: [occurrence(state.candidates[4], state)] },
       { canonicalKey: 'place:a', observations: [occurrence(candidate, state), occurrence(state.candidates[1], state)] },
@@ -75,12 +75,12 @@ test('projects every persisted work status by observation membership', () => fix
   }
 }));
 
-test('owner metadata is identical to v1 and inspection remains read-only', () => fixture(({ checkpoint }) => {
+test('owner metadata is identical to status and inspection remains read-only', () => fixture(({ checkpoint }) => {
   for (const pid of [process.pid, 2147483647]) {
     const db = new DatabaseSync(checkpoint);
     db.prepare('INSERT OR REPLACE INTO owner(id,pid) VALUES(1,?)').run(pid); db.close();
     const before = readFileSync(checkpoint);
-    assert.deepEqual(projectV2Checkpoint({ checkpoint }).status, exportResults({ checkpoint }).status);
+    assert.deepEqual(projectV2Checkpoint({ checkpoint }).status, status({ checkpoint }));
     assert.equal(projectV2Checkpoint({ checkpoint }).status.state, 'potentially_interrupted');
     assert.deepEqual(readFileSync(checkpoint), before);
   }
@@ -116,7 +116,7 @@ test('status retains overlapping detail-origin and detail gaps', () => fixture((
   state.detailGaps = [{ workId: work.id, identity: work.identity, observationIds: [...work.observationIds], status: 'unresolved' }];
   const durable = DurableState.openBound(checkpoint, 'a'.repeat(64)); durable.writeTraversal(state); durable.close();
   const result = projectV2Checkpoint({ checkpoint });
-  assert.deepEqual(result.status, exportResults({ checkpoint }).status);
+  assert.deepEqual(result.status, status({ checkpoint }));
   assert.equal(result.status.discoveryGaps[0].id, gapId);
   assert.equal(result.status.detailGaps[0].workId, work.id);
 }));
@@ -159,33 +159,35 @@ test('both observation collections use lexical IDs rather than numeric ordinals'
   : { id: 'same' })));
 
 
-test('public v2 export preserves representative internal projection and fails closed', () => fixture(({ checkpoint, state }) => {
+test('public export preserves representative internal projection and fails closed', () => fixture(({ checkpoint, state }) => {
   const work = state.detailWork[0];
   work.status = 'completed';
   work.attempts = [{ id: `${work.id}:attempt:1`, status: 'completed', knownId: 'synthetic-detail' }];
   state.submissions++; state.limits.submissions++;
   let durable = DurableState.openBound(checkpoint, 'a'.repeat(64)); durable.writeTraversal(state); durable.close();
   const before = readFileSync(checkpoint);
-  const result = exportResults({ checkpoint, format: 'v2' });
+  const result = exportResults({ checkpoint });
   assert.deepEqual(result, projectV2Checkpoint({ checkpoint }));
+  assert.deepEqual(exportResults({ checkpoint, format: 'json' }), result);
   assert.equal(result.verifiedPlaces.find(group => group.canonicalKey === 'place:a').observations[0].detailState, 'completed');
   assert.equal(result.unverifiedObservations[0].detailState, 'not_attempted');
   assert.deepEqual(readFileSync(checkpoint), before);
   delete state.detailWork; state.submissions--;
   durable = DurableState.openBound(checkpoint, 'a'.repeat(64)); durable.writeTraversal(state); durable.close();
-  assert.equal(exportResults({ checkpoint, format: 'v2' }).unverifiedObservations[0].detailState, 'unknown');
+  assert.equal(exportResults({ checkpoint }).unverifiedObservations[0].detailState, 'unknown');
   const corrupt = structuredClone(state);
   corrupt.detailWork = [];
   const db = new DatabaseSync(checkpoint);
   db.prepare('UPDATE traversal SET payload = ? WHERE id = 1').run(JSON.stringify(corrupt)); db.close();
   const damaged = readFileSync(checkpoint);
-  assert.throws(() => exportResults({ checkpoint, format: 'v2' }));
+  assert.throws(() => exportResults({ checkpoint }), /Corrupt traversal checkpoint/);
   assert.deepEqual(readFileSync(checkpoint), damaged);
 }));
 
-test('v2 projects populated, zero, and absent optional metadata as flat nullable properties while keeping fieldStatus and v1 unchanged', () => fixture(({ checkpoint }) => {
-  const v2 = exportResults({ checkpoint, format: 'v2' });
-  const [full, zero, absent] = v2.unverifiedObservations;
+test('export projects populated, zero, and absent optional metadata as flat nullable properties while keeping fieldStatus unchanged', () => fixture(({ checkpoint }) => {
+  const exported = exportResults({ checkpoint });
+  assert.equal(exported.version, 2);
+  const [full, zero, absent] = exported.unverifiedObservations;
   assert.equal(full.address, '789 Projection Ave');
   assert.equal(full.url, 'https://maps.example.test/proj');
   assert.equal(full.category, 'Restaurant');
@@ -208,12 +210,6 @@ test('v2 projects populated, zero, and absent optional metadata as flat nullable
     assert.equal(absent[field], null, `expected absent ${field} to project as null`);
   }
   assert.deepEqual(absent.fieldStatus, { name: 'not_present', coordinate: 'not_present' });
-
-  const v1 = exportResults({ checkpoint });
-  assert.equal(v1.version, 1);
-  for (const field of ['address', 'url', 'category', 'rating', 'reviewsCount', 'phoneNumber', 'website']) {
-    assert.equal(Object.hasOwn(v1.unverifiedObservations[0], field), false, `v1 should not expose ${field}`);
-  }
 }, [
   {
     id: 'p-full',

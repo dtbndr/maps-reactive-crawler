@@ -44,9 +44,9 @@ test('durably retains clean cap-hit candidates, records isolated partial gap, ex
     state.close(); state = undefined;
     const inspected = status({ checkpoint: path });
     assert.ok(inspected.discoveryGaps.some(gap => gap.cause === 'partial' && gap.scope === 'isolated'));
-    const v2 = exportResults({ checkpoint: path, format: 'v2' });
-    assert.deepEqual(v2.status, inspected);
-    assert.deepEqual(v2.unverifiedObservations.map(item => [item.candidateId, item.name, item.sourceCell, item.attemptId, item.observationId, item.occurrence, item.detailState]), s.candidates.map(item => [item.id, item.name, item.sourceCell, item.attemptId, item.observationId, item.occurrence, 'not_attempted']));
+    const exported = exportResults({ checkpoint: path });
+    assert.deepEqual(exported.status, inspected);
+    assert.deepEqual(exported.unverifiedObservations.map(item => [item.candidateId, item.name, item.sourceCell, item.attemptId, item.observationId, item.occurrence, item.detailState]), s.candidates.map(item => [item.id, item.name, item.sourceCell, item.attemptId, item.observationId, item.occurrence, 'not_attempted']));
     const submitted = [];
     const resumed = await runSyntheticOperator('resume', { checkpoint: path, geometry: s.geometry, binding, limits: { submissions: 3 }, bounds: { ...bounds(), maxObservations: 1, observationDeadline: Date.now() + 5000 } }, {
       submit: async request => { submitted.push(request.body.input[0]); return { status: 202, body: { snapshot_id: `id-n-${submitted.length}` } }; },
@@ -56,7 +56,7 @@ test('durably retains clean cap-hit candidates, records isolated partial gap, ex
     assert.equal(resumed.reason, 'submission-limit');
     assert.equal(submitted.length, 2);
     assert.ok(submitted.every(item => item.lat !== 51), 'must not replay seed cell 0,0');
-    const after = exportResults({ checkpoint: path, format: 'v2' });
+    const after = exportResults({ checkpoint: path });
     assert.equal(after.unverifiedObservations.length, 3);
     assert.ok(after.status.discoveryGaps.some(gap => gap.cellKey === '0,0' && gap.cause === 'partial' && gap.scope === 'isolated'));
     state = DurableState.openBound(path, binding);
@@ -89,16 +89,16 @@ test('durably retains mixed-error partial candidates as global gap without expan
     state.close(); state = undefined;
     const inspected = status({ checkpoint: path });
     assert.ok(inspected.discoveryGaps.some(gap => gap.cause === 'partial' && gap.scope === 'global'));
-    const v2 = exportResults({ checkpoint: path, format: 'v2' });
-    assert.deepEqual(v2.status, inspected);
+    const exported = exportResults({ checkpoint: path });
+    assert.deepEqual(exported.status, inspected);
     let calls = 0;
     const noReplay = async () => { calls++; throw new Error('unexpected provider request'); };
     const resumed = await runSyntheticOperator('resume', { checkpoint: path, geometry: s.geometry, binding, limits: { cells: 6, submissions: 6 }, bounds: { ...bounds(), maxObservations: 1, observationDeadline: Date.now() + 5000 } }, { submit: noReplay, observe: noReplay, retrieve: noReplay });
     assert.equal(resumed.reason, 'gap');
     assert.equal(calls, 0);
-    const after = exportResults({ checkpoint: path, format: 'v2' });
-    assert.deepEqual(after.unverifiedObservations, v2.unverifiedObservations);
-    assert.deepEqual(after.status.discoveryGaps, v2.status.discoveryGaps);
+    const after = exportResults({ checkpoint: path });
+    assert.deepEqual(after.unverifiedObservations, exported.unverifiedObservations);
+    assert.deepEqual(after.status.discoveryGaps, exported.status.discoveryGaps);
     state = DurableState.openBound(path, binding);
     assert.equal(state.readTraversal().cells['0,0'].outcome, 'partial');
   } finally { state?.close(); rmSync(dir, { recursive: true, force: true }); }
