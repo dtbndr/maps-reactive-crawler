@@ -84,6 +84,7 @@ export async function runSyntheticBrightData(state: DurableState, transport: Syn
     if ((blockingGaps.length || sameCellPartial) && !resumable) return { reason: 'gap' };
     if (outstanding.length > 1) return { reason: 'unsupported-recovery' };
     if (outstanding.length === 1) {
+      if (wait && observations >= bounds.maxObservations) return { reason: 'observation-pending' };
       if (!retryReady(state, outstanding[0]!, clock)) {
         if (!wait) return { reason: 'retry-after-pending' };
         // Wait only under the conditions retryReady uses to trust the wall clock; never past the budget.
@@ -97,7 +98,6 @@ export async function runSyntheticBrightData(state: DurableState, transport: Syn
         await sleepDebited(state, delay, sleep, clock);
         continue;
       }
-      if (wait && observations >= bounds.maxObservations) return { reason: 'observation-pending' };
       observations++;
       await observeDurableBrightData(state, transport, wait ? { ...bounds, maxObservations: bounds.maxObservations - observations + 1 } : bounds, clock);
       const observed = state.readTraversal();
