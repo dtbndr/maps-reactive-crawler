@@ -8,7 +8,14 @@ import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
 import { DurableState } from '../dist/durable-state.js';
 import { recordDurableCleanPause } from '../dist/durable-discovery.js';
-import { createTraversal, validateGeometry } from '../dist/index.js';
+import {
+  admitNextCell,
+  applyDiscoveryResult,
+  createTraversal,
+  observeKnownId,
+  reserveSubmission,
+  validateGeometry,
+} from '../dist/index.js';
 import * as operator from '../dist/operator.js';
 import { projectV2Checkpoint } from '../dist/operator-v2-projection-internal.js';
 
@@ -368,3 +375,206 @@ test('exportResults supports insideOnly and dedupe directly on default json expo
     assert.equal(statusDoc.coverage.returnedPlacesFiltered, false);
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
+
+function withMulticellPartialCheckpoint(fn) {
+  const directory = mkdtempSync(join(tmpdir(), 'inspection-cli-multicell-'));
+  const checkpoint = join(directory, 'state.db');
+  try {
+    let state = createTraversal(
+      validateGeometry({
+        seed: { latitude: 0, longitude: 0 },
+        spacing: 100,
+        area: { type: 'bbox', south: -1, north: 1, west: -1, east: 1 },
+      }),
+      { cells: 5, submissions: 2, activeTime: 100 },
+    );
+    const applyCell = (id, result) => {
+      const key = state.queue[0];
+      state = reserveSubmission(admitNextCell(state), key);
+      state = {
+        ...state,
+        attempts: state.attempts.map(a => a.cellKey === key && a.status === 'reserved' ? { ...a, status: 'dispatched', knownId: id } : a),
+      };
+      state = observeKnownId(state, key, id, 0);
+      state = applyDiscoveryResult(state, key, result);
+    };
+    applyCell('obs-1', {
+      status: 'partial',
+      expand: true,
+      gapScope: 'isolated',
+      candidates: [
+        { id: 'place:shared', name: 'Cafe "Shared", One', coordinate: { latitude: 0, longitude: 0 }, address: '123 Main St', phoneNumber: '+1 555-0100' },
+        { id: 'place:outside-only', name: 'Far Place', coordinate: { latitude: 5, longitude: 5 } },
+        { id: 'place:unverified-only', name: 'No Coords' },
+      ],
+    });
+    applyCell('obs-2', {
+      status: 'success',
+      candidates: [
+        { id: 'place:shared', name: 'Cafe Shared Two', coordinate: { latitude: 0.1, longitude: 0.1 }, website: 'https://shared.example' },
+        { id: 'place:shared', name: 'Cafe Shared Out', coordinate: { latitude: 6, longitude: 6 } },
+        { id: 'place:inside-single', name: 'Solo Spot', coordinate: { latitude: -0.1, longitude: 0.2 }, rating: 0, reviewsCount: 0 },
+      ],
+    });
+    DurableState.createBound(checkpoint, 'b'.repeat(64), state);
+    fn(checkpoint);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+function parseCsv(text) {
+  const rows = [];
+  let row = [];
+  let field = '';
+  let inQuotes = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (text[i + 1] === '"') {
+          field += '"';
+          i++;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        field += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ',') {
+      row.push(field);
+      field = '';
+    } else if (ch === '\n') {
+      row.push(field);
+      rows.push(row);
+      row = [];
+      field = '';
+    } else {
+      field += ch;
+    }
+  }
+  assert.equal(inQuotes, false, 'unterminated quoted field');
+  assert.equal(field, '', 'expected trailing newline');
+  assert.equal(row.length, 0, 'expected trailing newline');
+  return rows;
+}
+
+test('CLI bare export --inside-only --dedupe projects multi-cell dedupe and partial gap on stdout with empty stderr', () => withMulticellPartialCheckpoint(checkpoint => {
+  const result = spawnSync(process.execPath, [new URL(cli).pathname, 'export', '--checkpoint', checkpoint, '--inside-only', '--dedupe'], { encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stderr, '');
+  const doc = JSON.parse(result.stdout);
+  assert.equal(doc.version, 2);
+  assert.deepEqual(doc.projection, {
+    insideOnly: true,
+    dedupe: {
+      mode: 'provider_place_id',
+      verifiedIdentity: false,
+      note: 'Grouped by provider-reported place_id (candidateId); not independently verified canonical identity.',
+    },
+    counts: {
+      rawObservations: 6,
+      insideObservations: 3,
+      outsideObservations: 2,
+      unverifiedObservations: 1,
+      exportedObservations: 3,
+      uniqueProviderPlaceIds: 2,
+    },
+    caveats: {
+      exhaustive: false,
+      returnedPlacesFiltered: true,
+      hasPartialOrUnresolvedGaps: true,
+    },
+  });
+  assert.deepEqual(doc.providerPlaceIdGroups.map(g => g.providerPlaceId), ['place:inside-single', 'place:shared']);
+  const shared = doc.providerPlaceIdGroups[1];
+  assert.equal(shared.grouping, 'provider_place_id');
+  assert.equal(shared.verifiedIdentity, false);
+  assert.equal(shared.observationCount, 2);
+  assert.deepEqual(shared.sourceCells, ['0,0', '0,1']);
+}));
+
+test('CLI export --format json --inside-only --dedupe matches bare export with empty stderr', () => withMulticellPartialCheckpoint(checkpoint => {
+  const bare = spawnSync(process.execPath, [new URL(cli).pathname, 'export', '--checkpoint', checkpoint, '--inside-only', '--dedupe'], { encoding: 'utf8' });
+  const explicit = spawnSync(process.execPath, [new URL(cli).pathname, 'export', '--checkpoint', checkpoint, '--format', 'json', '--inside-only', '--dedupe'], { encoding: 'utf8' });
+  assert.equal(bare.status, 0, bare.stderr);
+  assert.equal(explicit.status, 0, explicit.stderr);
+  assert.equal(explicit.stderr, '');
+  assert.equal(explicit.stdout, bare.stdout);
+}));
+
+test('CLI export --format jsonl --inside-only --dedupe emits parseable JSONL on stdout and export_summary on stderr', () => withMulticellPartialCheckpoint(checkpoint => {
+  const result = spawnSync(process.execPath, [new URL(cli).pathname, 'export', '--checkpoint', checkpoint, '--format', 'jsonl', '--inside-only', '--dedupe'], { encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout.endsWith('\n'), true);
+  const rows = result.stdout.slice(0, -1).split('\n').map(line => JSON.parse(line));
+  assert.deepEqual(rows.map(r => r.providerPlaceId), ['place:inside-single', 'place:shared']);
+  assert.equal(rows[0].rating, 0);
+  assert.equal(rows[0].reviewsCount, 0);
+  assert.equal(rows[1].grouping, 'provider_place_id');
+  assert.equal(rows[1].verifiedIdentity, false);
+  assert.equal(Object.hasOwn(rows[1], 'observations'), false);
+  assert.equal(rows[1].observationCount, 2);
+  assert.deepEqual(rows[1].sourceCells, ['0,0', '0,1']);
+
+  const summary = JSON.parse(result.stderr);
+  assert.equal(summary.version, 2);
+  assert.equal(summary.type, 'export_summary');
+  assert.equal(summary.format, 'jsonl');
+  assert.equal(summary.projection.insideOnly, true);
+  assert.deepEqual(summary.projection.dedupe, {
+    mode: 'provider_place_id',
+    verifiedIdentity: false,
+    note: 'Grouped by provider-reported place_id (candidateId); not independently verified canonical identity.',
+  });
+  assert.equal(summary.projection.caveats.hasPartialOrUnresolvedGaps, true);
+  assert.equal(summary.projection.caveats.returnedPlacesFiltered, true);
+  assert.deepEqual(summary.projection.counts, {
+    rawObservations: 6,
+    insideObservations: 3,
+    outsideObservations: 2,
+    unverifiedObservations: 1,
+    exportedObservations: 3,
+    uniqueProviderPlaceIds: 2,
+  });
+  assert.equal(summary.status.discoveryGapCount, 1);
+  assert.equal(summary.status.detailGapCount, 0);
+}));
+
+test('CLI export --format csv --inside-only --dedupe emits RFC 4180 CSV on stdout and export_summary on stderr', () => withMulticellPartialCheckpoint(checkpoint => {
+  const result = spawnSync(process.execPath, [new URL(cli).pathname, 'export', '--checkpoint', checkpoint, '--format', 'csv', '--inside-only', '--dedupe'], { encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout.endsWith('\n'), true);
+  const rows = parseCsv(result.stdout);
+  assert.equal(rows[0].join(','), 'grouping,verifiedIdentity,providerPlaceId,name,latitude,longitude,classification,address,url,category,rating,reviewsCount,phoneNumber,website,observationCount,sourceCells,observationIds');
+  assert.equal(rows.length, 3);
+  assert.equal(rows[1][2], 'place:inside-single');
+  assert.equal(rows[1][10], '0');
+  assert.equal(rows[1][11], '0');
+  assert.equal(rows[2][0], 'provider_place_id');
+  assert.equal(rows[2][1], 'false');
+  assert.equal(rows[2][2], 'place:shared');
+  assert.equal(rows[2][3], 'Cafe "Shared", One');
+  assert.equal(rows[2][12], '+1 555-0100');
+  assert.equal(rows[2][14], '2');
+  assert.equal(rows[2][15], '0,0;0,1');
+
+  const summary = JSON.parse(result.stderr);
+  assert.equal(summary.version, 2);
+  assert.equal(summary.type, 'export_summary');
+  assert.equal(summary.format, 'csv');
+  assert.equal(summary.projection.insideOnly, true);
+  assert.equal(summary.projection.caveats.hasPartialOrUnresolvedGaps, true);
+  assert.equal(summary.projection.caveats.returnedPlacesFiltered, true);
+  assert.deepEqual(summary.projection.counts, {
+    rawObservations: 6,
+    insideObservations: 3,
+    outsideObservations: 2,
+    unverifiedObservations: 1,
+    exportedObservations: 3,
+    uniqueProviderPlaceIds: 2,
+  });
+  assert.equal(summary.status.discoveryGapCount, 1);
+}));

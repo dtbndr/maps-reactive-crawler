@@ -12,6 +12,8 @@ const stubLibrary = (overrides = {}) => ({
   start: async options => ({ command: 'start', options }),
   resume: async options => ({ command: 'resume', options }),
   cancelCheckpoint: options => ({ command: 'cancel', checkpoint: options.checkpoint }),
+  status: options => ({ command: 'status', checkpoint: options.checkpoint }),
+  exportResults: options => ({ command: 'export', options }),
   ...overrides,
 });
 const invoke = (args, library = stubLibrary()) => {
@@ -159,4 +161,129 @@ test('invoking dist/cli.js via node through a symlink executes the CLI entrypoin
 
 test('executing a symlink to dist/cli.js directly via bin shebang exits 0 on synthetic location fixture', () => {
   runSymlinkedCli('cli-symlink-bin-', false);
+});
+
+test('export with omitted format routes default options and writes JSON to stdout with empty stderr', async () => {
+  let routed;
+  const result = await invoke(
+    ['export', '--checkpoint', 'local.db'],
+    stubLibrary({ exportResults: options => { routed = options; return { version: 2, ok: true }; } }),
+  );
+  assert.equal(result.code, 0);
+  assert.deepEqual(routed, { checkpoint: 'local.db' });
+  assert.equal(result.stdout, `${JSON.stringify({ version: 2, ok: true })}\n`);
+  assert.equal(result.stderr, '');
+});
+
+test('export with explicit --format json routes format and writes JSON to stdout with empty stderr', async () => {
+  let routed;
+  const result = await invoke(
+    ['export', '--checkpoint', 'local.db', '--format', 'json'],
+    stubLibrary({ exportResults: options => { routed = options; return { version: 2, ok: true }; } }),
+  );
+  assert.equal(result.code, 0);
+  assert.deepEqual(routed, { checkpoint: 'local.db', format: 'json' });
+  assert.equal(result.stdout, `${JSON.stringify({ version: 2, ok: true })}\n`);
+  assert.equal(result.stderr, '');
+});
+
+test('export forwards --inside-only and --dedupe with omitted --format and keeps stderr empty', async () => {
+  let routed;
+  const result = await invoke(
+    ['export', '--checkpoint', 'local.db', '--inside-only', '--dedupe'],
+    stubLibrary({ exportResults: options => { routed = options; return { version: 2, filtered: true }; } }),
+  );
+  assert.equal(result.code, 0);
+  assert.deepEqual(routed, { checkpoint: 'local.db', insideOnly: true, dedupe: true });
+  assert.equal(result.stdout, `${JSON.stringify({ version: 2, filtered: true })}\n`);
+  assert.equal(result.stderr, '');
+});
+
+test('export --format jsonl writes raw content to stdout and JSON export_summary to stderr', async () => {
+  let routed;
+  const summary = { version: 2, type: 'export_summary', format: 'jsonl' };
+  const rawContent = '{"candidateId":"p1"}\n{"candidateId":"p2"}\n';
+  const result = await invoke(
+    ['export', '--checkpoint', 'local.db', '--format', 'jsonl', '--inside-only', '--dedupe'],
+    stubLibrary({ exportResults: options => { routed = options; return { format: 'jsonl', content: rawContent, summary }; } }),
+  );
+  assert.equal(result.code, 0);
+  assert.deepEqual(routed, { checkpoint: 'local.db', format: 'jsonl', insideOnly: true, dedupe: true });
+  assert.equal(result.stdout, rawContent);
+  assert.equal(result.stderr, `${JSON.stringify(summary)}\n`);
+});
+
+test('export --format jsonl with zero-row empty content keeps stdout empty and writes summary to stderr', async () => {
+  const summary = { version: 2, type: 'export_summary', format: 'jsonl', empty: true };
+  const result = await invoke(
+    ['export', '--checkpoint', 'local.db', '--format', 'jsonl'],
+    stubLibrary({ exportResults: () => ({ format: 'jsonl', content: '', summary }) }),
+  );
+  assert.equal(result.code, 0);
+  assert.equal(result.stdout, '');
+  assert.equal(result.stderr, `${JSON.stringify(summary)}\n`);
+});
+
+test('export --format csv writes raw CSV text to stdout and JSON export_summary to stderr', async () => {
+  let routed;
+  const summary = { version: 2, type: 'export_summary', format: 'csv' };
+  const rawCsv = 'col1,col2\n"a,b",1\n';
+  const result = await invoke(
+    ['export', '--checkpoint', 'local.db', '--format', 'csv', '--inside-only', '--dedupe'],
+    stubLibrary({ exportResults: options => { routed = options; return { format: 'csv', content: rawCsv, summary }; } }),
+  );
+  assert.equal(result.code, 0);
+  assert.deepEqual(routed, { checkpoint: 'local.db', format: 'csv', insideOnly: true, dedupe: true });
+  assert.equal(result.stdout, rawCsv);
+  assert.equal(result.stderr, `${JSON.stringify(summary)}\n`);
+});
+
+test('export rejects duplicate --inside-only, --dedupe, and --format flags', async () => {
+  for (const [args, expected] of [
+    [['export', '--checkpoint', 'local.db', '--inside-only', '--inside-only'], /Duplicate option: --inside-only/],
+    [['export', '--checkpoint', 'local.db', '--dedupe', '--dedupe'], /Duplicate option: --dedupe/],
+    [['export', '--checkpoint', 'local.db', '--format', 'json', '--format', 'jsonl'], /Duplicate option: --format/],
+  ]) {
+    const result = await invoke(args);
+    assert.notEqual(result.code, 0, args.join(' '));
+    assert.equal(result.stdout, '', args.join(' '));
+    assert.match(result.stderr, expected, args.join(' '));
+  }
+});
+
+test('export rejects attached values on --inside-only and --dedupe boolean flags', async () => {
+  for (const [args, expected] of [
+    [['export', '--checkpoint', 'local.db', '--inside-only', 'true'], /Boolean option --inside-only does not take a value: true/],
+    [['export', '--checkpoint', 'local.db', '--dedupe', 'false'], /Boolean option --dedupe does not take a value: false/],
+  ]) {
+    const result = await invoke(args);
+    assert.notEqual(result.code, 0, args.join(' '));
+    assert.equal(result.stdout, '', args.join(' '));
+    assert.match(result.stderr, expected, args.join(' '));
+  }
+});
+
+test('export rejects unsupported formats including v1, v2, and unknown', async () => {
+  for (const format of ['v1', 'v2', 'xml']) {
+    const result = await invoke(['export', '--checkpoint', 'local.db', '--format', format]);
+    assert.notEqual(result.code, 0, format);
+    assert.equal(result.stdout, '', format);
+    assert.match(result.stderr, /Unsupported export format/, format);
+  }
+});
+
+test('non-export subcommands reject --inside-only and --dedupe', async () => {
+  for (const flag of ['--inside-only', '--dedupe']) {
+    for (const args of [
+      [...startArgs, flag],
+      [...resumeArgs, flag],
+      ['cancel', '--checkpoint', 'local.db', flag],
+      ['status', '--checkpoint', 'local.db', flag],
+    ]) {
+      const result = await invoke(args);
+      assert.notEqual(result.code, 0, args.join(' '));
+      assert.equal(result.stdout, '', args.join(' '));
+      assert.match(result.stderr, new RegExp(`Unknown option: ${flag}`), args.join(' '));
+    }
+  }
 });
