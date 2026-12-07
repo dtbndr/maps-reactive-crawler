@@ -61,5 +61,5 @@ export function mapResultsResponse(status: number, body: unknown, limit: number)
   }
   if (incomplete && candidates.length === 0) return gap();
   const hasGap = incomplete || body.length >= limit;
-  return { kind: 'results', candidates, gap: hasGap, expand: !hasGap && candidates.length > 0 };
+  return { kind: 'results', candidates, gap: hasGap, expand: !incomplete && candidates.length > 0 };
 }

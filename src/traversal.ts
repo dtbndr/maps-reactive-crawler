@@ -9,7 +9,7 @@ export type DetailAttempt = { id: string; status: 'reserved' | 'dispatched' | 'u
 export type DetailWork = { id: string; status: 'pending' | 'reserved' | 'dispatched' | 'uncertain' | 'completed' | 'skipped'; identity: string; observationIds: string[]; attempts: DetailAttempt[] };
 export type DetailGap = { workId: string; identity: string; observationIds: string[]; status: 'unresolved' | 'resolved' | 'skipped' };
 export type TraversalState = { detailWork?: DetailWork[]; detailGaps?: DetailGap[]; detailOriginBlockers?: { workId: string; gapId: string; cellKey: string; status: 'unresolved' | 'resolved' }[]; timeUnit: 'milliseconds'; geometry: Geometry; limits: TraversalLimits; queue: string[]; admitted: string[]; cells: Record<string, { outcome: CellOutcome }>; candidates: CandidateObservation[]; gaps: { cellKey: string; cause: 'failed' | 'unrecognized' | 'uncertain' | 'partial'; scope?: 'isolated' | 'global'; status?: 'unresolved' | 'resolved' | 'skipped'; id?: string }[]; paused: boolean; submissions: number; activeTime: number; blocked: string[]; attempts: Attempt[]; cancelled: boolean; activeInterval?: boolean; recoveryPending?: boolean; cleanPauseEvidence?: { evidence: string }; recoveryDebitEvidence?: { elapsed: number; evidence: string }; resendCeiling?: number; resendApprovalsConsumed?: number };
-export type DiscoveryResult = { status: 'success' | 'partial'; candidates: { id: string; name?: string; coordinate?: { latitude: number; longitude: number } | null; verifiedCanonicalKey?: string }[] } | { status: 'empty' } | { status: 'failed'; cause?: string; scope: 'isolated' | 'global' } | { status: 'unrecognized' };
+export type DiscoveryResult = { status: 'success' | 'partial'; candidates: { id: string; name?: string; coordinate?: { latitude: number; longitude: number } | null; verifiedCanonicalKey?: string }[]; expand?: boolean; gapScope?: 'isolated' | 'global' } | { status: 'empty' } | { status: 'failed'; cause?: string; scope: 'isolated' | 'global' } | { status: 'unrecognized' };
 
 export function createTraversal(geometry: Geometry, limits: TraversalLimits): TraversalState {
   if (!limits || ![limits.cells, limits.submissions, limits.activeTime].every(Number.isFinite) || !Number.isSafeInteger(limits.cells) || !Number.isSafeInteger(limits.submissions) || limits.cells < 1 || limits.submissions < 0 || limits.activeTime < 0) throw new Error('Invalid finite traversal limits');
@@ -257,7 +257,7 @@ export function applyDiscoveryResult(state: TraversalState, key: string, result:
   let paused = state.paused;
   if ((result.status === 'success' || result.status === 'partial') && result.candidates.length > 0) {
     cells[key] = { outcome: result.status === 'partial' ? 'partial' : 'nonempty' };
-    if (result.status === 'partial') gaps.push({ cellKey: key, cause: 'partial', scope: 'isolated', status: 'unresolved' });
+    if (result.status === 'partial') gaps.push({ cellKey: key, cause: 'partial', scope: result.gapScope ?? 'isolated', status: 'unresolved' });
     for (const [occurrence, candidate] of result.candidates.entries()) {
       const observationId = `${latestAttempt.id}:observation:${occurrence + 1}`;
       candidates.push({ ...candidate, classification: classifyCandidate(state.geometry, candidate.coordinate), sourceCell: key, observationId, attemptId: latestAttempt.id, occurrence: occurrence + 1 });
@@ -268,7 +268,7 @@ export function applyDiscoveryResult(state: TraversalState, key: string, result:
       if (!work.observationIds.includes(observationId)) work.observationIds.push(observationId);
     }
     const [column, row] = key.split(',').map(Number);
-    for (const [c, r] of result.status === 'success' ? neighbors(state.geometry, column, row) : []) {
+    for (const [c, r] of (result.status === 'success' || result.expand === true) ? neighbors(state.geometry, column, row) : []) {
       const nextKey = cellKey(c, r);
       if (isCellEligible(state.geometry, c, r) && !admitted.includes(nextKey)) {
         if (state.cancelled || state.paused || state.activeTime >= state.limits.activeTime || admitted.length >= state.limits.cells) { if (!blocked.includes(nextKey)) blocked.push(nextKey); continue; }

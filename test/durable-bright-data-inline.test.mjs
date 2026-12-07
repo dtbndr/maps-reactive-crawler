@@ -27,8 +27,9 @@ for (const [label, body, outcome] of [
   await runSyntheticBrightData(state,transport,bounds()); state.close(); state=DurableState.openBound(path,binding);
   const s=state.readTraversal(); assert.equal(s.cells['0,0'].outcome,outcome); assert.equal(s.attempts[0].knownId,undefined);
   assert.equal(sends,1); assert.equal(observes,0); assert.equal(retrieves,0);
-  if (outcome === 'nonempty') assert.ok(s.queue.length > 0);
-  else { assert.deepEqual(s.queue,[]); if (outcome !== 'empty') assert.ok(s.gaps.some(g=>g.status==='unresolved')); }
+  if (outcome === 'nonempty' || label === 'capped') assert.ok(s.queue.length > 0);
+  else assert.deepEqual(s.queue,[]);
+  if (outcome !== 'nonempty' && outcome !== 'empty') assert.ok(s.gaps.some(g=>g.status==='unresolved' && (label !== 'capped' || g.scope === 'isolated') && (label !== 'mixed' || g.scope === 'global')));
   for (const c of s.candidates) { assert.equal(c.sourceCell,'0,0'); assert.equal(c.attemptId,s.attempts[0].id); assert.ok(s.detailWork.some(w=>w.observationIds.includes(c.observationId))); }
   if (label === 'duplicate occurrences') {
    assert.deepEqual(s.candidates.map(c => [c.id, c.name, c.occurrence]), [['same', 'Repeated', 1], ['same', 'Repeated', 2]]);
