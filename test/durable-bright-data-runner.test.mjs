@@ -130,3 +130,28 @@ test('ambiguous or unrelated unresolved gaps block stopped-ID recovery without m
   } finally { state?.close(); rmSync(dir, { recursive: true, force: true }); }
  }
 });
+
+test('prior clean cap-hit partial gap on another cell does not block stopped-ID recovery', async () => {
+ const dir = mkdtempSync(join(tmpdir(), 'runner-cap-then-cutoff-')); const path = join(dir, 'state.db'); let state;
+ const capBinding = { ...binding, limitPerInput: 1 };
+ try {
+  DurableState.createBound(path, capBinding, createTraversal({ seed: { latitude: 51, longitude: -1 }, spacing: 1000, area: { type: 'radius', radius: 2000 } }, { cells: 2, submissions: 2, activeTime: 10000 }));
+  state = DurableState.openBound(path, capBinding);
+  let submits = 0, observes = 0;
+  const transport = {
+   submit: async () => { submits++; return { status: 202, body: { snapshot_id: `job-${submits}` } }; },
+   observe: async id => { observes++; return { status: 200, body: { status: id === 'job-1' ? 'ready' : 'running' } }; },
+   retrieve: async id => ({ status: 200, body: id === 'job-1' ? [{ name: 'Seed', place_id: 'p1', lat: 51, lon: -1 }] : [{ name: 'Neighbor', place_id: 'p2', lat: 51.009, lon: -1 }] }),
+  };
+  const first = await runSyntheticBrightData(state, transport, bounds());
+  assert.equal(first.reason, 'observation-pending');
+  assert.equal(submits, 2);
+  state.transitionTraversal(s => { const parked = markUncertain(s, '0,1', 'isolated', 'job-2'); return { ...parked, attempts: parked.attempts.map(a => a.cellKey === '0,1' ? { ...a, observationDisposition: 'stopped' } : a) }; });
+  const recovered = await runSyntheticBrightData(state, { ...transport, observe: async () => { observes++; return { status: 200, body: { status: 'ready' } }; } }, bounds());
+  assert.equal(recovered.reason, 'submission-limit');
+  assert.equal(submits, 2);
+  assert.equal(state.readTraversal().cells['0,0'].outcome, 'partial');
+  assert.equal(state.readTraversal().cells['0,1'].outcome, 'partial');
+  assert.equal(state.readTraversal().candidates.length, 2);
+ } finally { state?.close(); rmSync(dir, { recursive: true, force: true }); }
+});

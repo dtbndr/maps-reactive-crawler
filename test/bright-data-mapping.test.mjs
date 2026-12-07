@@ -20,7 +20,7 @@ test('maps documented progress', () => { assert.deepEqual(mapProgressResponse(20
 test('unknown progress is a gap', () => { assert.equal(mapProgressResponse(200, { status: 'mystery' }).kind, 'gap'); });
 test('maps synthetic candidate fields only', () => { assert.deepEqual(mapResultsResponse(200, [{ name: 'A', place_id: 'p', lat: 1, lon: 2, phone_number: 'ignored' }], 2), { kind: 'results', candidates: [{ name: 'A', placeId: 'p', coordinates: { lat: 1, lon: 2 } }], gap: false, expand: true }); });
 test('empty results are not expanded', () => { assert.deepEqual(mapResultsResponse(200, [], 2), { kind: 'results', candidates: [], gap: false, expand: false }); });
-test('at cap retains candidates but reports gap and disables expansion', () => { assert.deepEqual(mapResultsResponse(200, [{ name: 'A', place_id: 'p' }], 1), { kind: 'results', candidates: [{ name: 'A', placeId: 'p' }], gap: true, expand: false }); });
+test('clean cap-hit retains candidates, reports gap, and enables expansion', () => { assert.deepEqual(mapResultsResponse(200, [{ name: 'A', place_id: 'p' }], 1), { kind: 'results', candidates: [{ name: 'A', placeId: 'p' }], gap: true, expand: true }); });
 test('mixed error below cap retains candidate as incomplete without expansion', () => {
   assert.deepEqual(mapResultsResponse(200, [{ name: 'A', place_id: 'p' }, { error: 'secret' }], 3), { kind: 'results', candidates: [{ name: 'A', placeId: 'p' }], gap: true, expand: false });
 });
