@@ -18,6 +18,24 @@ import { cancelCheckpoint, exportResults, resume, start, status, type OperatorRe
 // Allow a 15-second buffer; the handoff still enforces remaining active time.
 export const PROVIDER_REQUEST_MILLISECONDS = 75000;
 
+const PROVIDER_NEXT_STEPS: Record<string, string> = {
+  exhausted: 'Crawl exhausted; export results locally with export --format v2 or inspect with status.',
+  'submission-limit': 'Submission limit reached; export results locally with export --format v2, or resume with a higher --submissions limit after preview and approval.',
+  'active-or-observation-limit': 'Active-time or observation limit reached; inspect locally with status, or resume with a higher --active-ms limit after preview and approval.',
+  'retry-after-pending': 'Provider Retry-After delay is still pending; wait for the delay to elapse and resume after preview and approval, or pass --wait.',
+  'observation-pending': 'Remote snapshot is still processing; resume after preview and approval to continue polling, or pass --wait.',
+  gap: 'Unresolved gap recorded; inspect locally with status or export --format v2 before any manual action. No automatic resend is safe.',
+  unavailable: 'Checkpoint is paused, cancelled, active, or pending recovery; inspect locally with status before proceeding.',
+  'invalid-retry-after': 'Provider returned an unsupported Retry-After header; inspect locally with status. No automatic resend is safe.',
+  'unsupported-recovery': 'Checkpoint requires manual recovery; inspect locally with status or export --format v2. No automatic resend is safe.',
+  'unsupported-submission-state': 'Checkpoint has an unsupported submission state; inspect locally with status or export --format v2. No automatic resend is safe.',
+};
+const DEFAULT_PROVIDER_NEXT_STEP = 'Inspect checkpoint locally with status or export --format v2 before proceeding. No automatic resend is safe.';
+
+export function providerNextStep(reason: string): string {
+  return Object.hasOwn(PROVIDER_NEXT_STEPS, reason) ? PROVIDER_NEXT_STEPS[reason]! : DEFAULT_PROVIDER_NEXT_STEP;
+}
+
 const PROVIDER_REQUIREMENTS = 'Bright Data runs use the direct API (MCP is optional) and require --preview (read-only) or --confirm (non-interactive), or fresh interactive terminal confirmation. No checkpoint was changed or provider called.';
 const EVIDENCE_REMOVED = 'The --evidence option was removed. Use --preview to inspect the computed estimate (read-only) and --confirm to run without a terminal after the operator approves.';
 
@@ -146,18 +164,19 @@ async function providerPreview(args: string[], io: CliIo): Promise<number> {
   ordinary.push('--fixture', 'unused');
   const parsed = parseArgs(ordinary);
   if (parsed.command !== 'start' && parsed.command !== 'resume') throw new Error('Unsupported provider command');
-  let geometry; let limits; let binding: ProviderBinding; let resumeDetails;
+  let geometry; let limits; let keyword: string; let country: string; let zoom: number; let limitPerInput: number; let resumeDetails;
   if (parsed.command === 'start') {
     geometry = parsed.options.geometry; limits = parsed.options.limits;
-    binding = validateProviderBinding({ version: 2, mode: 'bright-data', keyword: required('--keyword'), country: required('--country'), zoom: strictNumber(required('--zoom'), 'zoom'), limitPerInput: strictNumber(required('--limit-per-input'), 'limit-per-input') });
+    keyword = required('--keyword'); country = required('--country'); zoom = strictNumber(required('--zoom'), 'zoom'); limitPerInput = strictNumber(required('--limit-per-input'), 'limit-per-input');
   } else {
     if (['--keyword', '--country', '--zoom', '--limit-per-input'].some(flag => extra.has(flag))) throw new Error('Resume query and request settings are bound to checkpoint');
     resumeDetails = previewProviderResume(parsed.options.checkpoint, parsed.options.limits);
     geometry = resumeDetails.geometry; limits = resumeDetails.limits;
-    binding = resumeDetails.binding;
+    ({ keyword, country, zoom, limitPerInput } = resumeDetails.binding);
   }
-  const preview = previewProviderInvocation({ invocation: { operation: command, query: { keyword: binding.keyword, country: binding.country }, geometry, limits, account, dataset, zoom: binding.zoom, limitPerInput: binding.limitPerInput }, submissionsUsed: resumeDetails?.submissionsUsed ?? 0, inFlightObservations: resumeDetails?.inFlightObservations ?? 0, wait: booleans.has('--wait') });
+  const preview = previewProviderInvocation({ invocation: { operation: command, query: { keyword, country }, geometry, limits, account, dataset, zoom, limitPerInput }, submissionsUsed: resumeDetails?.submissionsUsed ?? 0, inFlightObservations: resumeDetails?.inFlightObservations ?? 0, wait: booleans.has('--wait') });
   if (preview.kind === 'blocked') throw new Error(preview.reason);
+  const binding: ProviderBinding = resumeDetails ? resumeDetails.binding : validateProviderBinding({ version: 2, mode: 'bright-data', keyword, country, zoom, limitPerInput });
   const display = JSON.stringify({ ...preview, ...(resumeDetails ? { resume: resumeDetails, ...(resumeDetails.gaps.some(g => g.status !== 'resolved' && g.status !== 'skipped') ? { gapWarning: 'Gaps are keyed by cell and cause, not attempt; ambiguous recovery remains blocked.' } : {}) } : {}) }, null, 2);
   if (booleans.has('--preview')) { io.stdout(`${display}\n`); return 0; }
   if (!booleans.has('--confirm') && !await terminalPrompt(display)) throw new Error('Confirmation requires fresh affirmative terminal input; declined or unavailable. Use --preview to inspect and --confirm to run without a terminal. No checkpoint changed or provider called.');
@@ -177,10 +196,10 @@ async function providerPreview(args: string[], io: CliIo): Promise<number> {
     const transport = createBrightDataHttpCandidate(key, PROVIDER_REQUEST_MILLISECONDS);
     const outcome = await runSyntheticBrightData(state, transport, { requestMilliseconds: PROVIDER_REQUEST_MILLISECONDS, activeUntil: deadline, observationDeadline: deadline, maxObservations: 20, credential: key, ...(booleans.has('--wait') ? { wait: {} } : {}) });
     state.releaseOwner();
-    io.stdout(`${JSON.stringify({ version: 1, command, status: projectOperatorStatus(state.readTraversalSnapshot()), reason: outcome.reason })}\n`);
+    io.stdout(`${JSON.stringify({ version: 1, command, status: projectOperatorStatus(state.readTraversalSnapshot()), reason: outcome.reason, nextStep: providerNextStep(outcome.reason) })}\n`);
     return 0;
   } catch {
-    throw new Error('Provider execution failed; inspect checkpoint locally. No automatic resend is safe.');
+    throw new Error('Provider execution failed; inspect checkpoint locally with status or export --format v2. No automatic resend is safe.');
   } finally { state?.close(); }
 }
 

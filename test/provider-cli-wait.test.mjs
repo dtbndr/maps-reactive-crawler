@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { previewProviderInvocation } from '../dist/provider-preview.js';
+import { providerNextStep } from '../dist/cli.js';
 
 const DATASET = 'gd_m8ebnr0q2qlklc02fz';
 const preloads = (...names) => names.map(name => `--import ./test/helpers/${name}.mjs`).join(' ');
@@ -76,7 +77,41 @@ test('start --confirm --wait sleeps through a one second Retry-After and complet
     assert.deepEqual(requestsOf(result.calls).map(r => [r.method, new URL(r.url).pathname]), [['POST', '/datasets/v3/scrape'], ['GET', '/datasets/v3/progress/synthetic-id'], ['GET', '/datasets/v3/snapshot/synthetic-id']]);
     const output = JSON.parse(result.stdout);
     assert.equal(output.reason, 'submission-limit');
+    assert.equal(typeof output.nextStep, 'string');
+    assert.ok(output.nextStep.length > 0, 'nextStep must be non-empty');
+    assert.equal(output.nextStep, providerNextStep('submission-limit'));
+    assert.ok(!output.nextStep.includes(checkpoint), 'nextStep must not leak checkpoint path');
     assert.ok(result.elapsed >= 900, `waited ${result.elapsed} ms`); assert.ok(result.elapsed < 6000, `took ${result.elapsed} ms`);
     assert.doesNotMatch(result.stdout + result.stderr, /synthetic-key/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('providerNextStep maps all 10 runner stop reasons and unknown fallback to concise, deterministic, secret-free strings', () => {
+  const knownReasons = [
+    'exhausted',
+    'submission-limit',
+    'active-or-observation-limit',
+    'retry-after-pending',
+    'observation-pending',
+    'gap',
+    'unavailable',
+    'invalid-retry-after',
+    'unsupported-recovery',
+    'unsupported-submission-state',
+  ];
+  const seen = new Set();
+  for (const reason of knownReasons) {
+    const step = providerNextStep(reason);
+    assert.equal(typeof step, 'string', reason);
+    assert.ok(step.trim().length > 0, `empty nextStep for ${reason}`);
+    assert.equal(providerNextStep(reason), step, `non-deterministic nextStep for ${reason}`);
+    assert.doesNotMatch(step, /BRIGHT_DATA|API_KEY|Bearer|\//i, `nextStep for ${reason} must be path- and secret-free`);
+    seen.add(step);
+  }
+  assert.equal(seen.size, knownReasons.length, 'each known stop reason should have a distinct nextStep');
+  const fallback = providerNextStep('unrecognized-future-reason');
+  assert.equal(typeof fallback, 'string');
+  assert.ok(fallback.trim().length > 0, 'empty fallback nextStep');
+  assert.equal(providerNextStep('another-unknown-reason'), fallback, 'unknown reasons should map to the same safe fallback');
+  assert.doesNotMatch(fallback, /unrecognized-future-reason|BRIGHT_DATA|API_KEY|Bearer|\//i);
 });

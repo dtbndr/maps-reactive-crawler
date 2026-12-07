@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
+import { providerNextStep } from '../dist/cli.js';
 
 const DATASET = 'gd_m8ebnr0q2qlklc02fz';
 
@@ -59,7 +60,7 @@ test('actual CLI affirmative start executes only downstream synthetic fetch', ()
   const resume=['dist/cli.js','resume','--provider','bright-data','--checkpoint',checkpoint,'--account','synthetic','--dataset',DATASET,'--submissions','4'];
   const beforeStale=logicalState(checkpoint);
   const stale=spawnSync('/usr/bin/python3',['test/helpers/provider-cli-pty.py','stale-yes',process.execPath,...resume],{encoding:'utf8',timeout:15000,env:{...env,SYNTHETIC_CHECKPOINT:checkpoint}});
-  assert.equal(stale.status,0,stale.stderr+stale.stdout); assert.match(stale.stdout,/Provider execution failed/);
+  assert.equal(stale.status,0,stale.stderr+stale.stdout); assert.match(stale.stdout,/Provider execution failed; inspect checkpoint locally with status or export --format v2\. No automatic resend is safe\./);
   assert.equal(requestsOf(calls).length,1);
   assert.deepEqual(logicalState(checkpoint),beforeStale);
   const resumed=spawnSync('/usr/bin/python3',['test/helpers/provider-cli-pty.py','yes-success',process.execPath,...resume],{encoding:'utf8',timeout:15000,env});
@@ -80,12 +81,20 @@ test('--confirm runs start and resume without a TTY and issues the same syntheti
   const started=spawnSync(process.execPath,[...startArgs(checkpoint),'--confirm'],{encoding:'utf8',timeout:15000,env,stdio:['ignore','pipe','pipe']});
   assert.equal(started.status,0,started.stderr+started.stdout);
   const result=JSON.parse(started.stdout.trim().split('\n').pop()); assert.equal(result.version,1); assert.equal(result.command,'start');
+  assert.equal(result.nextStep, providerNextStep(result.reason));
+  assert.ok(typeof result.nextStep === 'string' && result.nextStep.length > 0);
+  assert.ok(!result.nextStep.includes(checkpoint));
   assert.doesNotMatch(started.stdout+started.stderr,/synthetic-key/);
   assert.ok(existsSync(checkpoint)); assert.equal(readFileSync(reads,'utf8'),'read\n');
   assert.equal(requestsOf(calls).length,1); assert.deepEqual(requestsOf(calls),requestsOf(ttyCalls));
   const resume=['dist/cli.js','resume','--provider','bright-data','--checkpoint',checkpoint,'--account','synthetic','--dataset',DATASET,'--submissions','4','--confirm'];
   const resumed=spawnSync(process.execPath,resume,{encoding:'utf8',timeout:15000,env,stdio:['ignore','pipe','pipe']});
-  assert.equal(resumed.status,0,resumed.stderr+resumed.stdout); assert.equal(JSON.parse(resumed.stdout.trim().split('\n').pop()).command,'resume');
+  assert.equal(resumed.status,0,resumed.stderr+resumed.stdout);
+  const resumedResult=JSON.parse(resumed.stdout.trim().split('\n').pop());
+  assert.equal(resumedResult.command,'resume');
+  assert.equal(resumedResult.nextStep, providerNextStep(resumedResult.reason));
+  assert.ok(typeof resumedResult.nextStep === 'string' && resumedResult.nextStep.length > 0);
+  assert.ok(!resumedResult.nextStep.includes(checkpoint));
   assert.equal(requestsOf(calls).length,1); assert.equal(readFileSync(reads,'utf8'),'read\nread\n');
  } finally {rmSync(dir,{recursive:true,force:true});}
 });
@@ -114,7 +123,7 @@ test('--confirm on resume still rejects state changed after the read-only previe
   const before=logicalState(checkpoint), count=requestsOf(calls).length;
   const resume=['dist/cli.js','resume','--provider','bright-data','--checkpoint',checkpoint,'--account','synthetic','--dataset',DATASET,'--submissions','4','--confirm'];
   const stale=spawnSync(process.execPath,resume,{encoding:'utf8',timeout:15000,env:{...env,SYNTHETIC_STALE_CHECKPOINT:checkpoint,NODE_OPTIONS:preloads('provider-fetch-preload','stale-on-credential-read-preload')},stdio:['ignore','pipe','pipe']});
-  assert.equal(stale.status,1,stale.stderr+stale.stdout); assert.match(stale.stderr,/Provider execution failed/);
+  assert.equal(stale.status,1,stale.stderr+stale.stdout); assert.match(stale.stderr,/Provider execution failed; inspect checkpoint locally with status or export --format v2\. No automatic resend is safe\./);
   assert.equal(requestsOf(calls).length,count); assert.deepEqual(logicalState(checkpoint),before);
  } finally {rmSync(dir,{recursive:true,force:true});}
 });
