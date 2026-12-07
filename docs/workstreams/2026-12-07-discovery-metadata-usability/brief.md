@@ -1,7 +1,7 @@
 # Discovery Metadata and AI-Usability Workstream Brief
 
 **Date**: 2026-12-07
-**Status**: Approved
+**Status**: Done
 
 ## Why
 Bright Data discovery records already include rich place metadata that `mapResultsResponse` currently drops, forcing operators and CLI-capable AI apps to work with bare names and coordinates. Milestone 5 Workstream 1 retains those 7 optional fields through SQLite and `v2` export with zero extra paid calls, fixes `#15` and `#16`, and adds concise fail-closed `nextStep` diagnostics.
