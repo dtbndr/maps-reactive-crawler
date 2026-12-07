@@ -13,15 +13,15 @@ Run from a built local checkout (private Git distribution) using `mise exec -- n
 
 1. **Resolve seed (optional):** Run `location` separately from `start` to obtain coordinates, or use operator-supplied `--lat`/`--lon`.
    ```sh
-   mise exec -- node dist/cli.js location --text "York" --country GB --endpoint URL --cache ./loc.db --user-agent "my-app/1.0" --json
+   mise exec -- node dist/cli.js location --text "York" --country GB --endpoint URL --cache ./location-cache --user-agent "my-app/1.0" --json
    ```
-   Pass `--select N` (1-based `index`) for deterministic selection (or `--fixture PATH` offline). Always preserve `attribution`; `location` never authorizes a crawl.
+   Pass `--select N` (1-based `index`) for deterministic selection; offline, replace `--endpoint`/`--cache`/`--user-agent` with `--fixture PATH`. Always preserve `attribution`; `location` never authorizes a crawl.
 
 2. **Preview (read-only, zero credentials/network/mutations):**
    ```sh
    mise exec -- node dist/cli.js start --provider bright-data --account NAME --dataset gd_m8ebnr0q2qlklc02fz --keyword "coffee" --country GB --zoom 14 --limit-per-input 20 --checkpoint ./crawl.db --lat 53.9591 --lon -1.0815 --spacing-m 500 --radius-m 1000 --cells 3 --submissions 3 --active-ms 60000 --preview
    ```
-   Use `--bbox SOUTH,NORTH,WEST,EAST` instead of `--radius-m N` for a box (`--zoom` `0..21`, `--limit-per-input` `1..200`). Preview exits `0` with `kind: "preview"`, `estimate` (`$1.50/1,000` indicative reference rate, not a quote or cost cap), `notice` (direct API, MCP optional, operator owns billing/data rights, local abort does not cancel remote jobs), `authorization: "not-authorized"`, and `wait` (plus `resume`/`gapWarning` on `resume`).
+   Use `--bbox SOUTH,NORTH,WEST,EAST` instead of `--radius-m N` for a box (`--zoom` `0..21`, `--limit-per-input` `1..200`). Preview exits `0` with `kind: "preview"`, `invocation`, `estimate` (`$1.50/1,000` indicative reference rate, not a quote or cost cap), `notice` (direct API, MCP optional, operator owns billing/data rights, local abort does not cancel remote jobs), `authorization: "not-authorized"`, and `wait` (plus `resume`/`gapWarning` on `resume`).
 
 3. **Execute after explicit operator spend approval:** Set `BRIGHT_DATA_API_KEY` and replace `--preview` with `--confirm` (add `--wait` to poll within `--active-ms`).
    - `resume` accepts `--provider bright-data --account NAME --dataset gd_m8ebnr0q2qlklc02fz --checkpoint PATH [--cells N] [--submissions N] [--active-ms N] (--preview | --confirm) [--wait]` with strictly increased limits only (omit `--keyword`, `--country`, `--zoom`, `--limit-per-input`).
@@ -42,4 +42,4 @@ Run from a built local checkout (private Git distribution) using `mise exec -- n
 
 - `--dedupe` is unverified `provider_place_id` grouping (`verifiedIdentity: false`), not canonical place identity; `exhaustive: false` always holds.
 - The 7 nullable fields (`address`, `url`, `category`, `rating`, `reviewsCount`, `phoneNumber`, `website`) are unverified discovery metadata, not completeness or data-rights grants.
-- Bounded 1-cell Nominatim + Bright Data (2026-12-05) and 3-cell Bright Data (`--wait`, reactive expansion, `resume`, `v0.1.0` `export`, 2026-12-07) live runs succeeded; `v0.2.0` metadata extraction and `--inside-only`/`--dedupe`/`jsonl`/`csv` export are offline fixture-tested; live mid-flight crash recovery and paid detail enrichment remain unvalidated/deferred.
+- Bounded live runs succeeded for 1-cell Nominatim + Bright Data (2026-12-05), 3-cell Bright Data (`--wait`, reactive expansion, `resume`, `v0.1.0` export, 2026-12-07), and 1-cell `v0.2.0` smoke (7 metadata fields, `--inside-only --dedupe --format csv`, `stderr` `export_summary`, 2026-12-07); multi-cell `v0.2.0` export, live mid-flight crash recovery, and paid detail enrichment remain unvalidated/deferred.
