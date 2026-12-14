@@ -111,7 +111,9 @@ test('package exports resolve the root and fence internal package-name imports',
 test('npm pack includes required runtime modules and excludes tests and harness', () => {
   const result = spawnSync('npm', ['pack', '--dry-run', '--json'], { encoding: 'utf8' });
   assert.equal(result.status, 0, result.stderr);
-  const [pack] = JSON.parse(result.stdout);
+  const parsed = JSON.parse(result.stdout);
+  const pack = Array.isArray(parsed) ? parsed[0] : parsed?.['maps-reactive-crawler'];
+  assert.ok(pack && Array.isArray(pack.files), `Unexpected npm pack --json output: ${result.stdout}`);
   const paths = pack.files.map(file => file.path);
   for (const runtimeModule of ['dist/index.js', 'dist/operator.js', 'dist/durable-state.js', 'dist/durable-discovery.js', 'dist/traversal.js', 'dist/cli.js']) assert.ok(paths.includes(runtimeModule));
   assert.equal(paths.some(path => path.startsWith('test/')), false);
