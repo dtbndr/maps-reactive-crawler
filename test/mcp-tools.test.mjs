@@ -1,0 +1,603 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  admitNextCell,
+  applyDiscoveryResult,
+  createTraversal,
+  observeKnownId,
+  reserveSubmission,
+  validateGeometry,
+} from '../dist/index.js';
+import { DurableState } from '../dist/durable-state.js';
+import { MAPS_DATASET } from '../dist/bright-data-mapping.js';
+import { callMcpTool, listMcpTools, UnknownMcpToolError } from '../dist/mcp-tools.js';
+
+const EXPECTED_TOOL_NAMES = [
+  'lookup_location',
+  'preview_start',
+  'start_crawl',
+  'preview_resume',
+  'resume_crawl',
+  'crawl_status',
+  'cancel_crawl',
+  'export_results',
+];
+
+const PROVIDER_BINDING = {
+  version: 2,
+  mode: 'bright-data',
+  keyword: 'coffee',
+  country: 'GB',
+  zoom: 14,
+  limitPerInput: 20,
+};
+
+async function withTempDirAsync(fn) {
+  const dir = mkdtempSync(join(tmpdir(), 'mcp-tools-'));
+  try {
+    return await fn(dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function createLocationFixture(dir) {
+  const fixturePath = join(dir, 'location-fixture.json');
+  writeFileSync(
+    fixturePath,
+    JSON.stringify({
+      attribution: 'Synthetic location source',
+      candidates: [
+        { label: 'York, England', country: 'GB', latitude: 53.9591, longitude: -1.0815 },
+        { label: 'Yorkshire, England', country: 'GB', latitude: 54.0, longitude: -1.1 },
+      ],
+    }),
+  );
+  return fixturePath;
+}
+
+function createProviderCheckpoint(dir, cellCandidates = []) {
+  const checkpoint = join(dir, 'crawl.db');
+  let state = createTraversal(
+    validateGeometry({
+      seed: { latitude: 0, longitude: 0 },
+      spacing: 100,
+      area: { type: 'bbox', south: -1, north: 1, west: -1, east: 1 },
+    }),
+    { cells: Math.max(5, cellCandidates.length + 2), submissions: Math.max(2, cellCandidates.length + 1), activeTime: 60000 },
+  );
+  for (let index = 0; index < cellCandidates.length; index++) {
+    const key = state.queue[0];
+    state = reserveSubmission(admitNextCell(state), key);
+    const id = `snap-${index + 1}`;
+    state = {
+      ...state,
+      attempts: state.attempts.map(a =>
+        a.cellKey === key && a.status === 'reserved' ? { ...a, status: 'dispatched', knownId: id } : a,
+      ),
+    };
+    state = observeKnownId(state, key, id, 0);
+    state = applyDiscoveryResult(state, key, { status: 'success', candidates: cellCandidates[index] });
+  }
+  DurableState.createBound(checkpoint, PROVIDER_BINDING, state);
+  return checkpoint;
+}
+
+function baseStartArgs(checkpoint) {
+  return {
+    checkpoint,
+    account: 'ops-test',
+    keyword: 'coffee',
+    country: 'GB',
+    zoom: 14,
+    limitPerInput: 20,
+    lat: 53.9591,
+    lon: -1.0815,
+    spacingMeters: 500,
+    radiusMeters: 1000,
+    cells: 3,
+    submissions: 3,
+    activeMs: 60000,
+  };
+}
+
+test('listMcpTools returns all 8 expected tools', () => {
+  const tools = listMcpTools();
+  assert.deepEqual(
+    tools.map(t => t.name),
+    EXPECTED_TOOL_NAMES,
+  );
+});
+
+test('listMcpTools schemas enforce additionalProperties: false (including bbox) and omit top-level oneOf/anyOf', () => {
+  const tools = listMcpTools();
+  assert.equal(tools.length, 8);
+  for (const tool of tools) {
+    assert.equal(tool.inputSchema.type, 'object', `${tool.name} schema must be object`);
+    assert.equal(tool.inputSchema.additionalProperties, false, `${tool.name} must forbid additionalProperties`);
+    assert.equal('oneOf' in tool.inputSchema, false, `${tool.name} must not use top-level oneOf`);
+    assert.equal('anyOf' in tool.inputSchema, false, `${tool.name} must not use top-level anyOf`);
+  }
+  for (const name of ['preview_start', 'start_crawl']) {
+    const tool = tools.find(t => t.name === name);
+    assert.ok(tool, `${name} must exist`);
+    assert.ok(tool.inputSchema.properties.radiusMeters, `${name} must expose optional radiusMeters`);
+    assert.ok(tool.inputSchema.properties.bbox, `${name} must expose optional bbox`);
+    assert.equal(tool.inputSchema.properties.bbox.additionalProperties, false, `${name}.bbox must forbid additionalProperties`);
+    assert.equal(tool.inputSchema.required?.includes('radiusMeters') ?? false, false);
+    assert.equal(tool.inputSchema.required?.includes('bbox') ?? false, false);
+  }
+});
+
+test('listMcpTools exposes expected MCP annotations and cancel_crawl remote-job warning', () => {
+  const tools = listMcpTools();
+  assert.equal(tools.length, 8);
+  const byName = new Map(tools.map(t => [t.name, t]));
+
+  assert.deepEqual(byName.get('lookup_location').annotations, {
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: true,
+  });
+  for (const roLocal of ['preview_start', 'preview_resume', 'crawl_status', 'export_results']) {
+    assert.deepEqual(byName.get(roLocal).annotations, {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    }, `${roLocal} annotations`);
+  }
+  for (const paid of ['start_crawl', 'resume_crawl']) {
+    assert.deepEqual(byName.get(paid).annotations, {
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: false,
+      openWorldHint: true,
+    }, `${paid} annotations`);
+  }
+  assert.deepEqual(byName.get('cancel_crawl').annotations, {
+    readOnlyHint: false,
+    destructiveHint: true,
+    idempotentHint: true,
+    openWorldHint: false,
+  });
+  assert.match(byName.get('cancel_crawl').description, /remote.*not cancel|does not cancel.*remote|not cancelled/i);
+});
+
+test('callMcpTool throws UnknownMcpToolError for unknown tool names', async () => {
+  await assert.rejects(
+    () => callMcpTool('not_a_real_tool', {}),
+    error => error instanceof UnknownMcpToolError && error.toolName === 'not_a_real_tool' && error.code === 'UNKNOWN_MCP_TOOL',
+  );
+});
+
+test('lookup_location with synthetic fixture and omitted select runs non-interactively with --json', async () => {
+  await withTempDirAsync(async dir => {
+    const fixture = createLocationFixture(dir);
+    const result = await callMcpTool('lookup_location', {
+      text: 'York',
+      country: 'GB',
+      fixture,
+    });
+    assert.notEqual(result.isError, true);
+    assert.equal(result.structuredContent?.country, 'GB');
+    assert.equal(result.structuredContent?.attribution, 'Synthetic location source');
+    assert.equal(result.structuredContent?.candidates?.length, 2);
+    assert.deepEqual(JSON.parse(result.content[0].text), result.structuredContent);
+  });
+});
+
+test('lookup_location with explicit select returns the selected candidate non-interactively', async () => {
+  await withTempDirAsync(async dir => {
+    const fixture = createLocationFixture(dir);
+    const result = await callMcpTool('lookup_location', {
+      text: 'York',
+      country: 'GB',
+      fixture,
+      select: 1,
+    });
+    assert.notEqual(result.isError, true);
+    assert.deepEqual(result.structuredContent, {
+      country: 'GB',
+      latitude: 53.9591,
+      longitude: -1.0815,
+      label: 'York, England',
+      attribution: 'Synthetic location source',
+    });
+  });
+});
+
+test('preview_start with radiusMeters returns indicative estimate without credentials or checkpoint creation', async () => {
+  await withTempDirAsync(async dir => {
+    const checkpoint = join(dir, 'not-created.db');
+    const result = await callMcpTool('preview_start', baseStartArgs(checkpoint));
+    assert.notEqual(result.isError, true);
+    assert.equal(result.structuredContent?.kind, 'preview');
+    assert.equal(result.structuredContent?.authorization, 'not-authorized');
+    assert.equal(result.structuredContent?.estimate?.currency, 'USD');
+    assert.equal(result.structuredContent?.estimate?.maxNewRecords, 60);
+    assert.equal(existsSync(checkpoint), false, 'preview_start must not create checkpoint file');
+  });
+});
+
+test('preview_start with bbox returns indicative estimate without credentials or checkpoint creation', async () => {
+  await withTempDirAsync(async dir => {
+    const checkpoint = join(dir, 'not-created-bbox.db');
+    const { radiusMeters: _omitted, ...rest } = baseStartArgs(checkpoint);
+    const result = await callMcpTool('preview_start', {
+      ...rest,
+      bbox: { south: 53.9, north: 54.0, west: -1.15, east: -1.0 },
+    });
+    assert.notEqual(result.isError, true);
+    assert.equal(result.structuredContent?.kind, 'preview');
+    assert.equal(result.structuredContent?.invocation?.geometry?.area?.type, 'bbox');
+    assert.equal(result.structuredContent?.estimate?.currency, 'USD');
+    assert.equal(existsSync(checkpoint), false, 'preview_start with bbox must not create checkpoint file');
+  });
+});
+
+test('preview_resume against a real provider-bound SQLite checkpoint returns read-only resume preview', async () => {
+  await withTempDirAsync(async dir => {
+    const checkpoint = createProviderCheckpoint(dir);
+    const result = await callMcpTool('preview_resume', {
+      checkpoint,
+      account: 'ops-test',
+      submissions: 5,
+    });
+    assert.notEqual(result.isError, true);
+    assert.equal(result.structuredContent?.kind, 'preview');
+    assert.equal(result.structuredContent?.invocation?.operation, 'resume');
+    assert.equal(result.structuredContent?.resume?.authorization, 'not-authorized');
+    assert.equal(result.structuredContent?.invocation?.limits?.submissions, 5);
+  });
+});
+
+test('crawl_status against a real SQLite checkpoint returns projected operator status', async () => {
+  await withTempDirAsync(async dir => {
+    const checkpoint = createProviderCheckpoint(dir);
+    const result = await callMcpTool('crawl_status', { checkpoint });
+    assert.notEqual(result.isError, true);
+    assert.equal(result.structuredContent?.version, 1);
+    assert.equal(result.structuredContent?.state, 'idle');
+    assert.equal(result.structuredContent?.coverage?.exhaustive, false);
+  });
+});
+
+test('cancel_crawl against a real SQLite checkpoint marks it cancelled', async () => {
+  await withTempDirAsync(async dir => {
+    const checkpoint = createProviderCheckpoint(dir);
+    const result = await callMcpTool('cancel_crawl', { checkpoint });
+    assert.notEqual(result.isError, true);
+    assert.equal(result.structuredContent?.version, 1);
+    assert.equal(result.structuredContent?.command, 'cancel');
+    assert.equal(result.structuredContent?.status?.state, 'cancelled');
+  });
+});
+
+test('export_results format json with insideOnly and dedupe returns parsed v2 export JSON', async () => {
+  await withTempDirAsync(async dir => {
+    const checkpoint = createProviderCheckpoint(dir, [
+      [
+        { id: 'place:in', name: 'Inside Cafe', coordinate: { latitude: 0, longitude: 0 } },
+        { id: 'place:out', name: 'Outside Cafe', coordinate: { latitude: 5, longitude: 5 } },
+      ],
+      [
+        { id: 'place:in', name: 'Inside Cafe', coordinate: { latitude: 0, longitude: 0 } },
+      ],
+    ]);
+    const result = await callMcpTool('export_results', {
+      checkpoint,
+      format: 'json',
+      insideOnly: true,
+      dedupe: true,
+    });
+    assert.notEqual(result.isError, true);
+    assert.equal(result.structuredContent?.version, 2);
+    assert.equal(result.structuredContent?.projection?.dedupe?.verifiedIdentity, false);
+    assert.equal(result.structuredContent?.projection?.counts?.exportedObservations, 2);
+    assert.equal(result.structuredContent?.projection?.counts?.uniqueProviderPlaceIds, 1);
+  });
+});
+
+test('export_results format jsonl with insideOnly and dedupe returns { format, content, summary }', async () => {
+  await withTempDirAsync(async dir => {
+    const checkpoint = createProviderCheckpoint(dir, [
+      [
+        { id: 'place:in', name: 'Inside Cafe', coordinate: { latitude: 0, longitude: 0 } },
+        { id: 'place:out', name: 'Outside Cafe', coordinate: { latitude: 5, longitude: 5 } },
+      ],
+    ]);
+    const result = await callMcpTool('export_results', {
+      checkpoint,
+      format: 'jsonl',
+      insideOnly: true,
+      dedupe: true,
+    });
+    assert.notEqual(result.isError, true);
+    assert.equal(result.structuredContent?.format, 'jsonl');
+    assert.equal(typeof result.structuredContent?.content, 'string');
+    const lines = result.structuredContent.content.trim().split('\n');
+    assert.equal(lines.length, 1);
+    assert.equal(JSON.parse(lines[0]).providerPlaceId, 'place:in');
+    assert.equal(result.structuredContent?.summary?.type, 'export_summary');
+    assert.equal(result.structuredContent?.summary?.projection?.dedupe?.verifiedIdentity, false);
+    assert.ok(result.structuredContent?.summary?.projection?.counts);
+    assert.ok(result.structuredContent?.summary?.projection?.caveats);
+  });
+});
+
+test('export_results format csv with insideOnly and dedupe returns { format, content, summary }', async () => {
+  await withTempDirAsync(async dir => {
+    const checkpoint = createProviderCheckpoint(dir, [
+      [
+        { id: 'place:in', name: 'Inside Cafe', coordinate: { latitude: 0, longitude: 0 } },
+        { id: 'place:out', name: 'Outside Cafe', coordinate: { latitude: 5, longitude: 5 } },
+      ],
+    ]);
+    const result = await callMcpTool('export_results', {
+      checkpoint,
+      format: 'csv',
+      insideOnly: true,
+      dedupe: true,
+    });
+    assert.notEqual(result.isError, true);
+    assert.equal(result.structuredContent?.format, 'csv');
+    assert.match(result.structuredContent?.content, /^grouping,verifiedIdentity,providerPlaceId,/);
+    assert.match(result.structuredContent?.content, /place:in/);
+    assert.doesNotMatch(result.structuredContent?.content, /place:out/);
+    assert.equal(result.structuredContent?.summary?.type, 'export_summary');
+    assert.equal(result.structuredContent?.summary?.projection?.dedupe?.verifiedIdentity, false);
+    assert.ok(result.structuredContent?.summary?.projection?.counts);
+    assert.ok(result.structuredContent?.summary?.projection?.caveats);
+  });
+});
+
+test('start_crawl with omitted confirm fails closed with preview_start guidance and never invokes runCli', async () => {
+  let cliCalls = 0;
+  const spyRunCli = async () => {
+    cliCalls++;
+    return 0;
+  };
+  const result = await callMcpTool('start_crawl', baseStartArgs('/tmp/never.db'), { runCli: spyRunCli });
+  assert.equal(result.isError, true);
+  assert.match(result.content[0].text, /preview_start/);
+  assert.equal(cliCalls, 0);
+});
+
+test('start_crawl with confirm: false fails closed with preview_start guidance and never invokes runCli', async () => {
+  let cliCalls = 0;
+  const spyRunCli = async () => {
+    cliCalls++;
+    return 0;
+  };
+  const result = await callMcpTool(
+    'start_crawl',
+    { ...baseStartArgs('/tmp/never.db'), confirm: false },
+    { runCli: spyRunCli },
+  );
+  assert.equal(result.isError, true);
+  assert.match(result.content[0].text, /preview_start/);
+  assert.equal(cliCalls, 0);
+});
+
+test('resume_crawl with omitted confirm or confirm: false fails closed with preview_resume guidance and never invokes runCli', async () => {
+  let cliCalls = 0;
+  const spyRunCli = async () => {
+    cliCalls++;
+    return 0;
+  };
+  for (const args of [
+    { checkpoint: '/tmp/never.db', account: 'ops-test' },
+    { checkpoint: '/tmp/never.db', account: 'ops-test', confirm: false },
+  ]) {
+    const result = await callMcpTool('resume_crawl', args, { runCli: spyRunCli });
+    assert.equal(result.isError, true);
+    assert.match(result.content[0].text, /preview_resume/);
+  }
+  assert.equal(cliCalls, 0);
+});
+
+test('start_crawl with confirm: true and missing BRIGHT_DATA_API_KEY fails closed via real runCli', async () => {
+  const savedKey = process.env.BRIGHT_DATA_API_KEY;
+  delete process.env.BRIGHT_DATA_API_KEY;
+  try {
+    await withTempDirAsync(async dir => {
+      const checkpoint = join(dir, 'no-key.db');
+      const result = await callMcpTool('start_crawl', {
+        ...baseStartArgs(checkpoint),
+        confirm: true,
+      });
+      assert.equal(result.isError, true);
+      assert.match(result.content[0].text, /BRIGHT_DATA_API_KEY/);
+      assert.equal(existsSync(checkpoint), false, 'missing API key must not create checkpoint');
+    });
+  } finally {
+    if (savedKey === undefined) delete process.env.BRIGHT_DATA_API_KEY;
+    else process.env.BRIGHT_DATA_API_KEY = savedKey;
+  }
+});
+
+test('start_crawl with confirm: true invokes injected runCli with exact argv and parses structured output', async () => {
+  const recordedArgvs = [];
+  const spyRunCli = async (argv, _lib, io) => {
+    recordedArgvs.push(argv);
+    io.stdout(
+      `${JSON.stringify({
+        version: 1,
+        command: 'start',
+        status: { version: 1, state: 'idle', headline: 'ready' },
+        reason: 'exhausted',
+        nextStep: 'Crawl exhausted; export results locally with export or inspect with status.',
+      })}\n`,
+    );
+    return 0;
+  };
+
+  const withoutWait = await callMcpTool(
+    'start_crawl',
+    { ...baseStartArgs('/tmp/start.db'), confirm: true },
+    { runCli: spyRunCli },
+  );
+  const withWait = await callMcpTool(
+    'start_crawl',
+    { ...baseStartArgs('/tmp/start.db'), confirm: true, wait: true },
+    { runCli: spyRunCli },
+  );
+
+  assert.equal(recordedArgvs.length, 2);
+  assert.deepEqual(recordedArgvs[0], [
+    'start',
+    '--provider', 'bright-data',
+    '--account', 'ops-test',
+    '--dataset', MAPS_DATASET,
+    '--keyword', 'coffee',
+    '--country', 'GB',
+    '--zoom', '14',
+    '--limit-per-input', '20',
+    '--checkpoint', '/tmp/start.db',
+    '--lat', '53.9591',
+    '--lon', '-1.0815',
+    '--spacing-m', '500',
+    '--radius-m', '1000',
+    '--cells', '3',
+    '--submissions', '3',
+    '--active-ms', '60000',
+    '--confirm',
+  ]);
+  assert.deepEqual(recordedArgvs[1], [...recordedArgvs[0], '--wait']);
+
+  assert.notEqual(withoutWait.isError, true);
+  assert.equal(withoutWait.structuredContent?.version, 1);
+  assert.equal(withoutWait.structuredContent?.command, 'start');
+  assert.equal(withoutWait.structuredContent?.reason, 'exhausted');
+  assert.match(withoutWait.structuredContent?.nextStep, /export/);
+  assert.notEqual(withWait.isError, true);
+});
+
+test('resume_crawl with confirm: true invokes injected runCli with exact argv and parses structured output', async () => {
+  const recordedArgvs = [];
+  const spyRunCli = async (argv, _lib, io) => {
+    recordedArgvs.push(argv);
+    io.stdout(
+      `${JSON.stringify({
+        version: 1,
+        command: 'resume',
+        status: { version: 1, state: 'idle', headline: 'submissions' },
+        reason: 'submission-limit',
+        nextStep: 'Submission limit reached; export results locally with export, or resume with a higher --submissions limit after preview and approval.',
+      })}\n`,
+    );
+    return 0;
+  };
+
+  const withoutWait = await callMcpTool(
+    'resume_crawl',
+    { checkpoint: '/tmp/resume.db', account: 'ops-test', submissions: 5, confirm: true },
+    { runCli: spyRunCli },
+  );
+  const withWait = await callMcpTool(
+    'resume_crawl',
+    { checkpoint: '/tmp/resume.db', account: 'ops-test', cells: 10, submissions: 5, activeMs: 120000, wait: true, confirm: true },
+    { runCli: spyRunCli },
+  );
+
+  assert.equal(recordedArgvs.length, 2);
+  assert.deepEqual(recordedArgvs[0], [
+    'resume',
+    '--provider', 'bright-data',
+    '--account', 'ops-test',
+    '--dataset', MAPS_DATASET,
+    '--checkpoint', '/tmp/resume.db',
+    '--submissions', '5',
+    '--confirm',
+  ]);
+  assert.deepEqual(recordedArgvs[1], [
+    'resume',
+    '--provider', 'bright-data',
+    '--account', 'ops-test',
+    '--dataset', MAPS_DATASET,
+    '--checkpoint', '/tmp/resume.db',
+    '--cells', '10',
+    '--submissions', '5',
+    '--active-ms', '120000',
+    '--confirm',
+    '--wait',
+  ]);
+
+  assert.notEqual(withoutWait.isError, true);
+  assert.equal(withoutWait.structuredContent?.command, 'resume');
+  assert.equal(withoutWait.structuredContent?.reason, 'submission-limit');
+  assert.notEqual(withWait.isError, true);
+});
+
+test('non-zero exit code from runCli maps to isError: true with non-JSON stderr handled gracefully', async () => {
+  const spyRunCli = async (_argv, _lib, io) => {
+    io.stderr('Plain text CLI failure: checkpoint missing\n');
+    return 1;
+  };
+  const result = await callMcpTool('crawl_status', { checkpoint: '/tmp/missing.db' }, { runCli: spyRunCli });
+  assert.equal(result.isError, true);
+  assert.match(result.content[0].text, /Plain text CLI failure: checkpoint missing/);
+});
+
+test('unknown keys are rejected with isError: true', async () => {
+  const result = await callMcpTool('crawl_status', {
+    checkpoint: '/tmp/a.db',
+    unexpectedKey: true,
+  });
+  assert.equal(result.isError, true);
+  assert.match(result.content[0].text, /unexpectedKey|unknown/i);
+});
+
+test('invalid types and ranges (zoom, limitPerInput, non-finite numbers) are rejected with isError: true', async () => {
+  for (const patch of [
+    { zoom: 22 },
+    { zoom: -1 },
+    { zoom: 14.5 },
+    { limitPerInput: 0 },
+    { limitPerInput: 201 },
+    { lat: Number.NaN },
+    { spacingMeters: Number.POSITIVE_INFINITY },
+    { radiusMeters: 0 },
+  ]) {
+    const result = await callMcpTool('preview_start', { ...baseStartArgs('/tmp/a.db'), ...patch });
+    assert.equal(result.isError, true, `expected rejection for ${JSON.stringify(patch)}`);
+  }
+});
+
+test('radiusMeters and bbox exclusivity rejects both provided and neither provided', async () => {
+  const { radiusMeters: _omitted, ...neither } = baseStartArgs('/tmp/a.db');
+  const neitherResult = await callMcpTool('preview_start', neither);
+  assert.equal(neitherResult.isError, true);
+  assert.match(neitherResult.content[0].text, /radiusMeters.*bbox|exactly one/i);
+
+  const bothResult = await callMcpTool('preview_start', {
+    ...baseStartArgs('/tmp/a.db'),
+    bbox: { south: 53.9, north: 54.0, west: -1.15, east: -1.0 },
+  });
+  assert.equal(bothResult.isError, true);
+  assert.match(bothResult.content[0].text, /radiusMeters.*bbox|exactly one/i);
+});
+
+test('defensive BRIGHT_DATA_API_KEY scrubbing strips literal secret including regex metacharacters from error text', async () => {
+  const savedKey = process.env.BRIGHT_DATA_API_KEY;
+  const trickySecret = 'bd_secret.$+*[a-z](foo)?\\bar';
+  process.env.BRIGHT_DATA_API_KEY = trickySecret;
+  try {
+    const spyRunCli = async (_argv, _lib, io) => {
+      io.stderr(`Provider error: auth failed with ${trickySecret} and again ${trickySecret}\n`);
+      return 1;
+    };
+    const result = await callMcpTool('crawl_status', { checkpoint: '/tmp/a.db' }, { runCli: spyRunCli });
+    assert.equal(result.isError, true);
+    assert.equal(result.content[0].text.includes(trickySecret), false, 'secret must be scrubbed');
+    assert.match(result.content[0].text, /Provider error: auth failed with \[REDACTED\] and again \[REDACTED\]/);
+  } finally {
+    if (savedKey === undefined) delete process.env.BRIGHT_DATA_API_KEY;
+    else process.env.BRIGHT_DATA_API_KEY = savedKey;
+  }
+});

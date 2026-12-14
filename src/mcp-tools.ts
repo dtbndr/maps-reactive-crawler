@@ -1,0 +1,659 @@
+import { MAPS_DATASET } from './bright-data-mapping.js';
+import { runCli as defaultRunCli, type CliIo, type CliLibrary } from './cli.js';
+import { cancelCheckpoint, exportResults, resume, start, status } from './operator.js';
+
+export type McpToolName =
+  | 'lookup_location'
+  | 'preview_start'
+  | 'start_crawl'
+  | 'preview_resume'
+  | 'resume_crawl'
+  | 'crawl_status'
+  | 'cancel_crawl'
+  | 'export_results';
+
+export type McpToolAnnotations = {
+  readOnlyHint: boolean;
+  destructiveHint: boolean;
+  idempotentHint: boolean;
+  openWorldHint: boolean;
+};
+
+export type McpJsonSchema = {
+  type: 'object';
+  properties: Record<string, Record<string, unknown>>;
+  required?: string[];
+  additionalProperties: false;
+};
+
+export type McpToolDefinition = {
+  name: McpToolName;
+  description: string;
+  inputSchema: McpJsonSchema;
+  annotations: McpToolAnnotations;
+};
+
+export type McpToolTextContent = {
+  type: 'text';
+  text: string;
+};
+
+export type McpToolCallResult = {
+  content: McpToolTextContent[];
+  structuredContent?: Record<string, unknown>;
+  isError?: boolean;
+};
+
+export type McpToolDeps = {
+  runCli?: typeof defaultRunCli;
+  library?: CliLibrary;
+};
+
+export class UnknownMcpToolError extends Error {
+  readonly code = 'UNKNOWN_MCP_TOOL' as const;
+  readonly toolName: string;
+
+  constructor(toolName: string) {
+    super(`Unknown MCP tool: ${toolName}`);
+    this.name = 'UnknownMcpToolError';
+    this.toolName = toolName;
+  }
+}
+
+const DEFAULT_LIBRARY: CliLibrary = {
+  start,
+  resume,
+  cancelCheckpoint,
+  status,
+  exportResults,
+};
+
+const BBOX_SCHEMA: McpJsonSchema = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['south', 'north', 'west', 'east'],
+  properties: {
+    south: { type: 'number', minimum: -90, maximum: 90, description: 'Southern latitude bound (-90..90)' },
+    north: { type: 'number', minimum: -90, maximum: 90, description: 'Northern latitude bound (-90..90)' },
+    west: { type: 'number', minimum: -180, maximum: 180, description: 'Western longitude bound (-180..180)' },
+    east: { type: 'number', minimum: -180, maximum: 180, description: 'Eastern longitude bound (-180..180)' },
+  },
+};
+
+const START_COMMON_PROPERTIES: Record<string, Record<string, unknown>> = {
+  checkpoint: { type: 'string', minLength: 1, description: 'Path to local SQLite checkpoint file' },
+  account: { type: 'string', minLength: 1, description: 'Operator Bright Data account label' },
+  dataset: { type: 'string', minLength: 1, description: `Bright Data dataset ID (defaults to '${MAPS_DATASET}')` },
+  keyword: { type: 'string', minLength: 1, description: 'Google Maps search keyword' },
+  country: { type: 'string', pattern: '^[A-Z]{2}$', description: 'ISO 3166-1 alpha-2 uppercase country code (e.g. GB, US)' },
+  zoom: { type: 'integer', minimum: 0, maximum: 21, description: 'Google Maps zoom level (0..21)' },
+  limitPerInput: { type: 'integer', minimum: 1, maximum: 200, description: 'Maximum records per input cell (1..200)' },
+  lat: { type: 'number', minimum: -90, maximum: 90, description: 'Seed latitude (-90..90)' },
+  lon: { type: 'number', minimum: -180, maximum: 180, description: 'Seed longitude (-180..180)' },
+  spacingMeters: { type: 'number', exclusiveMinimum: 0, description: 'Grid cell spacing in meters (> 0)' },
+  radiusMeters: {
+    type: 'number',
+    exclusiveMinimum: 0,
+    description: 'Crawl radius in meters (> 0). Specify exactly one of radiusMeters or bbox.',
+  },
+  bbox: {
+    ...BBOX_SCHEMA,
+    description: 'Crawl bounding box. Specify exactly one of radiusMeters or bbox.',
+  },
+  cells: { type: 'integer', minimum: 1, description: 'Maximum admitted cells limit (>= 1)' },
+  submissions: { type: 'integer', minimum: 0, description: 'Maximum provider submissions limit (>= 0)' },
+  activeMs: { type: 'integer', minimum: 0, description: 'Maximum active time limit in milliseconds (>= 0)' },
+  wait: { type: 'boolean', description: 'Wait through Retry-After and snapshot polling within activeMs' },
+};
+
+const START_REQUIRED = [
+  'checkpoint',
+  'account',
+  'keyword',
+  'country',
+  'zoom',
+  'limitPerInput',
+  'lat',
+  'lon',
+  'spacingMeters',
+  'cells',
+  'submissions',
+  'activeMs',
+];
+
+const RESUME_COMMON_PROPERTIES: Record<string, Record<string, unknown>> = {
+  checkpoint: { type: 'string', minLength: 1, description: 'Path to existing provider-bound SQLite checkpoint file' },
+  account: { type: 'string', minLength: 1, description: 'Operator Bright Data account label' },
+  dataset: { type: 'string', minLength: 1, description: `Bright Data dataset ID (defaults to '${MAPS_DATASET}')` },
+  cells: { type: 'integer', minimum: 1, description: 'Optional strictly higher cells limit (>= 1)' },
+  submissions: { type: 'integer', minimum: 0, description: 'Optional strictly higher submissions limit (>= 0)' },
+  activeMs: { type: 'integer', minimum: 0, description: 'Optional strictly higher active time limit in milliseconds (>= 0)' },
+  wait: { type: 'boolean', description: 'Wait through Retry-After and snapshot polling within activeMs' },
+};
+
+const TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
+  {
+    name: 'lookup_location',
+    description:
+      'Resolve a text location query to candidate coordinates via a synthetic fixture or guarded live Nominatim endpoint. Always runs non-interactively (--json or --select N), preserves attribution, and never authorizes a crawl.',
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true,
+    },
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['text', 'country'],
+      properties: {
+        text: { type: 'string', minLength: 1, description: 'Location search text' },
+        country: { type: 'string', pattern: '^[A-Z]{2}$', description: 'ISO 3166-1 alpha-2 uppercase country code (e.g. GB, US)' },
+        select: { type: 'integer', minimum: 1, description: '1-based candidate index for deterministic selection; omit to list candidates' },
+        fixture: { type: 'string', minLength: 1, description: 'Path to synthetic location fixture JSON (mutually exclusive with endpoint/cache/userAgent)' },
+        endpoint: { type: 'string', minLength: 1, description: 'Live Nominatim-compatible geocoding endpoint URL (requires cache and userAgent)' },
+        cache: { type: 'string', minLength: 1, description: 'Directory path for guarded location cache (requires endpoint and userAgent)' },
+        userAgent: { type: 'string', minLength: 1, description: 'Identifying User-Agent string for live geocoding (requires endpoint and cache)' },
+      },
+    },
+  },
+  {
+    name: 'preview_start',
+    description:
+      'Read-only cost and parameter preview for starting a Bright Data Google Maps crawl. Uses zero credentials, makes zero network calls, and never creates or modifies checkpoints. Specify exactly one of radiusMeters or bbox.',
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: [...START_REQUIRED],
+      properties: { ...START_COMMON_PROPERTIES },
+    },
+  },
+  {
+    name: 'start_crawl',
+    description:
+      'Execute a paid Bright Data Google Maps crawl after explicit operator spend approval (confirm: true). Always run preview_start first and obtain explicit operator approval before setting confirm: true. Specify exactly one of radiusMeters or bbox.',
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: false,
+      openWorldHint: true,
+    },
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: [...START_REQUIRED],
+      properties: {
+        ...START_COMMON_PROPERTIES,
+        confirm: {
+          type: 'boolean',
+          description: 'Must be explicitly set to true after preview_start and operator spend approval; fails closed otherwise',
+        },
+      },
+    },
+  },
+  {
+    name: 'preview_resume',
+    description:
+      'Read-only cost and state preview for resuming an existing provider-bound SQLite checkpoint. Uses zero credentials, makes zero network calls, and never modifies the checkpoint.',
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['checkpoint', 'account'],
+      properties: { ...RESUME_COMMON_PROPERTIES },
+    },
+  },
+  {
+    name: 'resume_crawl',
+    description:
+      'Resume a paid Bright Data Google Maps crawl from an existing provider-bound SQLite checkpoint after explicit operator spend approval (confirm: true). Always run preview_resume first and obtain explicit operator approval before setting confirm: true.',
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: false,
+      openWorldHint: true,
+    },
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['checkpoint', 'account'],
+      properties: {
+        ...RESUME_COMMON_PROPERTIES,
+        confirm: {
+          type: 'boolean',
+          description: 'Must be explicitly set to true after preview_resume and operator spend approval; fails closed otherwise',
+        },
+      },
+    },
+  },
+  {
+    name: 'crawl_status',
+    description:
+      'Read-only inspection of a local SQLite checkpoint status, counters, frontier, and gaps. Uses zero credentials and makes zero network calls.',
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['checkpoint'],
+      properties: {
+        checkpoint: { type: 'string', minLength: 1, description: 'Path to local SQLite checkpoint file' },
+      },
+    },
+  },
+  {
+    name: 'cancel_crawl',
+    description:
+      'Cancel a local SQLite checkpoint so no further local submissions occur. Note: remote provider jobs already submitted to Bright Data are not cancelled by this local action.',
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['checkpoint'],
+      properties: {
+        checkpoint: { type: 'string', minLength: 1, description: 'Path to local SQLite checkpoint file' },
+      },
+    },
+  },
+  {
+    name: 'export_results',
+    description:
+      'Read-only export of discovered places from a local SQLite checkpoint in json, jsonl, or csv format with optional insideOnly filtering and unverified provider_place_id dedupe grouping (verifiedIdentity: false). Uses zero credentials and makes zero network calls.',
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['checkpoint'],
+      properties: {
+        checkpoint: { type: 'string', minLength: 1, description: 'Path to local SQLite checkpoint file' },
+        format: { type: 'string', enum: ['json', 'jsonl', 'csv'], description: "Output format: 'json' (default), 'jsonl', or 'csv'" },
+        insideOnly: { type: 'boolean', description: 'Filter to places classified as inside the crawl area' },
+        dedupe: { type: 'boolean', description: 'Group by unverified provider_place_id (verifiedIdentity: false)' },
+      },
+    },
+  },
+];
+
+const TOOL_BY_NAME = new Map<string, McpToolDefinition>(
+  TOOL_DEFINITIONS.map(definition => [definition.name, definition]),
+);
+
+export function listMcpTools(): McpToolDefinition[] {
+  return structuredClone(TOOL_DEFINITIONS) as McpToolDefinition[];
+}
+
+function scrubSecret(text: string): string {
+  const secret = process.env.BRIGHT_DATA_API_KEY;
+  if (!secret) return text;
+  return text.replaceAll(secret, '[REDACTED]');
+}
+
+function toolError(message: string): McpToolCallResult {
+  return {
+    isError: true,
+    content: [{ type: 'text', text: scrubSecret(message) }],
+  };
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+class ValidationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ValidationError';
+  }
+}
+
+function assertAllowedKeys(record: Record<string, unknown>, allowed: readonly string[], label: string): void {
+  const allowedSet = new Set(allowed);
+  for (const key of Object.keys(record)) {
+    if (!allowedSet.has(key)) {
+      throw new ValidationError(`Unknown argument "${key}" for ${label}`);
+    }
+  }
+}
+
+function requireNonEmptyString(record: Record<string, unknown>, key: string): string {
+  const value = record[key];
+  if (typeof value !== 'string' || value.trim().length === 0) {
+    throw new ValidationError(`Invalid "${key}": expected non-empty string`);
+  }
+  return value;
+}
+
+function optionalNonEmptyString(record: Record<string, unknown>, key: string): string | undefined {
+  if (record[key] === undefined) return undefined;
+  return requireNonEmptyString(record, key);
+}
+
+function requireCountryCode(record: Record<string, unknown>, key: string): string {
+  const value = requireNonEmptyString(record, key);
+  if (!/^[A-Z]{2}$/.test(value)) {
+    throw new ValidationError(`Invalid "${key}": expected 2-letter uppercase ISO country code`);
+  }
+  return value;
+}
+
+function requireSafeInt(record: Record<string, unknown>, key: string, min: number, max?: number): number {
+  const value = record[key];
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < min || (max !== undefined && value > max)) {
+    const range = max !== undefined ? `${min}..${max}` : `>= ${min}`;
+    throw new ValidationError(`Invalid "${key}": expected integer (${range})`);
+  }
+  return value;
+}
+
+function optionalSafeInt(record: Record<string, unknown>, key: string, min: number, max?: number): number | undefined {
+  if (record[key] === undefined) return undefined;
+  return requireSafeInt(record, key, min, max);
+}
+
+function requireFiniteNumber(
+  record: Record<string, unknown>,
+  key: string,
+  bounds: { min?: number; max?: number; exclusiveMin?: number },
+): number {
+  const value = record[key];
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    throw new ValidationError(`Invalid "${key}": expected finite number`);
+  }
+  if (bounds.min !== undefined && value < bounds.min) {
+    throw new ValidationError(`Invalid "${key}": must be >= ${bounds.min}`);
+  }
+  if (bounds.max !== undefined && value > bounds.max) {
+    throw new ValidationError(`Invalid "${key}": must be <= ${bounds.max}`);
+  }
+  if (bounds.exclusiveMin !== undefined && value <= bounds.exclusiveMin) {
+    throw new ValidationError(`Invalid "${key}": must be > ${bounds.exclusiveMin}`);
+  }
+  return value;
+}
+
+function optionalBoolean(record: Record<string, unknown>, key: string): boolean | undefined {
+  const value = record[key];
+  if (value === undefined) return undefined;
+  if (typeof value !== 'boolean') {
+    throw new ValidationError(`Invalid "${key}": expected boolean`);
+  }
+  return value;
+}
+
+function buildStartArgv(record: Record<string, unknown>, mode: 'preview' | 'confirm'): string[] {
+  const checkpoint = requireNonEmptyString(record, 'checkpoint');
+  const account = requireNonEmptyString(record, 'account');
+  const dataset = optionalNonEmptyString(record, 'dataset') ?? MAPS_DATASET;
+  const keyword = requireNonEmptyString(record, 'keyword');
+  const country = requireCountryCode(record, 'country');
+  const zoom = requireSafeInt(record, 'zoom', 0, 21);
+  const limitPerInput = requireSafeInt(record, 'limitPerInput', 1, 200);
+  const lat = requireFiniteNumber(record, 'lat', { min: -90, max: 90 });
+  const lon = requireFiniteNumber(record, 'lon', { min: -180, max: 180 });
+  const spacingMeters = requireFiniteNumber(record, 'spacingMeters', { exclusiveMin: 0 });
+  const cells = requireSafeInt(record, 'cells', 1);
+  const submissions = requireSafeInt(record, 'submissions', 0);
+  const activeMs = requireSafeInt(record, 'activeMs', 0);
+  const wait = optionalBoolean(record, 'wait') ?? false;
+
+  const hasRadius = record.radiusMeters !== undefined;
+  const hasBbox = record.bbox !== undefined;
+  if (hasRadius === hasBbox) {
+    throw new ValidationError('Specify exactly one of "radiusMeters" or "bbox"');
+  }
+
+  const areaArgs: string[] = [];
+  if (hasRadius) {
+    const radiusMeters = requireFiniteNumber(record, 'radiusMeters', { exclusiveMin: 0 });
+    areaArgs.push('--radius-m', String(radiusMeters));
+  } else {
+    if (!isPlainRecord(record.bbox)) {
+      throw new ValidationError('Invalid "bbox": expected object with south, north, west, east');
+    }
+    assertAllowedKeys(record.bbox, ['south', 'north', 'west', 'east'], 'bbox');
+    const south = requireFiniteNumber(record.bbox, 'south', { min: -90, max: 90 });
+    const north = requireFiniteNumber(record.bbox, 'north', { min: -90, max: 90 });
+    const west = requireFiniteNumber(record.bbox, 'west', { min: -180, max: 180 });
+    const east = requireFiniteNumber(record.bbox, 'east', { min: -180, max: 180 });
+    areaArgs.push('--bbox', `${south},${north},${west},${east}`);
+  }
+
+  return [
+    'start',
+    '--provider', 'bright-data',
+    '--account', account,
+    '--dataset', dataset,
+    '--keyword', keyword,
+    '--country', country,
+    '--zoom', String(zoom),
+    '--limit-per-input', String(limitPerInput),
+    '--checkpoint', checkpoint,
+    '--lat', String(lat),
+    '--lon', String(lon),
+    '--spacing-m', String(spacingMeters),
+    ...areaArgs,
+    '--cells', String(cells),
+    '--submissions', String(submissions),
+    '--active-ms', String(activeMs),
+    mode === 'preview' ? '--preview' : '--confirm',
+    ...(wait ? ['--wait'] : []),
+  ];
+}
+
+function buildResumeArgv(record: Record<string, unknown>, mode: 'preview' | 'confirm'): string[] {
+  const checkpoint = requireNonEmptyString(record, 'checkpoint');
+  const account = requireNonEmptyString(record, 'account');
+  const dataset = optionalNonEmptyString(record, 'dataset') ?? MAPS_DATASET;
+  const cells = optionalSafeInt(record, 'cells', 1);
+  const submissions = optionalSafeInt(record, 'submissions', 0);
+  const activeMs = optionalSafeInt(record, 'activeMs', 0);
+  const wait = optionalBoolean(record, 'wait') ?? false;
+
+  return [
+    'resume',
+    '--provider', 'bright-data',
+    '--account', account,
+    '--dataset', dataset,
+    '--checkpoint', checkpoint,
+    ...(cells !== undefined ? ['--cells', String(cells)] : []),
+    ...(submissions !== undefined ? ['--submissions', String(submissions)] : []),
+    ...(activeMs !== undefined ? ['--active-ms', String(activeMs)] : []),
+    mode === 'preview' ? '--preview' : '--confirm',
+    ...(wait ? ['--wait'] : []),
+  ];
+}
+
+function buildLocationArgv(record: Record<string, unknown>): string[] {
+  const text = requireNonEmptyString(record, 'text');
+  const country = requireCountryCode(record, 'country');
+  const select = optionalSafeInt(record, 'select', 1);
+  const fixture = optionalNonEmptyString(record, 'fixture');
+  const endpoint = optionalNonEmptyString(record, 'endpoint');
+  const cache = optionalNonEmptyString(record, 'cache');
+  const userAgent = optionalNonEmptyString(record, 'userAgent');
+
+  const liveProvided = endpoint !== undefined || cache !== undefined || userAgent !== undefined;
+  if (fixture !== undefined && liveProvided) {
+    throw new ValidationError('Specify either "fixture" or live geocoding options ("endpoint", "cache", "userAgent"), not both');
+  }
+  if (liveProvided && (endpoint === undefined || cache === undefined || userAgent === undefined)) {
+    throw new ValidationError('Complete live geocoding configuration required: "endpoint", "cache", and "userAgent"');
+  }
+  if (fixture === undefined && !liveProvided) {
+    throw new ValidationError('Specify either "fixture" or live geocoding options ("endpoint", "cache", "userAgent")');
+  }
+
+  return [
+    'location',
+    '--text', text,
+    '--country', country,
+    ...(fixture !== undefined
+      ? ['--fixture', fixture]
+      : ['--endpoint', endpoint!, '--cache', cache!, '--user-agent', userAgent!]),
+    ...(select !== undefined ? ['--select', String(select)] : ['--json']),
+  ];
+}
+
+function buildExportArgv(record: Record<string, unknown>): { argv: string[]; format: 'json' | 'jsonl' | 'csv' } {
+  const checkpoint = requireNonEmptyString(record, 'checkpoint');
+  const rawFormat = record.format;
+  let format: 'json' | 'jsonl' | 'csv' = 'json';
+  if (rawFormat !== undefined) {
+    if (rawFormat !== 'json' && rawFormat !== 'jsonl' && rawFormat !== 'csv') {
+      throw new ValidationError('Invalid "format": expected "json", "jsonl", or "csv"');
+    }
+    format = rawFormat;
+  }
+  const insideOnly = optionalBoolean(record, 'insideOnly') ?? false;
+  const dedupe = optionalBoolean(record, 'dedupe') ?? false;
+
+  const argv = [
+    'export',
+    '--checkpoint', checkpoint,
+    ...(rawFormat !== undefined ? ['--format', format] : []),
+    ...(insideOnly ? ['--inside-only'] : []),
+    ...(dedupe ? ['--dedupe'] : []),
+  ];
+  return { argv, format };
+}
+
+export async function callMcpTool(
+  name: string,
+  args: unknown,
+  deps?: McpToolDeps,
+): Promise<McpToolCallResult> {
+  const definition = TOOL_BY_NAME.get(name);
+  if (!definition) {
+    throw new UnknownMcpToolError(name);
+  }
+
+  if (!isPlainRecord(args)) {
+    return toolError(`Invalid arguments for ${name}: expected a JSON object`);
+  }
+
+  try {
+    assertAllowedKeys(args, Object.keys(definition.inputSchema.properties), name);
+
+    if (name === 'start_crawl' && args.confirm !== true) {
+      return toolError(
+        'Explicit operator spend confirmation required (confirm: true). Run preview_start first, review the indicative cost estimate with the operator, and re-run start_crawl with confirm: true after approval. No checkpoint was changed or provider called.',
+      );
+    }
+    if (name === 'resume_crawl' && args.confirm !== true) {
+      return toolError(
+        'Explicit operator spend confirmation required (confirm: true). Run preview_resume first, review the indicative cost estimate with the operator, and re-run resume_crawl with confirm: true after approval. No checkpoint was changed or provider called.',
+      );
+    }
+
+    let argv: string[];
+    let exportFormat: 'json' | 'jsonl' | 'csv' | undefined;
+
+    switch (definition.name) {
+      case 'lookup_location':
+        argv = buildLocationArgv(args);
+        break;
+      case 'preview_start':
+        argv = buildStartArgv(args, 'preview');
+        break;
+      case 'start_crawl':
+        argv = buildStartArgv(args, 'confirm');
+        break;
+      case 'preview_resume':
+        argv = buildResumeArgv(args, 'preview');
+        break;
+      case 'resume_crawl':
+        argv = buildResumeArgv(args, 'confirm');
+        break;
+      case 'crawl_status':
+        argv = ['status', '--checkpoint', requireNonEmptyString(args, 'checkpoint')];
+        break;
+      case 'cancel_crawl':
+        argv = ['cancel', '--checkpoint', requireNonEmptyString(args, 'checkpoint')];
+        break;
+      case 'export_results': {
+        const built = buildExportArgv(args);
+        argv = built.argv;
+        exportFormat = built.format;
+        break;
+      }
+    }
+
+    let stdout = '';
+    let stderr = '';
+    const io: CliIo = {
+      stdout: chunk => { stdout += chunk; },
+      stderr: chunk => { stderr += chunk; },
+    };
+    const runCliFn = deps?.runCli ?? defaultRunCli;
+    const library = deps?.library ?? DEFAULT_LIBRARY;
+
+    const exitCode = await runCliFn(argv, library, io);
+    if (exitCode !== 0) {
+      const errorText = stderr.trim() || stdout.trim() || `CLI exited with code ${exitCode}`;
+      return toolError(errorText);
+    }
+
+    if (definition.name === 'export_results' && (exportFormat === 'jsonl' || exportFormat === 'csv')) {
+      let summary: unknown;
+      try {
+        summary = JSON.parse(stderr.trim());
+      } catch {
+        return toolError(`Failed to parse export_summary JSON from stderr for format "${exportFormat}"`);
+      }
+      const shaped: Record<string, unknown> = {
+        format: exportFormat,
+        content: stdout,
+        summary,
+      };
+      return {
+        content: [{ type: 'text', text: JSON.stringify(shaped, null, 2) }],
+        structuredContent: shaped,
+      };
+    }
+
+    const trimmedStdout = stdout.trim();
+    if (!trimmedStdout) {
+      return { content: [{ type: 'text', text: '' }] };
+    }
+    try {
+      const parsed: unknown = JSON.parse(trimmedStdout);
+      if (isPlainRecord(parsed)) {
+        return {
+          content: [{ type: 'text', text: JSON.stringify(parsed, null, 2) }],
+          structuredContent: parsed,
+        };
+      }
+      return { content: [{ type: 'text', text: JSON.stringify(parsed, null, 2) }] };
+    } catch {
+      return { content: [{ type: 'text', text: scrubSecret(trimmedStdout) }] };
+    }
+  } catch (error) {
+    if (error instanceof UnknownMcpToolError) throw error;
+    return toolError(error instanceof Error ? error.message : String(error));
+  }
+}
