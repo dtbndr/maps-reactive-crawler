@@ -24,17 +24,54 @@ mise exec -- npm ci
 mise exec -- npm run check
 ```
 
-`mise.toml` pins Node `26.13.1` (`engines.node: ">=26 <27"`). `npm run check` runs `npm run typecheck && npm run build && npm test`, compiling `dist/` and marking `dist/cli.js` executable (`0o755`). After building, invoke the CLI using any of:
+`mise.toml` pins Node `26.13.1` (`engines.node: ">=26 <27"`). `npm run check` runs `npm run typecheck && npm run build && npm test`, compiling `dist/` and marking `dist/cli.js` and `dist/mcp.js` executable (`0o755`). After building, invoke the CLI using any of:
 
 - `mise exec -- node dist/cli.js <command> ...`
 - `./dist/cli.js <command> ...` (when Node 26 is active on `PATH`, e.g., via mise shell activation)
-- `mise exec -- npm link`, then `maps-reactive-crawler <command> ...` (exposes the `bin` entrypoint locally)
+- `mise exec -- npm link`, then `maps-reactive-crawler <command> ...` (also exposes `maps-reactive-crawler-mcp` locally)
 
 Tests are offline and require no Bright Data credentials. They cover geometry, traversal, work limits, CLI argument/preview/polling guards, `v0.2.0` discovery metadata extraction and export ergonomics, and synthetic SQLite durable recovery and result identity across fresh-process restarts. They do not validate a live provider or its multi-cell traversal, identity, retry, billing, lookup, or cancellation contracts.
 
 ## Agent Skill
 
 CLI-capable AI coding agents can load the repo-root Agent Skill in [SKILL.md](SKILL.md) (included in the `v0.2.0` package `files` list). It encodes the safe, approval-gated operator workflow (`location` → read-only `start --preview` → explicit operator spend approval → `start --confirm --wait` / `resume --confirm --wait` → `status` / `cancel` → `export`), fail-closed recovery rules, and stream-separated tabular export where `--format jsonl` and `--format csv` write pure records to `stdout` and one JSON `export_summary` object to `stderr` (capture both streams, e.g., `export --checkpoint ./crawl.db --inside-only --dedupe --format csv > ./places.csv 2> ./export-summary.json`, and inspect `export_summary` for counts, `verifiedIdentity: false`, and partial/unresolved gap caveats).
+
+## Local MCP server (stdio)
+
+For non-shell MCP-enabled AI chat apps, the package ships a thin, zero-dependency local `stdio` MCP server (`maps-reactive-crawler-mcp` at `dist/mcp.js`) wrapping the existing CLI workflow in-process with zero runtime `dependencies`.
+
+Invoke it directly after building:
+
+- `mise exec -- node dist/mcp.js`
+- `./dist/mcp.js` (when Node 26 is active on `PATH`)
+- `maps-reactive-crawler-mcp` (after `mise exec -- npm link`)
+
+Generic MCP client JSON configuration snippet (pass `BRIGHT_DATA_API_KEY` via client `env`; never embed credentials in tool arguments or checkpoints):
+
+```json
+{
+  "mcpServers": {
+    "maps-reactive-crawler": {
+      "command": "node",
+      "args": ["/absolute/path/to/maps-reactive-crawler/dist/mcp.js"],
+      "env": {
+        "BRIGHT_DATA_API_KEY": "${BRIGHT_DATA_API_KEY}"
+      }
+    }
+  }
+}
+```
+
+Exposed tools (8 total):
+
+- `lookup_location` — standalone read-only location lookup (`--json` / `--select`) using an operator-supplied fixture or explicitly configured Nominatim-compatible endpoint.
+- `preview_start` / `preview_resume` — read-only cost/limit preview (`--preview`); performs zero credential reads, zero network calls, and zero checkpoint writes.
+- `start_crawl` / `resume_crawl` — executes provider `start` / `resume` (`--confirm`, optional `wait: true`), gated on explicit `confirm: true` after the operator reviews the corresponding `preview_*` output.
+- `crawl_status` — local read-only checkpoint status inspection.
+- `cancel_crawl` — cancels local checkpoint state only; it does **not** cancel already-submitted remote provider jobs.
+- `export_results` — local read-only export supporting `json`, `jsonl`, and `csv` (with optional `insideOnly` and `dedupe`). For `jsonl` and `csv`, the tool returns a non-lossy `{ format, content, summary }` payload carrying both the exported records (`content`) and the parsed `export_summary` (`summary`).
+
+Boundaries: this server is local `stdio`-only (no HTTP/SSE listener, no hosted or multi-tenant mode, zero runtime dependencies). Unit and integration tests cover the JSON-RPC `stdio` server and tool wrappers offline; live MCP client interoperability remains pending the operator's local client smoke check.
 
 ## Offline operator CLI
 

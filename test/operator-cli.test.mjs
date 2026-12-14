@@ -102,9 +102,20 @@ test('package.json defines description, license, repository, and preserves priva
   );
 });
 
-test('package.json exposes maps-reactive-crawler bin pointing to ./dist/cli.js', () => {
+test('package.json exposes maps-reactive-crawler and maps-reactive-crawler-mcp bins', () => {
   const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
-  assert.deepEqual(pkg.bin, { 'maps-reactive-crawler': './dist/cli.js' });
+  assert.deepEqual(pkg.bin, {
+    'maps-reactive-crawler': './dist/cli.js',
+    'maps-reactive-crawler-mcp': './dist/mcp.js',
+  });
+});
+
+test('package.json declares zero runtime dependencies', () => {
+  const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
+  assert.ok(
+    pkg.dependencies === undefined || Object.keys(pkg.dependencies).length === 0,
+    `Expected no runtime dependencies, found: ${JSON.stringify(pkg.dependencies)}`,
+  );
 });
 
 test('package.json sets version to 0.2.0 and preserves private: true', () => {
@@ -146,6 +157,16 @@ test('built dist/cli.js starts with #!/usr/bin/env node shebang', () => {
 
 test('built dist/cli.js has executable mode 0o755', () => {
   const mode = statSync('dist/cli.js').mode & 0o777;
+  assert.equal(mode, 0o755);
+});
+
+test('built dist/mcp.js starts with #!/usr/bin/env node shebang', () => {
+  const firstLine = readFileSync('dist/mcp.js', 'utf8').split('\n', 1)[0];
+  assert.equal(firstLine, '#!/usr/bin/env node');
+});
+
+test('built dist/mcp.js has executable mode 0o755', () => {
+  const mode = statSync('dist/mcp.js').mode & 0o777;
   assert.equal(mode, 0o755);
 });
 

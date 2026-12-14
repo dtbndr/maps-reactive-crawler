@@ -7,7 +7,8 @@
   "private": true,
   "type": "module",
   "bin": {
-    "maps-reactive-crawler": "./dist/cli.js"
+    "maps-reactive-crawler": "./dist/cli.js",
+    "maps-reactive-crawler-mcp": "./dist/mcp.js"
   },
   "exports": {
     ".": {
@@ -26,7 +27,7 @@
     "node": ">=26 <27"
   },
   "scripts": {
-    "build": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && tsc && node -e \"require('node:fs').chmodSync('dist/cli.js', 0o755)\"",
+    "build": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && tsc && node -e \"const fs = require('node:fs'); fs.chmodSync('dist/cli.js', 0o755); fs.chmodSync('dist/mcp.js', 0o755)\"",
     "typecheck": "tsc --noEmit",
     "test": "node --test test/*.test.mjs",
     "check": "npm run typecheck && npm run build && npm test"

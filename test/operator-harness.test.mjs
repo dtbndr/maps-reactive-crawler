@@ -115,6 +115,15 @@ test('npm pack includes required runtime modules and excludes tests and harness'
   const pack = Array.isArray(parsed) ? parsed[0] : parsed?.['maps-reactive-crawler'];
   assert.ok(pack && Array.isArray(pack.files), `Unexpected npm pack --json output: ${result.stdout}`);
   const paths = pack.files.map(file => file.path);
-  for (const runtimeModule of ['dist/index.js', 'dist/operator.js', 'dist/durable-state.js', 'dist/durable-discovery.js', 'dist/traversal.js', 'dist/cli.js']) assert.ok(paths.includes(runtimeModule));
+  for (const runtimeModule of [
+    'dist/index.js',
+    'dist/operator.js',
+    'dist/durable-state.js',
+    'dist/durable-discovery.js',
+    'dist/traversal.js',
+    'dist/cli.js',
+    'dist/mcp.js',
+    'dist/mcp-tools.js',
+  ]) assert.ok(paths.includes(runtimeModule), `Expected ${runtimeModule} in npm pack output`);
   assert.equal(paths.some(path => path.startsWith('test/')), false);
 });
