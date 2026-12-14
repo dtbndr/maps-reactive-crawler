@@ -46,7 +46,7 @@ Invoke it directly after building:
 - `./dist/mcp.js` (when Node 26 is active on `PATH`)
 - `maps-reactive-crawler-mcp` (after `mise exec -- npm link`)
 
-Generic MCP client JSON configuration snippet (pass `BRIGHT_DATA_API_KEY` via client `env`; never embed credentials in tool arguments or checkpoints):
+Generic MCP client JSON configuration snippet (pass `BRIGHT_DATA_API_KEY` via client `env`; never embed credentials in tool arguments or checkpoints; if your GUI client launches with a minimal `PATH` that omits `mise`'s Node 26, set `"command"` to the full path from `mise which node`):
 
 ```json
 {
@@ -71,7 +71,7 @@ Exposed tools (8 total):
 - `cancel_crawl` — cancels local checkpoint state only; it does **not** cancel already-submitted remote provider jobs.
 - `export_results` — local read-only export supporting `json`, `jsonl`, and `csv` (with optional `insideOnly` and `dedupe`). For `jsonl` and `csv`, the tool returns a non-lossy `{ format, content, summary }` payload carrying both the exported records (`content`) and the parsed `export_summary` (`summary`).
 
-Boundaries: this server is local `stdio`-only (no HTTP/SSE listener, no hosted or multi-tenant mode, zero runtime dependencies). Unit and integration tests cover the JSON-RPC `stdio` server and tool wrappers offline; live MCP client interoperability remains pending the operator's local client smoke check.
+Boundaries: this server is local `stdio`-only (no HTTP/SSE listener, no hosted or multi-tenant mode, zero runtime dependencies). Unit and integration tests cover the JSON-RPC `stdio` server and tool wrappers offline, and an operator local MCP chat app smoke check passed on 2026-12-14 for read-only `preview_start` (zero credentials, zero network, zero spend); paid provider calls over MCP remain gated on explicit `confirm: true` and operator approval.
 
 ## Offline operator CLI
 
