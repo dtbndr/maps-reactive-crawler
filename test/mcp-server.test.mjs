@@ -259,6 +259,61 @@ test('tools/call returns JSON-RPC error -32602 for unknown tool name', async () 
   assert.equal(responses[1].error?.code, -32602);
 });
 
+test('tools/call returns JSON-RPC error -32603 Internal error without leaking raw exception message', async () => {
+  const { responses } = await runInProcess(
+    [
+      { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18' } },
+      { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'crawl_status', arguments: { checkpoint: '/tmp/a.db' } } },
+    ],
+    {
+      callTool: async () => {
+        throw new Error('unexpected internal boom');
+      },
+    },
+  );
+  assert.equal(responses.length, 2);
+  assert.equal(responses[1].id, 2);
+  assert.deepEqual(responses[1].error, { code: -32603, message: 'Internal error' });
+});
+
+test('unexpected throw in listTools does not surface unhandledRejection and server continues serving requests', async () => {
+  const unhandled = [];
+  const onUnhandled = reason => unhandled.push(reason);
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const chunks = [];
+    output.setEncoding('utf8');
+    output.on('data', chunk => chunks.push(chunk));
+
+    const server = createMcpServer({
+      input,
+      output,
+      listTools: () => {
+        throw new Error('listTools exploded');
+      },
+    });
+
+    input.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18' } })}\n`);
+    input.write(`${JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' })}\n`);
+    await new Promise(resolve => setImmediate(resolve));
+    input.write(`${JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'ping' })}\n`);
+    input.end();
+    await server.done;
+
+    const responses = chunks
+      .join('')
+      .split('\n')
+      .filter(line => line.length > 0)
+      .map(line => JSON.parse(line));
+    assert.equal(unhandled.length, 0, 'dispatchLine must not emit unhandledRejection');
+    assert.equal(responses.some(r => r.id === 3 && r.result !== undefined), true);
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
+  }
+});
+
 test('tools/call rejects non-object arguments (null, array, primitive) with -32602 and treats omitted arguments as {}', async () => {
   const receivedArgs = [];
   const { responses } = await runInProcess(

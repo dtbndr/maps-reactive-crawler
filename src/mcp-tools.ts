@@ -103,7 +103,11 @@ const START_COMMON_PROPERTIES: Record<string, Record<string, unknown>> = {
   cells: { type: 'integer', minimum: 1, description: 'Maximum admitted cells limit (>= 1)' },
   submissions: { type: 'integer', minimum: 0, description: 'Maximum provider submissions limit (>= 0)' },
   activeMs: { type: 'integer', minimum: 0, description: 'Maximum active time limit in milliseconds (>= 0)' },
-  wait: { type: 'boolean', description: 'Wait through Retry-After and snapshot polling within activeMs' },
+  wait: {
+    type: 'boolean',
+    description:
+      'Wait through Retry-After and snapshot polling within activeMs (recommended: true for bounded 1-3 cell MCP runs; false returns immediately for step-by-step polling)',
+  },
 };
 
 const START_REQUIRED = [
@@ -128,7 +132,11 @@ const RESUME_COMMON_PROPERTIES: Record<string, Record<string, unknown>> = {
   cells: { type: 'integer', minimum: 1, description: 'Optional strictly higher cells limit (>= 1)' },
   submissions: { type: 'integer', minimum: 0, description: 'Optional strictly higher submissions limit (>= 0)' },
   activeMs: { type: 'integer', minimum: 0, description: 'Optional strictly higher active time limit in milliseconds (>= 0)' },
-  wait: { type: 'boolean', description: 'Wait through Retry-After and snapshot polling within activeMs' },
+  wait: {
+    type: 'boolean',
+    description:
+      'Wait through Retry-After and snapshot polling within activeMs (recommended: true for bounded 1-3 cell MCP runs; false returns immediately for step-by-step polling)',
+  },
 };
 
 const TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
@@ -178,6 +186,9 @@ const TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
     name: 'start_crawl',
     description:
       'Execute a paid Bright Data Google Maps crawl after explicit operator spend approval (confirm: true). Always run preview_start first and obtain explicit operator approval before setting confirm: true. Specify exactly one of radiusMeters or bbox.',
+    // Keep destructiveHint: true to prompt spend confirmation in MCP clients, and omit
+    // confirm from required so omitted confirm returns explicit preview-first refusal
+    // rather than a raw schema error (verified live in Claude Desktop on 2026-12-15).
     annotations: {
       readOnlyHint: false,
       destructiveHint: true,
@@ -218,6 +229,8 @@ const TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
     name: 'resume_crawl',
     description:
       'Resume a paid Bright Data Google Maps crawl from an existing provider-bound SQLite checkpoint after explicit operator spend approval (confirm: true). Always run preview_resume first and obtain explicit operator approval before setting confirm: true.',
+    // Same conservative rationale as start_crawl: destructiveHint: true prompts spend
+    // confirmation and optional confirm allows explicit preview-first fail-closed refusal.
     annotations: {
       readOnlyHint: false,
       destructiveHint: true,
@@ -240,7 +253,7 @@ const TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
   {
     name: 'crawl_status',
     description:
-      'Read-only inspection of a local SQLite checkpoint status, counters, frontier, and gaps. Uses zero credentials and makes zero network calls.',
+      'Read-only inspection of a local SQLite checkpoint status, counters, frontier, and gaps. Uses zero credentials and makes zero network calls. Note: pendingDetails and detailComplete: false refer only to optional unexecuted paid detail enrichment; discovered places and their 7 discovery metadata fields are already exportable via export_results.',
     annotations: {
       readOnlyHint: true,
       destructiveHint: false,
@@ -311,6 +324,13 @@ function scrubSecret(text: string): string {
   const secret = process.env.BRIGHT_DATA_API_KEY;
   if (!secret) return text;
   return text.replaceAll(secret, '[REDACTED]');
+}
+
+function staticToolError(text: string): McpToolCallResult {
+  return {
+    isError: true,
+    content: [{ type: 'text', text }],
+  };
 }
 
 function toolError(message: string): McpToolCallResult {
@@ -560,12 +580,12 @@ export async function callMcpTool(
     assertAllowedKeys(args, Object.keys(definition.inputSchema.properties), name);
 
     if (name === 'start_crawl' && args.confirm !== true) {
-      return toolError(
+      return staticToolError(
         'Explicit operator spend confirmation required (confirm: true). Run preview_start first, review the indicative cost estimate with the operator, and re-run start_crawl with confirm: true after approval. No checkpoint was changed or provider called.',
       );
     }
     if (name === 'resume_crawl' && args.confirm !== true) {
-      return toolError(
+      return staticToolError(
         'Explicit operator spend confirmation required (confirm: true). Run preview_resume first, review the indicative cost estimate with the operator, and re-run resume_crawl with confirm: true after approval. No checkpoint was changed or provider called.',
       );
     }

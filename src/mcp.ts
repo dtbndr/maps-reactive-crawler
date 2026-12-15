@@ -153,9 +153,13 @@ export function createMcpServer(options: McpServerOptions = {}): McpServerHandle
   };
 
   const dispatchLine = (line: string): void => {
-    const task = handleLine(line).finally(() => {
-      inFlight.delete(task);
-    });
+    const task = handleLine(line)
+      .catch(() => {
+        // Prevent unhandled promise rejections if listTools() or output.write() throws unexpectedly.
+      })
+      .finally(() => {
+        inFlight.delete(task);
+      });
     inFlight.add(task);
   };
 

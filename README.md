@@ -66,7 +66,7 @@ Exposed tools (8 total):
 
 - `lookup_location` — standalone read-only location lookup (`--json` / `--select`) using an operator-supplied fixture or explicitly configured Nominatim-compatible endpoint.
 - `preview_start` / `preview_resume` — read-only cost/limit preview (`--preview`); performs zero credential reads, zero network calls, and zero checkpoint writes.
-- `start_crawl` / `resume_crawl` — executes provider `start` / `resume` (`--confirm`, optional `wait: true`), gated on explicit `confirm: true` after the operator reviews the corresponding `preview_*` output.
+- `start_crawl` / `resume_crawl` — executes provider `start` / `resume` (`--confirm`, optional `wait: true`; `wait: true` is recommended for bounded 1–3 cell MCP runs, while `wait: false` remains available for step-by-step async polling), gated on explicit `confirm: true` after the operator reviews the corresponding `preview_*` output.
 - `crawl_status` — local read-only checkpoint status inspection.
 - `cancel_crawl` — cancels local checkpoint state only; it does **not** cancel already-submitted remote provider jobs.
 - `export_results` — local read-only export supporting `json`, `jsonl`, and `csv` (with optional `insideOnly` and `dedupe`). For `jsonl` and `csv`, the tool returns a non-lossy `{ format, content, summary }` payload carrying both the exported records (`content`) and the parsed `export_summary` (`summary`).

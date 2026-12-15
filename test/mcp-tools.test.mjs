@@ -421,6 +421,47 @@ test('start_crawl with confirm: true and missing BRIGHT_DATA_API_KEY fails close
   }
 });
 
+test('resume_crawl with confirm: true and missing BRIGHT_DATA_API_KEY fails closed via real runCli', async () => {
+  const savedKey = process.env.BRIGHT_DATA_API_KEY;
+  delete process.env.BRIGHT_DATA_API_KEY;
+  try {
+    await withTempDirAsync(async dir => {
+      const checkpoint = createProviderCheckpoint(dir);
+      const result = await callMcpTool('resume_crawl', {
+        checkpoint,
+        account: 'ops-test',
+        submissions: 5,
+        confirm: true,
+      });
+      assert.equal(result.isError, true);
+      assert.match(result.content[0].text, /BRIGHT_DATA_API_KEY/);
+    });
+  } finally {
+    if (savedKey === undefined) delete process.env.BRIGHT_DATA_API_KEY;
+    else process.env.BRIGHT_DATA_API_KEY = savedKey;
+  }
+});
+
+test('static spend-gate refusals do not read or scrub against process.env.BRIGHT_DATA_API_KEY', async () => {
+  const savedKey = process.env.BRIGHT_DATA_API_KEY;
+  try {
+    process.env.BRIGHT_DATA_API_KEY = 'preview_start';
+    const startRefusal = await callMcpTool('start_crawl', baseStartArgs('/tmp/never.db'));
+    assert.equal(startRefusal.isError, true);
+    assert.match(startRefusal.content[0].text, /preview_start/);
+    assert.doesNotMatch(startRefusal.content[0].text, /\[REDACTED\]/);
+
+    process.env.BRIGHT_DATA_API_KEY = 'preview_resume';
+    const resumeRefusal = await callMcpTool('resume_crawl', { checkpoint: '/tmp/never.db', account: 'ops-test' });
+    assert.equal(resumeRefusal.isError, true);
+    assert.match(resumeRefusal.content[0].text, /preview_resume/);
+    assert.doesNotMatch(resumeRefusal.content[0].text, /\[REDACTED\]/);
+  } finally {
+    if (savedKey === undefined) delete process.env.BRIGHT_DATA_API_KEY;
+    else process.env.BRIGHT_DATA_API_KEY = savedKey;
+  }
+});
+
 test('start_crawl with confirm: true invokes injected runCli with exact argv and parses structured output', async () => {
   const recordedArgvs = [];
   const spyRunCli = async (argv, _lib, io) => {

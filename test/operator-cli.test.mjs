@@ -211,6 +211,31 @@ test('executing a symlink to dist/cli.js directly via bin shebang exits 0 on syn
   runSymlinkedCli('cli-symlink-bin-', false);
 });
 
+function runSymlinkedMcp(prefix, invokeWithNode) {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  try {
+    const symlinkPath = join(dir, 'maps-reactive-crawler-mcp');
+    symlinkSync(resolve('dist/mcp.js'), symlinkPath);
+    const input = `${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' })}\n`;
+    const result = invokeWithNode
+      ? spawnSync(process.execPath, [symlinkPath], { encoding: 'utf8', input, timeout: 15000 })
+      : spawnSync(symlinkPath, [], { encoding: 'utf8', input, timeout: 15000 });
+    assert.equal(result.status, 0, result.error?.message ?? result.stderr);
+    assert.equal(result.stderr, '');
+    assert.deepEqual(JSON.parse(result.stdout.trim()), { jsonrpc: '2.0', id: 1, result: {} });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test('invoking dist/mcp.js via node through a symlink executes the MCP entrypoint', () => {
+  runSymlinkedMcp('mcp-symlink-node-', true);
+});
+
+test('executing a symlink to dist/mcp.js directly via bin shebang answers ping with exit 0', () => {
+  runSymlinkedMcp('mcp-symlink-bin-', false);
+});
+
 test('export with omitted format routes default options and writes JSON to stdout with empty stderr', async () => {
   let routed;
   const result = await invoke(
