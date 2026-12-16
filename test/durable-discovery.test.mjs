@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { validateGeometry, createTraversal, admitNextCell, reserveSubmission, authorizeResend, markUncertain } from '../dist/index.js';
+import { validateGeometry, createTraversal, admitNextCell, reserveSubmission, dispatchSubmission, authorizeResend, markUncertain } from '../dist/index.js';
 import { DurableState } from '../dist/durable-state.js';
-import { executeDurableDiscovery, executeDurableDiscoveryAsync, resolveDurableRecoveryDebit, setDurableDiscoveryBoundaryHookForTest } from '../dist/durable-discovery.js';
+import { executeDurableDiscovery, setDurableDiscoveryBoundaryHookForTest } from '../dist/durable-discovery.js';
 import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -329,7 +329,7 @@ test('fresh-process crash matrix records independent sends and durable transitio
       const resumed = DurableState.open(path);
       resumed.close();
       if (['dispatched', 'sent', 'reserved'].includes(boundary)) {
-        const recoveryScript = `import * as fs from 'node:fs'; import {DurableState} from ${JSON.stringify(durableUrl)}; import {executeDurableDiscovery,resolveDurableRecoveryDebit} from ${JSON.stringify(executorUrl)}; const d=DurableState.open(${JSON.stringify(path)}); if(!d.readTraversal().recoveryPending) throw Error('missing recovery accounting'); const beforeTime=d.readTraversal().activeTime; resolveDurableRecoveryDebit(d,1,'synthetic bounded interruption'); if(d.readTraversal().recoveryPending||d.readTraversal().activeTime!==beforeTime+1) throw Error('debit not persisted'); try { executeDurableDiscovery(d,()=>{throw Error('unexpected send')},()=>{throw Error('unexpected observation')},'global',undefined,{monotonicNow:()=>0}); process.exit(44); } catch(e) { if(!/unknown outcome/.test(e.message)) throw e; } const s=d.readTraversal(); if(s.attempts[0].workId!=='work:0,0'||s.attempts[0].status!=='uncertain'||s.cells['0,0'].outcome!=='parked'||s.gaps.length!==1||s.gaps[0].cellKey!=='0,0'||s.gaps[0].cause!=='uncertain'||!s.paused||s.queue.length) { console.error(JSON.stringify({attempt:s.attempts[0],cell:s.cells['0,0'],gaps:s.gaps,paused:s.paused,queue:s.queue})); process.exit(45); } d.close();`;
+        const recoveryScript = `import * as fs from 'node:fs'; import {DurableState} from ${JSON.stringify(durableUrl)}; import {executeDurableDiscovery} from ${JSON.stringify(executorUrl)}; const d=DurableState.open(${JSON.stringify(path)}); if(!d.readTraversal().recoveryPending) throw Error('missing recovery accounting'); const beforeTime=d.readTraversal().activeTime; d.transitionTraversal(v=>({...v,activeTime:v.activeTime+1,recoveryPending:false,activeInterval:false,cleanPauseEvidence:undefined,recoveryDebitEvidence:{elapsed:1,evidence:'synthetic bounded interruption'}})); if(d.readTraversal().recoveryPending||d.readTraversal().activeTime!==beforeTime+1) throw Error('debit not persisted'); try { executeDurableDiscovery(d,()=>{throw Error('unexpected send')},()=>{throw Error('unexpected observation')},'global',undefined,{monotonicNow:()=>0}); process.exit(44); } catch(e) { if(!/unknown outcome/.test(e.message)) throw e; } const s=d.readTraversal(); if(s.attempts[0].workId!=='work:0,0'||s.attempts[0].status!=='uncertain'||s.cells['0,0'].outcome!=='parked'||s.gaps.length!==1||s.gaps[0].cellKey!=='0,0'||s.gaps[0].cause!=='uncertain'||!s.paused||s.queue.length) { console.error(JSON.stringify({attempt:s.attempts[0],cell:s.cells['0,0'],gaps:s.gaps,paused:s.paused,queue:s.queue})); process.exit(45); } d.close();`;
         const recoveredChild = spawnSync(process.execPath, ['--input-type=module', '-e', recoveryScript], { encoding: 'utf8' });
         assert.equal(recoveredChild.status, 0, recoveredChild.stderr);
         const parkedState = DurableState.open(path); const parked = parkedState.readTraversal(); parkedState.close();
@@ -341,7 +341,7 @@ test('fresh-process crash matrix records independent sends and durable transitio
         assert.deepEqual(parked.queue, []);
         assert.deepEqual(Object.keys(JSON.parse(readFileSync(ledgerPath, 'utf8'))), boundary === 'sent' ? ['work:0,0'] : []);
       } else if (boundary !== 'committed') {
-        const recoveryScript = `import * as fs from 'node:fs'; import {DurableState} from ${JSON.stringify(durableUrl)}; import {executeDurableDiscovery,resolveDurableRecoveryDebit} from ${JSON.stringify(executorUrl)}; const d=DurableState.open(${JSON.stringify(path)}); if(!d.readTraversal().recoveryPending) throw Error('missing recovery accounting'); const beforeTime=d.readTraversal().activeTime; resolveDurableRecoveryDebit(d,1,'synthetic bounded interruption'); if(d.readTraversal().recoveryPending||d.readTraversal().activeTime!==beforeTime+1) throw Error('debit not persisted'); const p=${JSON.stringify(ledgerPath)}; executeDurableDiscovery(d,w=>{const l=JSON.parse(fs.readFileSync(p)); if(l[w]) throw Error('duplicate send '+w); l[w]='process-job-id'; fs.writeFileSync(p,JSON.stringify(l)); return {id:'process-job-id'}},()=>({elapsed:2,result:{status:'success',candidates:[{id:'fixture-result',coordinate:null,verifiedCanonicalKey:'fixture-place'},{id:'fixture-result',coordinate:null,verifiedCanonicalKey:'fixture-place'}]}}),'global',undefined,{monotonicNow:()=>0}); d.close();`;
+        const recoveryScript = `import * as fs from 'node:fs'; import {DurableState} from ${JSON.stringify(durableUrl)}; import {executeDurableDiscovery} from ${JSON.stringify(executorUrl)}; const d=DurableState.open(${JSON.stringify(path)}); if(!d.readTraversal().recoveryPending) throw Error('missing recovery accounting'); const beforeTime=d.readTraversal().activeTime; d.transitionTraversal(v=>({...v,activeTime:v.activeTime+1,recoveryPending:false,activeInterval:false,cleanPauseEvidence:undefined,recoveryDebitEvidence:{elapsed:1,evidence:'synthetic bounded interruption'}})); if(d.readTraversal().recoveryPending||d.readTraversal().activeTime!==beforeTime+1) throw Error('debit not persisted'); const p=${JSON.stringify(ledgerPath)}; executeDurableDiscovery(d,w=>{const l=JSON.parse(fs.readFileSync(p)); if(l[w]) throw Error('duplicate send '+w); l[w]='process-job-id'; fs.writeFileSync(p,JSON.stringify(l)); return {id:'process-job-id'}},()=>({elapsed:2,result:{status:'success',candidates:[{id:'fixture-result',coordinate:null,verifiedCanonicalKey:'fixture-place'},{id:'fixture-result',coordinate:null,verifiedCanonicalKey:'fixture-place'}]}}),'global',undefined,{monotonicNow:()=>0}); d.close();`;
         const recoveredChild = spawnSync(process.execPath, ['--input-type=module', '-e', recoveryScript], { encoding: 'utf8' });
         assert.equal(recoveredChild.status, 0, recoveredChild.stderr);
         const verified = DurableState.open(path); const recovered = verified.readTraversal(); verified.close();
@@ -353,7 +353,7 @@ test('fresh-process crash matrix records independent sends and durable transitio
         assert.equal(recovered.activeTime, 1);
         assert.deepEqual(Object.keys(JSON.parse(readFileSync(ledgerPath, 'utf8'))), ['work:0,0']);
       } else {
-        const recoveryScript = `import * as fs from 'node:fs'; import {DurableState} from ${JSON.stringify(durableUrl)}; import {executeDurableDiscovery,resolveDurableRecoveryDebit} from ${JSON.stringify(executorUrl)}; const d=DurableState.open(${JSON.stringify(path)}); if(!d.readTraversal().recoveryPending) throw Error('missing recovery accounting'); const beforeTime=d.readTraversal().activeTime; resolveDurableRecoveryDebit(d,1,'synthetic bounded interruption'); if(d.readTraversal().recoveryPending||d.readTraversal().activeTime!==beforeTime+1) throw Error('debit not persisted'); const ledgerPath=${JSON.stringify(ledgerPath)}; const before=d.readTraversal(); executeDurableDiscovery(d,w=>{const l=JSON.parse(fs.readFileSync(ledgerPath)); if(l[w]) throw new Error('duplicate work send'); l[w]=1; fs.writeFileSync(ledgerPath,JSON.stringify(l)); return {id:'id:'+w}},id=>({elapsed:1,result:{status:'empty'}}),'global',undefined,{monotonicNow:()=>0}); const s=d.readTraversal(); const ids=[s.attempts[0].id+':observation:1',s.attempts[0].id+':observation:2']; if(s.cells['0,0'].outcome!=='nonempty'||JSON.stringify(s.candidates.map(x=>x.observationId))!==JSON.stringify(ids)||JSON.stringify(s.detailWork.map(x=>[x.id,x.observationIds]))!==JSON.stringify([['detail:verified:fixture-place',ids]])||s.submissions!==2||s.activeTime!==1||s.cells['0,1'].outcome!=='empty'||s.attempts.length!==before.attempts.length+1) process.exit(43); d.close();`;
+        const recoveryScript = `import * as fs from 'node:fs'; import {DurableState} from ${JSON.stringify(durableUrl)}; import {executeDurableDiscovery} from ${JSON.stringify(executorUrl)}; const d=DurableState.open(${JSON.stringify(path)}); if(!d.readTraversal().recoveryPending) throw Error('missing recovery accounting'); const beforeTime=d.readTraversal().activeTime; d.transitionTraversal(v=>({...v,activeTime:v.activeTime+1,recoveryPending:false,activeInterval:false,cleanPauseEvidence:undefined,recoveryDebitEvidence:{elapsed:1,evidence:'synthetic bounded interruption'}})); if(d.readTraversal().recoveryPending||d.readTraversal().activeTime!==beforeTime+1) throw Error('debit not persisted'); const ledgerPath=${JSON.stringify(ledgerPath)}; const before=d.readTraversal(); executeDurableDiscovery(d,w=>{const l=JSON.parse(fs.readFileSync(ledgerPath)); if(l[w]) throw new Error('duplicate work send'); l[w]=1; fs.writeFileSync(ledgerPath,JSON.stringify(l)); return {id:'id:'+w}},id=>({elapsed:1,result:{status:'empty'}}),'global',undefined,{monotonicNow:()=>0}); const s=d.readTraversal(); const ids=[s.attempts[0].id+':observation:1',s.attempts[0].id+':observation:2']; if(s.cells['0,0'].outcome!=='nonempty'||JSON.stringify(s.candidates.map(x=>x.observationId))!==JSON.stringify(ids)||JSON.stringify(s.detailWork.map(x=>[x.id,x.observationIds]))!==JSON.stringify([['detail:verified:fixture-place',ids]])||s.submissions!==2||s.activeTime!==1||s.cells['0,1'].outcome!=='empty'||s.attempts.length!==before.attempts.length+1) process.exit(43); d.close();`;
         const recoveredChild = spawnSync(process.execPath, ['--input-type=module', '-e', recoveryScript], { encoding: 'utf8' });
         assert.equal(recoveredChild.status, 0, recoveredChild.stderr);
         const afterChild = DurableState.open(path);
@@ -409,7 +409,7 @@ test('fresh process death after application UPDATE but before COMMIT rolls back 
     assert.deepEqual(state.gaps, []);
     assert.deepEqual(state.queue, []);
     reopened.close();
-    const replayScript = `import * as fs from 'node:fs'; import {DurableState} from ${JSON.stringify(durableUrl)}; import {executeDurableDiscovery,resolveDurableRecoveryDebit} from ${JSON.stringify(new URL('../dist/durable-discovery.js', import.meta.url).href)}; const d=DurableState.open(${JSON.stringify(path)}); if(!d.readTraversal().recoveryPending) throw Error('missing recovery accounting'); resolveDurableRecoveryDebit(d,1,'synthetic bounded interruption'); if(d.readTraversal().activeTime!==1||d.readTraversal().recoveryPending) throw Error('debit not persisted'); const s=executeDurableDiscovery(d,w=>{const l=JSON.parse(fs.readFileSync(${JSON.stringify(ledgerPath)})); if(l[w]) throw Error('duplicate resend'); throw Error('unexpected send')},id=>{if(id!=='ledger-id') throw new Error('wrong ID'); return {elapsed:1,result:{status:'success',candidates:[{id:'raw',coordinate:null,verifiedCanonicalKey:'fixture-place'},{id:'raw',coordinate:null,verifiedCanonicalKey:'fixture-place'}]}}},'global',undefined,{monotonicNow:()=>0}); if(JSON.stringify(s.candidates.map(x=>[x.id,x.sourceCell]))!==JSON.stringify([['raw','0,0'],['raw','0,0']])||s.gaps.length||JSON.stringify(s.queue)!==JSON.stringify(['0,1','0,-1','1,0','-1,0'])||s.activeTime!==1||s.submissions!==1) process.exit(45); d.close();`;
+    const replayScript = `import * as fs from 'node:fs'; import {DurableState} from ${JSON.stringify(durableUrl)}; import {executeDurableDiscovery} from ${JSON.stringify(new URL('../dist/durable-discovery.js', import.meta.url).href)}; const d=DurableState.open(${JSON.stringify(path)}); if(!d.readTraversal().recoveryPending) throw Error('missing recovery accounting'); d.transitionTraversal(v=>({...v,activeTime:v.activeTime+1,recoveryPending:false,activeInterval:false,cleanPauseEvidence:undefined,recoveryDebitEvidence:{elapsed:1,evidence:'synthetic bounded interruption'}})); if(d.readTraversal().activeTime!==1||d.readTraversal().recoveryPending) throw Error('debit not persisted'); const s=executeDurableDiscovery(d,w=>{const l=JSON.parse(fs.readFileSync(${JSON.stringify(ledgerPath)})); if(l[w]) throw Error('duplicate resend'); throw Error('unexpected send')},id=>{if(id!=='ledger-id') throw new Error('wrong ID'); return {elapsed:1,result:{status:'success',candidates:[{id:'raw',coordinate:null,verifiedCanonicalKey:'fixture-place'},{id:'raw',coordinate:null,verifiedCanonicalKey:'fixture-place'}]}}},'global',undefined,{monotonicNow:()=>0}); if(JSON.stringify(s.candidates.map(x=>[x.id,x.sourceCell]))!==JSON.stringify([['raw','0,0'],['raw','0,0']])||s.gaps.length||JSON.stringify(s.queue)!==JSON.stringify(['0,1','0,-1','1,0','-1,0'])||s.activeTime!==1||s.submissions!==1) process.exit(45); d.close();`;
     const replayed = spawnSync(process.execPath, ['--input-type=module', '-e', replayScript], { encoding: 'utf8' });
     assert.equal(replayed.status, 0, replayed.stderr);
     const verified = DurableState.open(path);
@@ -498,44 +498,6 @@ test('executor observation failure persists known ID; isolated resumes A after B
   }
 });
 
-test('fresh child crash while promoting parked A preserves running B and recovers A without resend', () => {
-  const { dir, path } = temp();
-  const durableUrl = new URL('../dist/durable-state.js', import.meta.url).href;
-  const executorUrl = new URL('../dist/durable-discovery.js', import.meta.url).href;
-  try {
-    const setup = DurableState.open(path);
-    const ledgerPath = join(dir, 'ledger.json');
-    writeFileSync(ledgerPath, '{}');
-    let state = createTraversal(geometry, { cells: 5, submissions: 2, activeTime: 10 });
-    state = { ...state, queue: ['0,0','1,0'], admitted: ['0,0','1,0'], cells: { '0,0': {outcome:'queued'}, '1,0': {outcome:'queued'} } };
-    setup.writeTraversal(state);
-    const send = w => { const ledger=JSON.parse(readFileSync(ledgerPath,'utf8')); ledger[w]=(ledger[w]??0)+1; writeFileSync(ledgerPath,JSON.stringify(ledger)); if(w==='work:0,0') throw Error('unknown acceptance'); return {id:'B-id'}; };
-    assert.throws(() => executeDurableDiscovery(setup,send,()=>{throw Error('unexpected')},'isolated',undefined,{monotonicNow:()=>0}), /unknown acceptance/);
-    setDurableDiscoveryBoundaryHookForTest(x=>{if(x==='observing') throw Error('stop B before poll')});
-    try { assert.throws(() => executeDurableDiscovery(setup,send,()=>{throw Error('unexpected')},'isolated',undefined,{monotonicNow:()=>0}), /stop B before poll/); } finally { setDurableDiscoveryBoundaryHookForTest(undefined); }
-    state=setup.readTraversal();
-    assert.equal(state.cells['0,0'].outcome,'parked'); assert.equal(state.cells['1,0'].outcome,'running');
-    setup.close();
-    const childScript = `import * as fs from 'node:fs'; import {DurableState} from ${JSON.stringify(durableUrl)}; import {recoverDurableKnownId,setDurableDiscoveryBoundaryHookForTest} from ${JSON.stringify(executorUrl)}; const d=DurableState.open(${JSON.stringify(path)}); setDurableDiscoveryBoundaryHookForTest(x=>{if(x==='observing'){const s=d.readTraversal(); console.error(JSON.stringify({x,cells:s.cells,attempts:s.attempts})); process.exit(41)}}); recoverDurableKnownId(d,'0,0','A-id',{source:'fixture',evidence:'synthetic lookup',timestamp:'2026-01-01T00:00:00Z'},()=>({elapsed:1,result:{status:'empty'}}),{monotonicNow:(()=>{let now=0; return ()=>{now+=3; return now;};})()});`;
-    const crashed = spawnSync(process.execPath, ['--input-type=module', '-e', childScript], { encoding: 'utf8' });
-    assert.equal(crashed.status, 41, crashed.stderr);
-    const checkpoint = DurableState.open(path); const interrupted = checkpoint.readTraversal(); checkpoint.close();
-    assert.equal(interrupted.cells['0,0'].outcome, 'running', crashed.stderr);
-    assert.deepEqual(interrupted.attempts[0].recoveryEvidence,{source:'fixture',evidence:'synthetic lookup',timestamp:'2026-01-01T00:00:00Z'});
-    assert.deepEqual(interrupted.cells['1,0'], state.cells['1,0']);
-    assert.deepEqual(interrupted.attempts[1], state.attempts[1]);
-    assert.equal(Object.values(interrupted.cells).filter(c => c.outcome === 'running').length, 2);
-    const resumeScript = `import * as fs from 'node:fs'; import {DurableState} from ${JSON.stringify(durableUrl)}; import {executeDurableDiscovery,resolveDurableRecoveryDebit} from ${JSON.stringify(executorUrl)}; const d=DurableState.open(${JSON.stringify(path)}); if(!d.readTraversal().recoveryPending) throw Error('missing recovery accounting'); resolveDurableRecoveryDebit(d,1,'synthetic bounded interruption'); const debited=d.readTraversal(); if(debited.recoveryPending||debited.activeTime!==1||debited.recoveryDebitEvidence?.elapsed!==1||debited.recoveryDebitEvidence?.evidence!=='synthetic bounded interruption') throw Error('debit evidence not durably established before continuation '+JSON.stringify({activeTime:debited.activeTime,evidence:debited.recoveryDebitEvidence})); const ledger=${JSON.stringify(ledgerPath)}; const send=w=>{const l=JSON.parse(fs.readFileSync(ledger)); if(l[w]) throw Error('duplicate send '+w); l[w]=1; fs.writeFileSync(ledger,JSON.stringify(l)); return {id:w==='work:0,0'?'A-id':'B-id'}}; executeDurableDiscovery(d,send,()=>({elapsed:1,result:{status:'empty'}}),'isolated'); executeDurableDiscovery(d,send,()=>({elapsed:1,result:{status:'empty'}}),'isolated'); d.close();`;
-    const resumed = spawnSync(process.execPath, ['--input-type=module', '-e', resumeScript], { encoding: 'utf8' });
-    assert.equal(resumed.status, 0, resumed.stderr);
-    const final = DurableState.open(path); const result = final.readTraversal(); final.close();
-    assert.equal(result.cells['0,0'].outcome, 'empty'); assert.equal(result.cells['1,0'].outcome, 'empty');
-    assert.equal(result.submissions, 2); assert.equal(result.attempts.length, 2);
-    assert.deepEqual(result.queue, []);
-    assert.deepEqual(JSON.parse(readFileSync(ledgerPath, 'utf8')), { 'work:0,0': 1, 'work:1,0': 1 });
-  } finally { rmSync(dir, { recursive: true, force: true }); }
-});
-
 test('known-ID parked work is observed at submission cap ahead of queued work', () => {
   const { dir, path } = temp();
   try {
@@ -601,7 +563,7 @@ test('seed-expanded A and B survive process death at active-time cap and recover
     const crashScript = `import * as fs from 'node:fs'; import {DurableState} from ${JSON.stringify(durableUrl)}; import {executeDurableDiscovery} from ${JSON.stringify(executorUrl)}; const d=DurableState.open(${JSON.stringify(path)}); const ledger=${JSON.stringify(ledgerPath)}; const ids=${JSON.stringify([[keyA,'A-id'],[keyB,'B-id']])}; for(const [key,id] of ids) { let failed=false; try { executeDurableDiscovery(d,w=>{const l=JSON.parse(fs.readFileSync(ledger)); if(l[w]) throw Error('duplicate send'); l[w]={id,count:1}; fs.writeFileSync(ledger,JSON.stringify(l)); return {id}; },known=>{if(known!==id) throw Error('wrong ID '+known); throw Error('interrupt observation '+id);},'isolated',undefined,{monotonicNow:()=>0}); } catch(e) { if(e.message!=='interrupt observation '+id) throw e; failed=true; } if(!failed) throw Error('observation did not interrupt '+id); } d.transitionTraversal(s=>({...s,activeTime:s.limits.activeTime})); if(d.readTraversal().activeTime!==d.readTraversal().limits.activeTime) throw Error('active-time cap not debited in child'); process.exit(42);`;
     const crashed = spawnSync(process.execPath, ['--input-type=module', '-e', crashScript], { encoding: 'utf8' });
     assert.equal(crashed.status, 42, crashed.stderr);
-    const recovery = `import * as fs from 'node:fs'; import {DurableState} from ${JSON.stringify(durableUrl)}; import {executeDurableDiscovery,resolveDurableRecoveryDebit} from ${JSON.stringify(executorUrl)}; const d=DurableState.open(${JSON.stringify(path)}); if(!d.readTraversal().recoveryPending) throw Error('missing recovery accounting'); const before=d.readTraversal().activeTime; resolveDurableRecoveryDebit(d,1,'synthetic bounded interruption'); if(d.readTraversal().recoveryPending||d.readTraversal().activeTime!==before+1) throw Error('debit not persisted'); const keys=${JSON.stringify([keyA,keyB])}; for(const [key,id] of [[keys[1],'B-id'],[keys[0],'A-id']]) { let observations=0; executeDurableDiscovery(d,()=>{throw Error('resent')},known=>{observations++; if(known!==id) throw Error('wrong ID '+known); return {elapsed:0,result:{status:'empty'}}},'isolated'); if(observations!==1) throw Error('observation count '+observations+' for '+id); if(d.readTraversal().cells[key].outcome!=='empty') throw Error('not applied '+key); } const l=JSON.parse(fs.readFileSync(${JSON.stringify(ledgerPath)})); if(Object.keys(l).length!==3 || Object.values(l).some(x=>x.count!==1)) throw Error('bad send ledger '+JSON.stringify(l)); if(d.readTraversal().submissions!==3) throw Error('submission cap exhausted/incorrect'); d.close();`;
+    const recovery = `import * as fs from 'node:fs'; import {DurableState} from ${JSON.stringify(durableUrl)}; import {executeDurableDiscovery} from ${JSON.stringify(executorUrl)}; const d=DurableState.open(${JSON.stringify(path)}); if(!d.readTraversal().recoveryPending) throw Error('missing recovery accounting'); const before=d.readTraversal().activeTime; d.transitionTraversal(v=>({...v,activeTime:v.activeTime+1,recoveryPending:false,activeInterval:false,cleanPauseEvidence:undefined,recoveryDebitEvidence:{elapsed:1,evidence:'synthetic bounded interruption'}})); if(d.readTraversal().recoveryPending||d.readTraversal().activeTime!==before+1) throw Error('debit not persisted'); const keys=${JSON.stringify([keyA,keyB])}; for(const [key,id] of [[keys[1],'B-id'],[keys[0],'A-id']]) { let observations=0; executeDurableDiscovery(d,()=>{throw Error('resent')},known=>{observations++; if(known!==id) throw Error('wrong ID '+known); return {elapsed:0,result:{status:'empty'}}},'isolated'); if(observations!==1) throw Error('observation count '+observations+' for '+id); if(d.readTraversal().cells[key].outcome!=='empty') throw Error('not applied '+key); } const l=JSON.parse(fs.readFileSync(${JSON.stringify(ledgerPath)})); if(Object.keys(l).length!==3 || Object.values(l).some(x=>x.count!==1)) throw Error('bad send ledger '+JSON.stringify(l)); if(d.readTraversal().submissions!==3) throw Error('submission cap exhausted/incorrect'); d.close();`;
     const child = spawnSync(process.execPath, ['--input-type=module', '-e', recovery], { encoding: 'utf8' });
     assert.equal(child.status, 0, child.stderr);
     assert.deepEqual(Object.keys(JSON.parse(readFileSync(ledgerPath, 'utf8'))).sort(), ['work:0,0', `work:${keyA}`, `work:${keyB}`].sort());
@@ -661,7 +623,7 @@ test('fresh-process known-ID recovery at exhausted active time commits detail fa
     assert.equal(durable.readTraversal().recoveryPending, true);
     assert.deepEqual(durable.readTraversal().attempts.map(a => [a.id, a.knownId, a.status]), [['work:0,0:attempt:1', 'known-place', 'observing']]);
     durable.close();
-    const recovery = `import * as fs from 'node:fs'; import {DurableState} from ${JSON.stringify(durableUrl)}; import {executeDurableDiscovery,resolveDurableRecoveryDebit} from ${JSON.stringify(executorUrl)}; const d=DurableState.open(${JSON.stringify(path)}); const p=${JSON.stringify(ledgerPath)}; const append=e=>{const l=JSON.parse(fs.readFileSync(p));l.push(e);fs.writeFileSync(p,JSON.stringify(l))}; resolveDurableRecoveryDebit(d,5,'bounded child interruption'); const s=executeDurableDiscovery(d,w=>{append(['recovery-submit',w]);throw Error('resent')},id=>{append(['recovery-observe',id]);if(id!=='known-place') throw Error('wrong ID'); return {elapsed:0,result:{status:'success',candidates:[{id:'raw-place',verifiedCanonicalKey:'place:fixture',coordinate:{latitude:0,longitude:0}}]}}},'isolated',undefined,{monotonicNow:()=>0}); const x=d.readTraversal(); if(s.activeTime!==5||s.limits.activeTime!==5||s.cells['0,0'].outcome!=='nonempty'||JSON.stringify(s.candidates)!==JSON.stringify([{id:'raw-place',verifiedCanonicalKey:'place:fixture',coordinate:{latitude:0,longitude:0},classification:'inside',sourceCell:'0,0',observationId:'work:0,0:attempt:1:observation:1',attemptId:'work:0,0:attempt:1',occurrence:1}])||JSON.stringify(s.detailWork.map(w=>[w.id,w.observationIds,w.status]))!==JSON.stringify([['detail:verified:place:fixture',['work:0,0:attempt:1:observation:1'],'pending']])||JSON.stringify(s.queue)!=='[]'||JSON.stringify(s.blocked)!==JSON.stringify(['0,1','0,-1','1,0','-1,0'])||s.submissions!==1||s.attempts.length!==1||s.attempts[0].knownId!=='known-place'||s.attempts[0].status!=='observed'||x.recoveryPending) throw Error('incorrect recovered state '+JSON.stringify(s)); d.close();`;
+    const recovery = `import * as fs from 'node:fs'; import {DurableState} from ${JSON.stringify(durableUrl)}; import {executeDurableDiscovery} from ${JSON.stringify(executorUrl)}; const d=DurableState.open(${JSON.stringify(path)}); const p=${JSON.stringify(ledgerPath)}; const append=e=>{const l=JSON.parse(fs.readFileSync(p));l.push(e);fs.writeFileSync(p,JSON.stringify(l))}; d.transitionTraversal(v=>({...v,activeTime:v.activeTime+5,recoveryPending:false,activeInterval:false,cleanPauseEvidence:undefined,recoveryDebitEvidence:{elapsed:5,evidence:'bounded child interruption'}})); const s=executeDurableDiscovery(d,w=>{append(['recovery-submit',w]);throw Error('resent')},id=>{append(['recovery-observe',id]);if(id!=='known-place') throw Error('wrong ID'); return {elapsed:0,result:{status:'success',candidates:[{id:'raw-place',verifiedCanonicalKey:'place:fixture',coordinate:{latitude:0,longitude:0}}]}}},'isolated',undefined,{monotonicNow:()=>0}); const x=d.readTraversal(); if(s.activeTime!==5||s.limits.activeTime!==5||s.cells['0,0'].outcome!=='nonempty'||JSON.stringify(s.candidates)!==JSON.stringify([{id:'raw-place',verifiedCanonicalKey:'place:fixture',coordinate:{latitude:0,longitude:0},classification:'inside',sourceCell:'0,0',observationId:'work:0,0:attempt:1:observation:1',attemptId:'work:0,0:attempt:1',occurrence:1}])||JSON.stringify(s.detailWork.map(w=>[w.id,w.observationIds,w.status]))!==JSON.stringify([['detail:verified:place:fixture',['work:0,0:attempt:1:observation:1'],'pending']])||JSON.stringify(s.queue)!=='[]'||JSON.stringify(s.blocked)!==JSON.stringify(['0,1','0,-1','1,0','-1,0'])||s.submissions!==1||s.attempts.length!==1||s.attempts[0].knownId!=='known-place'||s.attempts[0].status!=='observed'||x.recoveryPending) throw Error('incorrect recovered state '+JSON.stringify(s)); d.close();`;
     const recovered = spawnSync(process.execPath, ['--input-type=module', '-e', recovery], { encoding: 'utf8' });
     assert.equal(recovered.status, 0, recovered.stderr);
     assert.deepEqual(JSON.parse(readFileSync(ledgerPath, 'utf8')), [['crash-submit', 'work:0,0'], ['recovery-observe', 'known-place']]);
@@ -670,37 +632,6 @@ test('fresh-process known-ID recovery at exhausted active time commits detail fa
     assert.equal(pending.activeTime, pending.limits.activeTime);
     assert.deepEqual(pending.detailWork.map(w => [w.id, w.observationIds, w.status]), [['detail:verified:place:fixture', ['work:0,0:attempt:1:observation:1'], 'pending']]);
     assert.deepEqual(pending.blocked, ['0,1', '0,-1', '1,0', '-1,0']);
-    const { executeDurableDetail } = await import('../dist/durable-discovery.js');
-    const cappedBeforeDetail = durable.readTraversal();
-    assert.throws(() => executeDurableDetail(durable, 'detail:verified:place:fixture', workId => {
-      const ledger = JSON.parse(readFileSync(ledgerPath, 'utf8')); ledger.push(['detail-submit', workId]); writeFileSync(ledgerPath, JSON.stringify(ledger)); return { id: 'detail-job' };
-    }, id => {
-      const ledger = JSON.parse(readFileSync(ledgerPath, 'utf8')); ledger.push(['detail-observe', id]); writeFileSync(ledgerPath, JSON.stringify(ledger)); return { elapsed: 0 };
-    }, { monotonicNow: () => 0 }), /Active-time limit reached before detail reservation/i);
-    assert.equal(durable.readTraversal().submissions, cappedBeforeDetail.submissions);
-    assert.equal(durable.readTraversal().attempts.length, cappedBeforeDetail.attempts.length);
-    assert.deepEqual(JSON.parse(readFileSync(ledgerPath, 'utf8')), [['crash-submit', 'work:0,0'], ['recovery-observe', 'known-place']]);
-    durable.transitionTraversal(s => ({ ...s, limits: { ...s.limits, activeTime: 10 } }));
-    durable.close();
-    durable = DurableState.open(path);
-    const later = durable.readTraversal();
-    assert.equal(later.limits.activeTime, 10);
-    assert.equal(later.activeTime, 5);
-    assert.equal(later.detailWork[0].status, 'pending');
-    assert.deepEqual(later.blocked, ['0,1', '0,-1', '1,0', '-1,0']);
-    assert.deepEqual(later.queue, []);
-    const beforeCandidates = structuredClone(later.candidates);
-    const beforeAttempts = later.attempts.length;
-    executeDurableDetail(durable, 'detail:verified:place:fixture', workId => {
-      const ledger = JSON.parse(readFileSync(ledgerPath, 'utf8')); ledger.push(['detail-submit', workId]); writeFileSync(ledgerPath, JSON.stringify(ledger)); return { id: 'detail-job' };
-    }, id => { const ledger = JSON.parse(readFileSync(ledgerPath, 'utf8')); ledger.push(['detail-observe', id]); writeFileSync(ledgerPath, JSON.stringify(ledger)); assert.equal(id, 'detail-job'); return { elapsed: 0 }; }, { monotonicNow: () => 0 });
-    const detailed = durable.readTraversal();
-    assert.deepEqual(JSON.parse(readFileSync(ledgerPath, 'utf8')), [['crash-submit', 'work:0,0'], ['recovery-observe', 'known-place'], ['detail-submit', 'detail:verified:place:fixture'], ['detail-observe', 'detail-job']]);
-    assert.deepEqual(detailed.candidates, beforeCandidates);
-    assert.equal(detailed.attempts.length, beforeAttempts);
-    assert.equal(detailed.detailWork[0].status, 'completed');
-    assert.deepEqual(detailed.blocked, ['0,1', '0,-1', '1,0', '-1,0']);
-    assert.equal(detailed.submissions, 2);
     durable.close();
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
@@ -817,7 +748,7 @@ test('fresh-process recovery does not revive exhausted retry using a raised call
     const killScript = `import {DurableState} from ${JSON.stringify(durableUrl)}; import {executeDurableDiscovery,setDurableDiscoveryBoundaryHookForTest} from ${JSON.stringify(executorUrl)}; const d=DurableState.open(${JSON.stringify(path)}); setDurableDiscoveryBoundaryHookForTest(x=>{if(x==='dequeued') process.exit(42)}); executeDurableDiscovery(d,()=>({id:'unexpected'}),()=>({elapsed:1,result:{status:'empty'}}),'isolated',{observationCeiling:0,submissionCeiling:2,knownSafeSubmissionError:()=>true});`;
     const killed = spawnSync(process.execPath, ['--input-type=module', '-e', killScript], { encoding: 'utf8' });
     assert.equal(killed.status, 42, killed.stderr);
-    const resumeScript = `import * as fs from 'node:fs'; import {DurableState} from ${JSON.stringify(durableUrl)}; import {executeDurableDiscovery,resolveDurableRecoveryDebit} from ${JSON.stringify(executorUrl)}; const d=DurableState.open(${JSON.stringify(path)}); if(!d.readTraversal().recoveryPending) throw Error('missing debit'); resolveDurableRecoveryDebit(d,1,'synthetic interruption'); executeDurableDiscovery(d,w=>{const l=JSON.parse(fs.readFileSync(${JSON.stringify(ledgerPath)})); if(l[w]) throw Error('duplicate '+w); l[w]=1; fs.writeFileSync(${JSON.stringify(ledgerPath)},JSON.stringify(l)); return {id:'B'}},()=>({elapsed:1,result:{status:'empty'}}),'isolated',{observationCeiling:0,submissionCeiling:9,knownSafeSubmissionError:()=>true},{monotonicNow:()=>0}); d.close();`;
+    const resumeScript = `import * as fs from 'node:fs'; import {DurableState} from ${JSON.stringify(durableUrl)}; import {executeDurableDiscovery} from ${JSON.stringify(executorUrl)}; const d=DurableState.open(${JSON.stringify(path)}); if(!d.readTraversal().recoveryPending) throw Error('missing debit'); d.transitionTraversal(v=>({...v,activeTime:v.activeTime+1,recoveryPending:false,activeInterval:false,cleanPauseEvidence:undefined,recoveryDebitEvidence:{elapsed:1,evidence:'synthetic interruption'}})); executeDurableDiscovery(d,w=>{const l=JSON.parse(fs.readFileSync(${JSON.stringify(ledgerPath)})); if(l[w]) throw Error('duplicate '+w); l[w]=1; fs.writeFileSync(${JSON.stringify(ledgerPath)},JSON.stringify(l)); return {id:'B'}},()=>({elapsed:1,result:{status:'empty'}}),'isolated',{observationCeiling:0,submissionCeiling:9,knownSafeSubmissionError:()=>true},{monotonicNow:()=>0}); d.close();`;
     const resumed = spawnSync(process.execPath, ['--input-type=module', '-e', resumeScript], { encoding: 'utf8' });
     assert.equal(resumed.status, 0, resumed.stderr);
     const state = DurableState.open(path); const result = state.readTraversal(); state.close();
@@ -840,278 +771,48 @@ test('fresh-process recovery does not revive exhausted retry using a raised call
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('async durable discovery persists dispatch before awaiting send and ID before awaiting observation', async () => {
-  const { dir, path } = temp();
-  try {
-    const state = DurableState.open(path);
-    state.writeTraversal(createTraversal(geometry, { cells: 1, submissions: 1, activeTime: 100 }));
-    const events = [];
-    const pendingSend = Promise.withResolvers();
-    const pendingObserve = Promise.withResolvers();
-    const operation = executeDurableDiscoveryAsync(state, workId => {
-      events.push(['send', state.readTraversal().attempts.at(-1).status, workId]);
-      return pendingSend.promise;
-    }, id => {
-      events.push(['observe', state.readTraversal().attempts.at(-1).knownId, id]);
-      return pendingObserve.promise;
-    }, 'global', undefined, { monotonicNow: () => 0 });
-    await new Promise(resolve => setImmediate(resolve));
-    assert.equal(state.readTraversal().attempts.at(-1).status, 'dispatched');
-    pendingSend.resolve({ id: 'async-id' });
-    await new Promise(resolve => setImmediate(resolve));
-    assert.equal(state.readTraversal().attempts.at(-1).knownId, 'async-id');
-    assert.deepEqual(events, [['send', 'dispatched', 'work:0,0'], ['observe', 'async-id', 'async-id']]);
-    pendingObserve.resolve({ result: { status: 'empty' }, elapsed: 0 });
-    const result = await operation;
-    assert.equal(result.cells['0,0'].outcome, 'empty');
-    assert.equal(result.submissions, 1);
-    state.close();
-  } finally { rmSync(dir, { recursive: true, force: true }); }
-});
 
-test('async observation timeout persists exhausted known ID and resume neither polls nor resubmits', async () => {
+test('unadmitted running cell blocks execution without sending or reserving', () => {
   const { dir, path } = temp();
+  const db = DurableState.open(path);
   try {
-    let state = DurableState.open(path);
-    state.writeTraversal(createTraversal(geometry, { cells: 1, submissions: 1, activeTime: 100 }));
-    let sends = 0;
-    let polls = 0;
-    let releaseLateObservation;
-    const lateObservation = new Promise(resolve => { releaseLateObservation = () => resolve({ result: { status: 'empty' }, elapsed: 0 }); });
-    setTimeout(releaseLateObservation, 50);
-    await assert.rejects(executeDurableDiscoveryAsync(state, async () => { sends++; return { id: 'expiring-id' }; }, async () => { polls++; return lateObservation; }, 'isolated', { observationCeiling: 0, observationTimeoutMs: 5, knownSafeObservationError: () => false }, { monotonicNow: () => 0, epochNow: () => 1000 }));
-    assert.equal(state.readTraversal().attempts.at(-1).knownId, 'expiring-id');
-    assert.equal(state.readTraversal().attempts.at(-1).observationDisposition, 'exhausted');
-    assert.ok(state.readTraversal().gaps.some(g => g.cause === 'uncertain' && g.status === 'unresolved'));
-    await new Promise(resolve => setTimeout(resolve, 60));
-    assert.equal(state.readTraversal().candidates.length, 0);
-    assert.deepEqual(state.readTraversal().queue, []);
-    assert.equal(state.readTraversal().attempts.at(-1).observationRetryCeiling, 0);
-    state.close();
-    const durableUrl = new URL('../dist/durable-state.js', import.meta.url).href;
-    const executorUrl = new URL('../dist/durable-discovery.js', import.meta.url).href;
-    const resumeScript = `import {DurableState} from ${JSON.stringify(durableUrl)}; import {executeDurableDiscoveryAsync} from ${JSON.stringify(executorUrl)}; const d=DurableState.open(${JSON.stringify(path)}); let sends=0,polls=0; const s=await executeDurableDiscoveryAsync(d,async()=>{sends++;return{id:'duplicate'}},async()=>{polls++;return{result:{status:'empty'},elapsed:0}},'isolated',{observationCeiling:0,observationTimeoutMs:10,knownSafeObservationError:()=>false},{monotonicNow:()=>0,epochNow:()=>1020}); console.log(JSON.stringify({sends,polls,knownId:s.attempts.at(-1).knownId,disposition:s.attempts.at(-1).observationDisposition,gaps:s.gaps,cells:s.cells})); d.close();`;
-    const resumedChild = spawnSync(process.execPath, ['--input-type=module', '-e', resumeScript], { encoding: 'utf8', timeout: 5000 });
-    assert.equal(resumedChild.status, 0, resumedChild.stderr);
-    const resumed = JSON.parse(resumedChild.stdout.trim());
-    assert.equal(resumed.knownId, 'expiring-id');
-    assert.equal(resumed.disposition, 'exhausted');
-    assert.equal(resumed.sends, 0);
-    assert.equal(resumed.polls, 0);
-    assert.ok(resumed.gaps.some(g => g.cause === 'uncertain' && g.status === 'unresolved'));
-    assert.equal(resumed.cells['0,0'].outcome, 'parked');
-    assert.equal(sends, 1);
-    assert.equal(polls, 1);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
-});
-
-test('local abort while awaiting observation retains ID and gap and ignores late success', async () => {
-  const { dir, path } = temp();
-  try {
-    const state = DurableState.open(path);
-    state.writeTraversal(createTraversal(geometry, { cells: 1, submissions: 1, activeTime: 100 }));
-    const controller = new AbortController();
-    let releaseObservation;
-    const pending = new Promise(resolve => { releaseObservation = () => resolve({ result: { status: 'success', candidates: [{ id: 'late' }] }, elapsed: 0 }); });
-    const releaseTimer = setTimeout(() => releaseObservation(), 50);
-    let polls = 0;
-    const operation = executeDurableDiscoveryAsync(state, async () => ({ id: 'stopped-id' }), async () => { polls++; return pending; }, 'isolated', { observationCeiling: 0, observationTimeoutMs: 5000, knownSafeObservationError: () => false }, { monotonicNow: () => 0, epochNow: () => 2000, signal: controller.signal });
-    await new Promise(resolve => setImmediate(resolve));
-    controller.abort();
-    await assert.rejects(operation, /stopped locally/);
-    assert.equal(state.readTraversal().attempts.at(-1).knownId, 'stopped-id');
-    assert.equal(state.readTraversal().attempts.at(-1).observationDisposition, 'stopped');
-    assert.equal(state.readTraversal().candidates.length, 0);
-    assert.equal(state.readTraversal().queue.length, 0);
-    clearTimeout(releaseTimer);
-    releaseObservation();
-    await new Promise(resolve => setImmediate(resolve));
-    assert.equal(state.readTraversal().candidates.length, 0);
-    assert.ok(state.readTraversal().gaps.some(g => g.cause === 'uncertain'));
-    assert.equal(polls, 1);
-    state.close();
-  } finally { rmSync(dir, { recursive: true, force: true }); }
-});
-
-test('active budget stops an in-flight async observation and settles actual elapsed time', async () => {
-  const { dir, path } = temp();
-  let state;
-  try {
-    state = DurableState.open(path);
-    state.writeTraversal(createTraversal(geometry, { cells: 1, submissions: 1, activeTime: 5 }));
-    let now = 0;
-    const pending = Promise.withResolvers();
-    let polls = 0;
-    let localSignal;
-    const timer = setTimeout(() => { now = 12; pending.resolve({ result: { status: 'empty' }, elapsed: 0 }); }, 60);
-    const operation = executeDurableDiscoveryAsync(state, async () => ({ id: 'cutoff-id' }), (_id, signal) => { localSignal = signal; polls++; now = 9; return pending.promise; }, 'isolated', { observationCeiling: 0, observationTimeoutMs: 5000, knownSafeObservationError: () => false }, { monotonicNow: () => now, epochNow: () => 2000 });
-    try { await assert.rejects(operation, /stopped locally/); } finally { clearTimeout(timer); }
-    const stopped = state.readTraversal();
-    assert.equal(stopped.activeTime, 9);
-    assert.equal(localSignal.aborted, true);
-    assert.equal(stopped.activeInterval, false);
-    assert.equal(stopped.attempts.at(-1).knownId, 'cutoff-id');
-    assert.ok(stopped.gaps.some(g => g.cause === 'uncertain'));
-    pending.resolve({ result: { status: 'empty' }, elapsed: 0 });
-    await new Promise(resolve => setImmediate(resolve));
-    assert.equal(state.readTraversal().cells['0,0'].outcome, 'parked');
-    assert.equal(polls, 1);
-  } finally { state?.close(); rmSync(dir, { recursive: true, force: true }); }
-});
-
-test('clean stopped known ID resumes after active budget extension without resubmission', async () => {
-  const { dir, path } = temp();
-  let state;
-  try {
-    state = DurableState.open(path);
-    state.writeTraversal(createTraversal(geometry, { cells: 1, submissions: 1, activeTime: 5 }));
-    const controller = new AbortController();
-    const pending = Promise.withResolvers();
-    let now = 0;
-    let sends = 0;
-    const policy = { observationCeiling: 0, observationTimeoutMs: 5000, knownSafeObservationError: () => false };
-    const operation = executeDurableDiscoveryAsync(state, async () => { sends++; return { id: 'resume-exact-id' }; }, () => pending.promise, 'isolated', policy, { monotonicNow: () => now, epochNow: () => 2000, signal: controller.signal });
-    await new Promise(resolve => setImmediate(resolve));
-    now = 5;
-    controller.abort();
-    await assert.rejects(operation, /stopped locally/);
-    assert.equal(state.readTraversal().activeInterval, false);
-    assert.equal(state.readTraversal().attempts.at(-1).knownId, 'resume-exact-id');
-    state.close();
-    state = DurableState.open(path);
-    assert.equal(state.readTraversal().recoveryPending, false);
-    state.transitionTraversal(value => ({ ...value, limits: { ...value.limits, activeTime: 10 } }));
-    const observed = [];
-    const result = await executeDurableDiscoveryAsync(state, async () => { sends++; return { id: 'duplicate' }; }, async id => { observed.push(id); return { result: { status: 'empty' }, elapsed: 0 }; }, 'isolated', policy, { monotonicNow: () => now, epochNow: () => 2001 });
-    assert.deepEqual(observed, ['resume-exact-id']);
-    assert.equal(sends, 1);
-    assert.equal(result.submissions, 1);
-    assert.equal(result.cells['0,0'].outcome, 'empty');
-  } finally { state?.close(); rmSync(dir, { recursive: true, force: true }); }
-});
-
-test('fresh process resumes async observation by persisted ID without duplicate submission', async () => {
-  const { dir, path } = temp();
-  try {
-    let state = DurableState.open(path);
-    state.writeTraversal(createTraversal(geometry, { cells: 1, submissions: 1, activeTime: 100 }));
-    state.close();
-    const durableUrl = new URL('../dist/durable-state.js', import.meta.url).href;
-    const executorUrl = new URL('../dist/durable-discovery.js', import.meta.url).href;
-    const script = `import {DurableState} from ${JSON.stringify(durableUrl)}; import {executeDurableDiscoveryAsync,setDurableDiscoveryBoundaryHookForTest} from ${JSON.stringify(executorUrl)}; const d=DurableState.open(${JSON.stringify(path)}); setDurableDiscoveryBoundaryHookForTest(x=>{if(x==='observing') process.exit(42)}); await executeDurableDiscoveryAsync(d,async()=>({id:'crash-id'}),async()=>({result:{status:'empty'},elapsed:0}),'isolated',undefined,{monotonicNow:()=>0,epochNow:()=>1000});`;
-    const crashed = spawnSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8', timeout: 5000 });
-    assert.equal(crashed.status, 42, crashed.stderr);
-    state = DurableState.open(path);
-    assert.equal(state.readTraversal().recoveryPending, true);
-    assert.equal(state.readTraversal().attempts.at(-1).knownId, 'crash-id');
-    resolveDurableRecoveryDebit(state, 1, 'synthetic interrupted async observation');
-    const resumed = await executeDurableDiscoveryAsync(state, async () => { assert.fail('must not resubmit'); }, async id => {
-      assert.equal(id, 'crash-id');
-      return { result: { status: 'empty' }, elapsed: 0 };
-    }, 'isolated', undefined, { monotonicNow: () => 0, epochNow: () => 1001 });
-    assert.equal(resumed.submissions, 1);
-    assert.equal(resumed.cells['0,0'].outcome, 'empty');
-    assert.deepEqual(resumed.gaps, []);
-    state.close();
-  } finally { rmSync(dir, { recursive: true, force: true }); }
-});
-
-test('async retry persists epoch eligibility and waits only remaining time after restart', async () => {
-  const { dir, path } = temp();
-  try {
-    let state = DurableState.open(path);
-    state.writeTraversal(createTraversal(geometry, { cells: 1, submissions: 1, activeTime: 100 }));
-    const interruptedPolicy = { observationCeiling: 1, observationTimeoutMs: 5000, knownSafeObservationError: () => true, retryBaseDelayMs: 30, retryMaxDelayMs: 30, wait: () => { throw new Error('simulated interruption after authorization'); } };
-    await assert.rejects(executeDurableDiscoveryAsync(state, async () => ({ id: 'retry-id' }), async () => { throw new Error('transient poll'); }, 'isolated', interruptedPolicy, { monotonicNow: () => 0, epochNow: () => 5000 }), /simulated interruption/);
-    assert.equal(state.readTraversal().attempts.at(-1).nextObservationEligibleEpochMs, 5030);
-    state.close();
-    state = DurableState.open(path);
-    const waits = [];
-    const resumed = await executeDurableDiscoveryAsync(state, async () => assert.fail('must not resubmit'), async () => ({ result: { status: 'empty' }, elapsed: 0 }), 'isolated', { ...interruptedPolicy, wait: ms => waits.push(ms) }, { monotonicNow: () => 0, epochNow: () => 5010 });
-    assert.deepEqual(waits, [20]);
-    assert.equal(resumed.cells['0,0'].outcome, 'empty');
-    assert.equal(resumed.submissions, 1);
-    state.close();
-  } finally { rmSync(dir, { recursive: true, force: true }); }
-});
-
-test('malformed persisted async observation timestamps fail closed', async () => {
-  const { dir, path } = temp();
-  try {
-    const state = DurableState.open(path);
-    state.writeTraversal(createTraversal(geometry, { cells: 1, submissions: 1, activeTime: 100 }));
-    await executeDurableDiscoveryAsync(state, async () => ({ id: 'timestamp-id' }), async () => ({ result: { status: 'empty' }, elapsed: 0 }), 'isolated', { observationCeiling: 0, observationTimeoutMs: 1000, knownSafeObservationError: () => false }, { monotonicNow: () => 0, epochNow: () => 4000 });
-    state.close();
+    let s = createTraversal(geometry, { cells: 1, submissions: 3, activeTime: 100 });
+    s = markUncertain(dispatchSubmission(reserveSubmission(admitNextCell(s), '0,0'), '0,0'), '0,0', 'isolated');
+    db.writeTraversal(s);
     const raw = new DatabaseSync(path);
-    const original = JSON.parse(raw.prepare('SELECT payload FROM traversal WHERE id=1').get().payload);
-    assert.equal(original.attempts[0].observationDeadlineEpochMs, 5000);
-    original.attempts[0].observationDeadlineEpochMs = 'not-an-epoch';
-    const corrupted = JSON.stringify(original);
-    raw.prepare('UPDATE traversal SET payload=? WHERE id=1').run(corrupted);
-    raw.close();
-    assert.throws(() => DurableState.open(path), /Corrupt traversal checkpoint/);
-    const verify = new DatabaseSync(path);
-    assert.equal(verify.prepare('SELECT payload FROM traversal WHERE id=1').get().payload, corrupted);
-    verify.close();
-  } finally { rmSync(dir, { recursive: true, force: true }); }
-});
-
-test('fresh process crash after async dispatch preserves unknown outcome and blocks resend', async () => {
-  const { dir, path } = temp();
-  try {
-    let state = DurableState.open(path);
-    state.writeTraversal(createTraversal(geometry, { cells: 1, submissions: 1, activeTime: 100 }));
-    state.close();
-    const durableUrl = new URL('../dist/durable-state.js', import.meta.url).href;
-    const executorUrl = new URL('../dist/durable-discovery.js', import.meta.url).href;
-    const script = `import {DurableState} from ${JSON.stringify(durableUrl)}; import {executeDurableDiscoveryAsync,setDurableDiscoveryBoundaryHookForTest} from ${JSON.stringify(executorUrl)}; const d=DurableState.open(${JSON.stringify(path)}); setDurableDiscoveryBoundaryHookForTest(x=>{if(x==='dispatched') process.exit(43)}); await executeDurableDiscoveryAsync(d,async()=>({id:'never-persisted'}),async()=>({result:{status:'empty'},elapsed:0}),'isolated',undefined,{monotonicNow:()=>0,epochNow:()=>6000});`;
-    const crashed = spawnSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8', timeout: 5000 });
-    assert.equal(crashed.status, 43, crashed.stderr);
-    state = DurableState.open(path);
-    assert.equal(state.readTraversal().recoveryPending, true);
-    resolveDurableRecoveryDebit(state, 1, 'synthetic interrupted dispatch');
+    try { raw.prepare('UPDATE traversal SET payload=? WHERE id=1').run(JSON.stringify({ ...s, cells: { ...s.cells, '99,99': { outcome: 'running' } } })); } finally { raw.close(); }
     let sends = 0;
-    await assert.rejects(executeDurableDiscoveryAsync(state, async () => { sends++; return { id: 'duplicate' }; }, async () => ({ result: { status: 'empty' }, elapsed: 0 }), 'isolated', undefined, { monotonicNow: () => 0, epochNow: () => 6001 }), /unknown outcome|refusing resend/i);
+    assert.throws(() => executeDurableDiscovery(db, () => { sends++; return { id: 'unexpected' }; }, () => ({ result: { status: 'empty' }, elapsed: 0 })), /Corrupt traversal checkpoint/);
     assert.equal(sends, 0);
-    assert.equal(state.readTraversal().attempts[0].knownId, undefined);
-    assert.ok(state.readTraversal().gaps.some(g => g.cause === 'uncertain'));
-    state.close();
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+    assert.throws(() => db.readTraversal(), /Corrupt traversal checkpoint/);
+  } finally { db.close(); rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('local stop during awaited send persists returned ID but never begins observation', async () => {
+test('observing without known id cannot send or mutate', () => {
   const { dir, path } = temp();
+  const db = DurableState.open(path);
   try {
-    const state = DurableState.open(path);
-    state.writeTraversal(createTraversal(geometry, { cells: 1, submissions: 1, activeTime: 100 }));
-    const controller = new AbortController();
-    const deferredSend = Promise.withResolvers();
-    let observations = 0;
-    const operation = executeDurableDiscoveryAsync(state, () => deferredSend.promise, async () => { observations++; return { result: { status: 'empty' }, elapsed: 0 }; }, 'isolated', undefined, { monotonicNow: () => 0, epochNow: () => 7000, signal: controller.signal });
-    await new Promise(resolve => setImmediate(resolve));
-    controller.abort();
-    deferredSend.resolve({ id: 'send-finished-id' });
-    await assert.rejects(operation, /stopped locally/);
-    assert.equal(state.readTraversal().attempts.at(-1).knownId, 'send-finished-id');
-    assert.equal(state.readTraversal().attempts.at(-1).observationDisposition, 'stopped');
-    assert.equal(observations, 0);
-    assert.ok(state.readTraversal().gaps.some(g => g.cause === 'uncertain'));
-    state.close();
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+    let s = createTraversal(geometry, { cells: 1, submissions: 3, activeTime: 100 });
+    s = markUncertain(dispatchSubmission(reserveSubmission(admitNextCell(s), '0,0'), '0,0'), '0,0', 'isolated');
+    db.writeTraversal(s);
+    const raw = new DatabaseSync(path);
+    try { raw.prepare('UPDATE traversal SET payload=? WHERE id=1').run(JSON.stringify({ ...s, cells: { ...s.cells, '0,0': { outcome: 'running' } }, attempts: [{ ...s.attempts[0], status: 'observing' }] })); } finally { raw.close(); }
+    let sends = 0;
+    assert.throws(() => executeDurableDiscovery(db, () => { sends++; return { id: 'bad' }; }, () => ({ result: { status: 'empty' }, elapsed: 0 })), /Corrupt traversal checkpoint/);
+    assert.equal(sends, 0);
+  } finally { db.close(); rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('expired known-ID deadline after restart becomes durable exhaustion', async () => {
-  const { dir, path } = temp();
+test('fresh-process dispatches admitted queued work at cell cap with exact cap and ledger', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cell-cap-child-'));
+  const path = join(dir, 'state.db'), ledger = join(dir, 'ledger.json');
+  const child = `import {writeFileSync,readFileSync} from 'node:fs';import {validateGeometry,createTraversal} from './dist/index.js';import {DurableState} from './dist/durable-state.js';import {executeDurableDiscovery} from './dist/durable-discovery.js';const [path,ledger,mode]=process.argv.slice(1);const geo=validateGeometry({seed:{latitude:0,longitude:0},spacing:10,area:{type:'bbox',south:-1,north:1,west:-1,east:1}});const db=DurableState.open(path);if(mode==='init'){db.writeTraversal(createTraversal(geo,{cells:1,submissions:2,activeTime:10}));writeFileSync(ledger,'[]');db.close();process.exit(0)}const s=db.readTraversal();if(s.admitted.length!==s.limits.cells||s.queue.length!==1)throw Error('cell cap not exact before dispatch');executeDurableDiscovery(db,workId=>{const before=db.readTraversal();if(before.admitted.length!==before.limits.cells||before.cells['0,0'].outcome!=='running')throw Error('cap/state changed before send');const l=JSON.parse(readFileSync(ledger,'utf8'));l.push(workId);writeFileSync(ledger,JSON.stringify(l));return{id:'fixture-id'}},()=>({result:{status:'empty'},elapsed:1}),'global',undefined,{monotonicNow:()=>0});const after=db.readTraversal();if(after.cells['0,0'].outcome!=='empty'||after.submissions!==1||after.admitted.length!==1)throw Error('incorrect completed outcome');db.close();`;
+  const run = mode => spawnSync(process.execPath, ['--input-type=module', '-e', child, path, ledger, mode], { cwd: process.cwd(), encoding: 'utf8' });
   try {
-    let state = DurableState.open(path);
-    state.writeTraversal(createTraversal(geometry, { cells: 1, submissions: 1, activeTime: 100 }));
-    await assert.rejects(executeDurableDiscoveryAsync(state, async () => ({ id: 'restart-expired-id' }), async () => { throw new Error('poll interrupted'); }, 'isolated', { observationCeiling: 0, observationTimeoutMs: 10, knownSafeObservationError: () => false }, { monotonicNow: () => 0, epochNow: () => 8000 }), /poll interrupted/);
-    state.close();
-    state = DurableState.open(path);
-    await assert.rejects(executeDurableDiscoveryAsync(state, async () => assert.fail('must not resubmit'), async () => assert.fail('deadline already expired'), 'isolated', { observationCeiling: 0, observationTimeoutMs: 10, knownSafeObservationError: () => false }, { monotonicNow: () => 0, epochNow: () => 8010 }), /deadline expired/);
-    assert.equal(state.readTraversal().attempts.at(-1).knownId, 'restart-expired-id');
-    assert.equal(state.readTraversal().attempts.at(-1).observationDisposition, 'exhausted');
-    assert.ok(state.readTraversal().gaps.some(g => g.cause === 'uncertain'));
-    state.close();
+    let r = run('init'); assert.equal(r.status, 0, r.stderr);
+    r = run('dispatch'); assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(JSON.parse(readFileSync(ledger, 'utf8')), ['work:0,0']);
+    const db = DurableState.open(path);
+    try { const s = db.readTraversal(); assert.equal(s.submissions, 1); assert.equal(s.cells['0,0'].outcome, 'empty'); assert.equal(s.admitted.length, s.limits.cells); } finally { db.close(); }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

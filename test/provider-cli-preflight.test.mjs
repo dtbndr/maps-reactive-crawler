@@ -4,7 +4,9 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { runSyntheticOperator } from '../dist/synthetic-bright-data-operator.js';
+import { DurableState } from '../dist/durable-state.js';
+import { createTraversal } from '../dist/traversal.js';
+import { runSyntheticBrightData } from '../dist/durable-bright-data-submission.js';
 import { status, exportResults } from '../dist/operator.js';
 
 const cli = (...args) => spawnSync(process.execPath, ['dist/cli.js', ...args], { encoding: 'utf8' });
@@ -32,11 +34,16 @@ test('provider checkpoint inspection stays local and blocked resume preserves by
  try {
   const geometry = { seed: { latitude: 51, longitude: -1 }, spacing: 1000, area: { type: 'radius', radius: 100 } };
   const binding = { version: 2, mode: 'bright-data', keyword: 'pizza', country: 'GB', zoom: 14, limitPerInput: 10 };
-  await runSyntheticOperator('start', { checkpoint, geometry, binding, limits: { cells: 1, submissions: 1, activeTime: 10000 }, bounds: { requestMilliseconds: 1000, activeUntil: Date.now() + 10000, maxObservations: 1, observationDeadline: Date.now() + 10000 } }, {
-   submit: async () => ({ status: 202, body: { snapshot_id: 'synthetic-id' } }),
-   observe: async () => ({ status: 200, body: { status: 'ready' } }),
-   retrieve: async () => ({ status: 200, body: [] }),
-  });
+  DurableState.createBound(checkpoint, binding, createTraversal(geometry, { cells: 1, submissions: 1, activeTime: 10000 }));
+  const state = DurableState.openBound(checkpoint, binding);
+  try {
+   await runSyntheticBrightData(state, {
+    submit: async () => ({ status: 202, body: { snapshot_id: 'synthetic-id' } }),
+    observe: async () => ({ status: 200, body: { status: 'ready' } }),
+    retrieve: async () => ({ status: 200, body: [] }),
+   }, { requestMilliseconds: 1000, activeUntil: Date.now() + 10000, maxObservations: 1, observationDeadline: Date.now() + 10000 });
+   state.releaseOwner();
+  } finally { state.close(); }
   const before = readFileSync(checkpoint);
   for (const [command, expected] of [['status', status({ checkpoint })], ['export', exportResults({ checkpoint })]]) {
    const result = cli(command, '--checkpoint', checkpoint);

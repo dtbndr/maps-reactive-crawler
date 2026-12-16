@@ -6,9 +6,19 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { DurableState } from '../dist/durable-state.js';
 import { status, exportResults } from '../dist/operator.js';
-import { runSyntheticOperator } from '../dist/synthetic-bright-data-operator.js';
 import { createTraversal } from '../dist/traversal.js';
-import { submitDurableBrightData, observeDurableBrightData } from '../dist/durable-bright-data-submission.js';
+import { submitDurableBrightData, observeDurableBrightData, runSyntheticBrightData } from '../dist/durable-bright-data-submission.js';
+
+async function resumeSynthetic(checkpoint, binding, limits, bounds, transport) {
+  const resumedState = DurableState.openBound(checkpoint, binding);
+  try {
+    const current = resumedState.readTraversal();
+    resumedState.writeTraversal({ ...current, limits: { ...current.limits, ...limits } });
+    const outcome = await runSyntheticBrightData(resumedState, transport, bounds);
+    resumedState.releaseOwner();
+    return outcome;
+  } finally { resumedState.close(); }
+}
 
 test('durably retains clean cap-hit candidates, records isolated partial gap, expands neighbors, and resumes queued cells', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'partial-cap-')); const path = join(dir, 'state.db');
@@ -48,7 +58,7 @@ test('durably retains clean cap-hit candidates, records isolated partial gap, ex
     assert.deepEqual(exported.status, inspected);
     assert.deepEqual(exported.unverifiedObservations.map(item => [item.candidateId, item.name, item.sourceCell, item.attemptId, item.observationId, item.occurrence, item.detailState]), s.candidates.map(item => [item.id, item.name, item.sourceCell, item.attemptId, item.observationId, item.occurrence, 'not_attempted']));
     const submitted = [];
-    const resumed = await runSyntheticOperator('resume', { checkpoint: path, geometry: s.geometry, binding, limits: { submissions: 3 }, bounds: { ...bounds(), maxObservations: 1, observationDeadline: Date.now() + 5000 } }, {
+    const resumed = await resumeSynthetic(path, binding, { submissions: 3 }, { ...bounds(), maxObservations: 1, observationDeadline: Date.now() + 5000 }, {
       submit: async request => { submitted.push(request.body.input[0]); return { status: 202, body: { snapshot_id: `id-n-${submitted.length}` } }; },
       observe: async () => ({ status: 200, body: { status: 'ready' } }),
       retrieve: async id => ({ status: 200, body: id === 'id-n-1' ? [{ name: 'North', place_id: 'p3', lat: 51.009, lon: -1 }] : [] }),
@@ -93,7 +103,7 @@ test('durably retains mixed-error partial candidates as global gap without expan
     assert.deepEqual(exported.status, inspected);
     let calls = 0;
     const noReplay = async () => { calls++; throw new Error('unexpected provider request'); };
-    const resumed = await runSyntheticOperator('resume', { checkpoint: path, geometry: s.geometry, binding, limits: { cells: 6, submissions: 6 }, bounds: { ...bounds(), maxObservations: 1, observationDeadline: Date.now() + 5000 } }, { submit: noReplay, observe: noReplay, retrieve: noReplay });
+    const resumed = await resumeSynthetic(path, binding, { cells: 6, submissions: 6 }, { ...bounds(), maxObservations: 1, observationDeadline: Date.now() + 5000 }, { submit: noReplay, observe: noReplay, retrieve: noReplay });
     assert.equal(resumed.reason, 'gap');
     assert.equal(calls, 0);
     const after = exportResults({ checkpoint: path });

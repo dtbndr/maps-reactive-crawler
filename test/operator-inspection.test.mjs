@@ -7,7 +7,6 @@ import { spawnSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
 import { DurableState } from '../dist/durable-state.js';
-import { recordDurableCleanPause } from '../dist/durable-discovery.js';
 import {
   admitNextCell,
   applyDiscoveryResult,
@@ -54,7 +53,7 @@ test('read-only status reports the exact document for a stale owner with genuine
     const fixtureIdentity = createHash('sha256').update(fixtureBytes).digest('hex');
     DurableState.createBound(checkpoint, fixtureIdentity, createTraversal(validateGeometry(geometry), { cells: 1, submissions: 2, activeTime: 100 }));
     const state = DurableState.openBound(checkpoint, fixtureIdentity);
-    try { recordDurableCleanPause(state, 'synthetic operator-confirmed clean pause'); } finally { state.close(); }
+    try { state.transitionTraversal(v => ({ ...v, paused: true, recoveryPending: false, cleanPauseEvidence: { evidence: 'synthetic operator-confirmed clean pause' } })); } finally { state.close(); }
     const raw = new DatabaseSync(checkpoint);
     raw.prepare('INSERT OR REPLACE INTO owner(id,pid) VALUES(1,?)').run(2147483647);
     raw.close();

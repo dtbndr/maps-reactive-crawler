@@ -140,3 +140,13 @@ test('failures are sanitized and invalid bounds initiate no work', async () => {
   await handoff.submitOnce(transport, request, { ...opts, requestMilliseconds: Infinity });
   assert.equal(calls, 1);
 });
+
+test('provider diagnostic sanitizer preserves useful text and removes credentials', () => {
+  const secret = 'synthetic-secret';
+  const safe = handoff.sanitizeProviderDiagnostic(
+    new Error(`request failed for Authorization: Bearer ${secret}; api_key=${secret}`),
+    secret,
+  );
+  assert.match(safe, /request failed/);
+  assert.equal(safe.includes(secret), false);
+});

@@ -1,6 +1,6 @@
 import { readOnlyCheckpointSnapshot } from './durable-state.js';
 import type { Coordinate } from './index.js';
-import { projectOperatorStatus, type OperatorStatus } from './operator.js';
+import { projectOperatorStatus, type OperatorStatus } from './operator-status.js';
 import type { CandidateObservation, DetailWork } from './traversal.js';
 
 type DetailState = Exclude<DetailWork['status'], 'pending'> | 'not_attempted' | 'unknown';

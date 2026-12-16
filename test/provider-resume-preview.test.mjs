@@ -6,8 +6,9 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { DurableState } from '../dist/durable-state.js';
 import { createTraversal } from '../dist/traversal.js';
-import { previewProviderResume } from '../dist/provider-preview.js';
-import { runSyntheticOperator } from '../dist/synthetic-bright-data-operator.js';
+import { effectiveResumeLimits, previewProviderResume } from '../dist/provider-preview.js';
+import { runSyntheticBrightData } from '../dist/durable-bright-data-submission.js';
+import { status } from '../dist/operator.js';
 
 const geometry = { seed: { latitude: 51, longitude: -1 }, spacing: 1000, area: { type: 'radius', radius: 2000 } };
 const limits = { cells: 5, submissions: 5, activeTime: 10000 };
@@ -64,7 +65,9 @@ test('preview retains known provider ID and actionable gap from a synthetic fail
     let calls = 0;
     const transport = { submit: async () => { calls++; return { status: 202, body: { snapshot_id: 'synthetic-id' } }; }, observe: async () => { calls++; return { status: 200, body: { status: 'ready' } }; }, retrieve: async () => { calls++; return { status: 500, body: {} }; } };
     const bounds = { requestMilliseconds: 1000, activeUntil: Date.now() + 10000, maxObservations: 1, observationDeadline: Date.now() + 10000 };
-    await runSyntheticOperator('start', { checkpoint: path, geometry, binding, limits, bounds }, transport);
+    DurableState.createBound(path, binding, createTraversal(geometry, limits));
+    const state = DurableState.openBound(path, binding);
+    try { await runSyntheticBrightData(state, transport, bounds); state.releaseOwner(); } finally { state.close(); }
     const before = rows(path); const count = calls; const preview = previewProviderResume(path);
     assert.equal(preview.knownIds[0].id, 'synthetic-id'); assert.ok(preview.gaps.length > 0);
     assert.equal(calls, count); assert.deepEqual(rows(path), before);
@@ -83,8 +86,14 @@ test('preview limits match effective synthetic resume and preview performs no tr
     const db = new DatabaseSync(path); const row = db.prepare('SELECT payload FROM traversal').get(); const state = JSON.parse(row.payload); state.paused = true; db.prepare('UPDATE traversal SET payload=?').run(JSON.stringify(state)); db.close();
     const updatedPreview = previewProviderResume(path, { submissions: 9 });
     assert.notEqual(preview.fingerprint, updatedPreview.fingerprint);
-    const resumed = await runSyntheticOperator('resume', { checkpoint: path, geometry, binding, limits: { submissions: 9 }, bounds }, transport);
-    assert.deepEqual(resumed.status.limits, updatedPreview.limits); assert.equal(calls, 0);
+    const resumedState = DurableState.openBound(path, binding);
+    try {
+      const current = resumedState.readTraversal();
+      resumedState.writeTraversal({ ...current, limits: effectiveResumeLimits(current, { submissions: 9 }) });
+      await runSyntheticBrightData(resumedState, transport, bounds);
+      resumedState.releaseOwner();
+    } finally { resumedState.close(); }
+    assert.deepEqual(status({ checkpoint: path }).limits, updatedPreview.limits); assert.equal(calls, 0);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

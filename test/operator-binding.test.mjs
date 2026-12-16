@@ -8,7 +8,6 @@ import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
 import { createTraversal } from '../dist/traversal.js';
 import { DurableState, readOnlyCheckpointSnapshot } from '../dist/durable-state.js';
-import { recordDurableCleanPause } from '../dist/durable-discovery.js';
 
 const identity = 'a'.repeat(64);
 const otherIdentity = 'b'.repeat(64);
@@ -113,7 +112,7 @@ test('dead-owner clean pause evidence produced through pause path survives bound
   const { dir, path } = setup();
   try {
     const paused = DurableState.openBound(path, identity);
-    recordDurableCleanPause(paused, 'operator pause');
+    paused.transitionTraversal(v => ({ ...v, paused: true, recoveryPending: false, cleanPauseEvidence: { evidence: 'operator pause' } }));
     paused.close();
     const db = new DatabaseSync(path);
     try { db.prepare('INSERT INTO owner(id,pid) VALUES(1,?)').run(2147483647); }

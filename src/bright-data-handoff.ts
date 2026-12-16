@@ -2,7 +2,20 @@
 // before submit, persist acknowledged IDs before observing, and retain all gaps.
 // A timeout cannot cancel remote work and must never cause an automatic resend.
 import { mapDiscoveryRequest, mapSubmitResponse, mapProgressResponse, mapResultsResponse, type MappingInput } from './bright-data-mapping.js';
-import { sanitizeProviderDiagnostic } from './bright-data-discovery.js';
+
+/** Strip known credentials and common authorization forms from diagnostics. */
+export function sanitizeProviderDiagnostic(value: unknown, credential?: string): string {
+  const message = value instanceof Error ? value.message : String(value);
+  return message
+    .replace(/Bearer\s+[^\s,;"']+/gi, 'Bearer [REDACTED]')
+    .replace(/((?:api[_-]?key|token|authorization)=)[^&\s]+/gi, '$1[REDACTED]')
+    .replace(/(Authorization:\s*)[^\r\n]+/gi, '$1[REDACTED]')
+    .replace(credential ? new RegExp(escapeRegExp(credential), 'g') : /$^/, '[REDACTED]');
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
 
 type Response = { status: number; body: unknown; retryAfter?: string };
 export interface SyntheticTransport {

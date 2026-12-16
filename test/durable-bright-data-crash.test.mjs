@@ -7,7 +7,6 @@ import { spawnSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { DurableState } from '../dist/durable-state.js';
 import { createTraversal } from '../dist/traversal.js';
-import { resolveDurableRecoveryDebit } from '../dist/durable-discovery.js';
 import { runSyntheticBrightData } from '../dist/durable-bright-data-submission.js';
 
 const binding = { version: 2, mode: 'bright-data', keyword: 'pizza', country: 'GB', zoom: 14, limitPerInput: 10 };
@@ -34,7 +33,7 @@ test('interrupted dispatched unknown ID remains a visible gap without another tr
   let sends = 0, observes = 0, retrieves = 0;
   const transport = { submit: async () => { sends++; return { status: 202, body: { snapshot_id: 'control-id' } }; }, observe: async () => { observes++; return { status: 200, body: { status: 'ready' } }; }, retrieve: async () => { retrieves++; return { status: 200, body: [] }; } };
   assert.equal((await runSyntheticBrightData(state, transport, bounds())).reason, 'unavailable');
-  resolveDurableRecoveryDebit(state, 1, 'synthetic interrupted interval');
+  state.transitionTraversal(v => ({ ...v, activeTime: v.activeTime + 1, recoveryPending: false, activeInterval: false, cleanPauseEvidence: undefined, recoveryDebitEvidence: { elapsed: 1, evidence: 'synthetic interrupted interval' } }));
   const result = await runSyntheticBrightData(state, transport, bounds());
   const recovered = state.readTraversal();
   assert.equal(result.reason, 'gap');

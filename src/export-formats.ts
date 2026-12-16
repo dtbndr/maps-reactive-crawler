@@ -6,7 +6,7 @@ import {
   type OperatorOccurrence,
   type ProviderPlaceIdGroup,
 } from './operator-v2-projection-internal.js';
-import type { OperatorStatus } from './operator.js';
+import type { OperatorStatus } from './operator-status.js';
 
 export type ExportSummary = {
   version: 2;

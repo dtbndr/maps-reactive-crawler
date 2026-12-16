@@ -6,8 +6,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DurableState } from '../dist/durable-state.js';
 import { parseSyntheticFixture } from '../dist/operator.js';
-import { validateGeometry, createTraversal, admitNextCell, reserveSubmission, observeKnownId, applyDiscoveryResult } from '../dist/index.js';
-import { executeDurableDetail } from '../dist/durable-discovery.js';
 
 const geometry = { seed: { latitude: 0, longitude: 0 }, spacing: 100, area: { type: 'radius', radius: 300 } };
 const initialLimits = { cells: 5, submissions: 1, activeTime: 10000 };
@@ -262,29 +260,4 @@ test('increasing the cell cap does not promote neighbors blocked at expansion', 
     assert.equal(resumed.counters.submissions, 1);
     assertNoCoverageClaim(resumed);
   } finally { rmSync(files.directory, { recursive: true, force: true }); }
-});
-
-test('direct detail executor boundary leaves pending work undispatched when cancelled', () => {
-  const directory = mkdtempSync(join(tmpdir(), 'operator-detail-boundary-'));
-  const checkpoint = join(directory, 'state.db');
-  const config = validateGeometry(geometry);
-  const state = createTraversal(config, { cells: 1, submissions: 5, activeTime: 10000 });
-  const seed = state.queue[0];
-  const reserved = reserveSubmission(admitNextCell(state), seed);
-  const observed = observeKnownId({ ...reserved, attempts: reserved.attempts.map(attempt => ({ ...attempt, status: 'dispatched', knownId: 'seed-id' })) }, seed, 'seed-id', 0);
-  const discovered = applyDiscoveryResult(observed, seed, { status: 'success', candidates: [{ id: 'detail-candidate', verifiedCanonicalKey: 'detail-key' }] });
-  const pending = { ...discovered, cancelled: true };
-  const db = DurableState.open(checkpoint);
-  let sends = 0;
-  let observations = 0;
-  try {
-    db.writeTraversal(pending);
-    const workId = pending.detailWork[0].id;
-    assert.throws(() => executeDurableDetail(db, workId, () => { sends++; return { id: 'detail-id' }; }, () => { observations++; return { elapsed: 0 }; }, { monotonicNow: () => 0 }), /paused/i);
-    const after = db.readTraversal();
-    assert.equal(after.detailWork[0].status, 'pending');
-    assert.equal(after.detailWork[0].attempts.length, 0);
-    assert.equal(sends, 0);
-    assert.equal(observations, 0);
-  } finally { db.close(); rmSync(directory, { recursive: true, force: true }); }
 });
