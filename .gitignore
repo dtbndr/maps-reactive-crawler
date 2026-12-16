@@ -1,4 +1,6 @@
 /.memory/
+/CLAUDE.local.md
+/AGENTS.override.md
 /.worktrees/
 .solopowers/
 node_modules/
