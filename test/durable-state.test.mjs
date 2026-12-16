@@ -5,8 +5,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { spawn, spawnSync } from 'node:child_process';
-import { DurableState, readOnlyCheckpointSnapshot, setAfterCreateForTest, setAfterOwnerReadForTest, setBeforePublishForTest } from '../dist/durable-state.js';
-import { createTraversal, validateGeometry, admitNextCell, reserveSubmission, observeKnownId, applyDiscoveryResult } from '../dist/index.js';
+import { DurableState, readOnlyCheckpointSnapshot, setAfterCreateForTest, setAfterOwnerReadForTest, setAfterTraversalWriteForTest, setBeforePublishForTest } from '../dist/durable-state.js';
+import { createTraversal, validateGeometry, admitNextCell, reserveSubmission, dispatchSubmission, observeKnownId, applyDiscoveryResult } from '../dist/index.js';
+import { executeDurableDiscovery, setDurableDiscoveryBoundaryHookForTest } from '../dist/durable-discovery.js';
 
 const temp = () => { const dir = mkdtempSync(join(tmpdir(), 'crawler-state-')); return { dir, path: join(dir, 'state.db') }; };
 test('public DurableState.open rejects bound checkpoints before application mutation', () => {
@@ -246,5 +247,167 @@ test('fails closed with Corrupt traversal checkpoint on malformed persisted opti
         assert.throws(() => DurableState.openBound(path, identity), /Corrupt traversal checkpoint/, `openBound should reject ${label}`);
       }
     } finally { db.close(); }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+const activeIntervalGeometry = validateGeometry({ seed: { latitude: 0, longitude: 0 }, spacing: 10, area: { type: 'bbox', south: -1, north: 1, west: -1, east: 1 } });
+
+test('active interval settles once and end clears marker; invalid elapsed is rejected', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'active-interval-'));
+  const state = DurableState.open(join(dir, 'state.db'));
+  state.writeTraversal(createTraversal(activeIntervalGeometry, { cells: 1, submissions: 1, activeTime: 100 }));
+  try {
+    assert.equal(state.readTraversal().activeInterval, undefined);
+    state.beginActiveInterval();
+    assert.equal(state.readTraversal().activeInterval, true);
+    assert.throws(() => state.beginActiveInterval(), /interval/i);
+    for (const elapsed of [-1, NaN, Infinity]) assert.throws(() => state.settleActiveInterval(elapsed), /elapsed/i);
+    state.settleActiveInterval(3.5);
+    assert.equal(state.readTraversal().activeTime, 3.5);
+    assert.equal(state.readTraversal().activeInterval, true);
+    state.endActiveInterval();
+    assert.equal(state.readTraversal().activeInterval, false);
+    assert.equal(state.readTraversal().activeTime, 3.5);
+  } finally { state.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('active interval rejects in-place cancellation mutations', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cancel-mutation-'));
+  const db = DurableState.open(join(dir, 's.db'));
+  try {
+    db.writeTraversal(createTraversal(activeIntervalGeometry, { cells: 1, submissions: 1, activeTime: 100 }));
+    db.beginActiveInterval();
+    for (const mutateInterval of [false, true]) {
+      const before = db.readTraversal();
+      assert.throws(() => db.transitionTraversal(s => { s.cancelled = true; if (mutateInterval) s.activeInterval = false; return s; }), /active interval/);
+      assert.deepEqual(db.readTraversal(), before);
+    }
+    db.endActiveInterval();
+  } finally { db.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+const applyRecoveryDebit = (state, elapsed, evidence) => state.transitionTraversal(v => ({ ...v, activeTime: v.activeTime + elapsed, recoveryPending: false, activeInterval: false, cleanPauseEvidence: undefined, recoveryDebitEvidence: { elapsed, evidence } }));
+
+test('fresh process fails closed after crash; finite debit resolves', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'recovery-time-')); const path = join(dir, 'state.db');
+  try {
+    const init = `import {DurableState} from './dist/durable-state.js';import {createTraversal} from './dist/traversal.js';const d=DurableState.open(${JSON.stringify(path)});d.writeTraversal(createTraversal(${JSON.stringify(activeIntervalGeometry)},{cells:1,submissions:1,activeTime:10}));process.exit(0)`;
+    assert.equal(spawnSync(process.execPath, ['--input-type=module', '-e', init], { encoding: 'utf8' }).status, 0);
+    const state = DurableState.open(path); assert.equal(state.readTraversal().recoveryPending, true);
+    assert.throws(() => executeDurableDiscovery(state, () => ({ id: 'bad' }), () => ({ result: { status: 'empty' }, elapsed: 1 })));
+    applyRecoveryDebit(state, 2, 'bounded conservative interval'); assert.equal(state.readTraversal().activeTime, 2); assert.equal(state.readTraversal().recoveryPending, false); state.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('orderly close preserves active interval evidence for explicit debit before queued work', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'orderly-active-interval-')); const path = join(dir, 'state.db');
+  try {
+    const first = DurableState.open(path); first.writeTraversal({ ...createTraversal(activeIntervalGeometry, { cells: 1, submissions: 1, activeTime: 10 }), activeInterval: true }); first.close();
+    const reopened = DurableState.open(path); assert.equal(reopened.readTraversal().recoveryPending, true); let sends = 0;
+    assert.throws(() => executeDurableDiscovery(reopened, () => { sends++; return { id: 'x' }; }, () => ({ result: { status: 'empty' }, elapsed: 1 })), /Recovery accounting is unresolved/); assert.equal(sends, 0);
+    applyRecoveryDebit(reopened, 2, 'bounded interval debit'); assert.equal(reopened.readTraversal().activeTime, 2);
+    executeDurableDiscovery(reopened, () => { sends++; return { id: 'x' }; }, () => ({ result: { status: 'empty' }, elapsed: 1 }), 'global', undefined, { monotonicNow: () => 1 }); assert.equal(sends, 1); reopened.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+for (const status of ['reserved', 'dispatched']) {
+  test(`${status} attempt survives settlement confirmation failure, close, and recovery debit without resend`, () => {
+    const dir = mkdtempSync(join(tmpdir(), `settlement-${status}-`)); const path = join(dir, 'state.db'); let writes = 0, sends = 0;
+    try {
+      const state = DurableState.open(path); state.writeTraversal(createTraversal(activeIntervalGeometry, { cells: 1, submissions: 1, activeTime: 10 }));
+      let clock = 0, armed = false;
+      setDurableDiscoveryBoundaryHookForTest(boundary => { if (boundary === status) { clock = 10; armed = true; } });
+      setAfterTraversalWriteForTest(() => { if (armed && ++writes === 2) throw Error('injected persistence failure'); });
+      assert.throws(() => executeDurableDiscovery(state, () => { sends++; return { id: 'provider-id' }; }, () => ({ result: { status: 'empty' }, elapsed: 1 }), 'global', undefined, { monotonicNow: () => clock }), /injected persistence failure/);
+      setDurableDiscoveryBoundaryHookForTest(undefined);
+      setAfterTraversalWriteForTest(undefined); assert.equal(sends, 0);
+      const persisted = state.readTraversal().attempts.at(-1); assert.equal(persisted.status, status); state.close();
+      const reopened = DurableState.open(path); assert.equal(reopened.readTraversal().recoveryPending, true); assert.equal(reopened.readTraversal().attempts.at(-1).status, status);
+      assert.throws(() => executeDurableDiscovery(reopened, () => { sends++; return { id: 'duplicate' }; }, () => ({ result: { status: 'empty' }, elapsed: 1 })), /Recovery accounting is unresolved/); assert.equal(sends, 0);
+      applyRecoveryDebit(reopened, 1, 'bounded interval debit'); assert.equal(reopened.readTraversal().activeTime, 11); assert.equal(reopened.readTraversal().recoveryPending, false);
+      assert.throws(() => executeDurableDiscovery(reopened, () => { sends++; return { id: 'duplicate' }; }, () => ({ result: { status: 'empty' }, elapsed: 1 }))); assert.equal(sends, 0); reopened.close();
+    } finally { setDurableDiscoveryBoundaryHookForTest(undefined); setAfterTraversalWriteForTest(undefined); rmSync(dir, { recursive: true, force: true }); }
+  });
+}
+
+test('invalid initial clock sample leaves marker recoverable after reopen', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bad-initial-clock-')); const path = join(dir, 'state.db'); let sends = 0;
+  try {
+    const state = DurableState.open(path); state.writeTraversal(createTraversal(activeIntervalGeometry, { cells: 1, submissions: 1, activeTime: 10 }));
+    assert.throws(() => executeDurableDiscovery(state, () => { sends++; return { id: 'x' }; }, () => ({ result: { status: 'empty' }, elapsed: 1 }), 'global', undefined, { monotonicNow: () => NaN }), /Invalid monotonic clock sample/);
+    assert.equal(sends, 0); state.close();
+    const reopened = DurableState.open(path); assert.equal(reopened.readTraversal().recoveryPending, true);
+    applyRecoveryDebit(reopened, 1, 'bad-clock conservative debit'); assert.equal(reopened.readTraversal().recoveryPending, false); reopened.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('malformed clean-pause marker after abrupt death fails closed without sending', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'malformed-clean-pause-')); const path = join(dir, 'state.db');
+  try {
+    const child = `import {DurableState} from './dist/durable-state.js';import {DatabaseSync} from 'node:sqlite';import {createTraversal} from './dist/traversal.js';const d=DurableState.open(${JSON.stringify(path)});d.writeTraversal(createTraversal(${JSON.stringify(activeIntervalGeometry)},{cells:1,submissions:1,activeTime:10}));const raw=new DatabaseSync(${JSON.stringify(path)});raw.prepare('UPDATE traversal SET payload=?').run(JSON.stringify({...d.readTraversal(),cleanPauseEvidence:{}}));raw.close();process.exit(0)`;
+    assert.equal(spawnSync(process.execPath, ['--input-type=module', '-e', child], { encoding: 'utf8' }).status, 0);
+    assert.throws(() => DurableState.open(path), /Corrupt traversal checkpoint/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('valid clean pause before abrupt death does not demand debit', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'clean-pause-crash-')); const path = join(dir, 'state.db');
+  try {
+    const child = `import {DurableState} from './dist/durable-state.js';import {createTraversal} from './dist/traversal.js';const d=DurableState.open(${JSON.stringify(path)});d.writeTraversal(createTraversal(${JSON.stringify(activeIntervalGeometry)},{cells:1,submissions:1,activeTime:10}));d.transitionTraversal(v=>({...v,paused:true,recoveryPending:false,cleanPauseEvidence:{evidence:'operator paused before exit'}}));process.exit(0)`;
+    assert.equal(spawnSync(process.execPath, ['--input-type=module', '-e', child], { encoding: 'utf8' }).status, 0);
+    const reopened = DurableState.open(path); const state = reopened.readTraversal(); assert.equal(state.recoveryPending, false); assert.equal(state.paused, true); assert.equal(state.cleanPauseEvidence.evidence, 'operator paused before exit'); reopened.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('legacy checkpoint without recoveryPending opens normally, and stale-owner recovery marks it pending', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'legacy-recovery-marker-')); const path = join(dir, 'state.db');
+  try {
+    const child = `import {DurableState} from './dist/durable-state.js';import {DatabaseSync} from 'node:sqlite';import {createTraversal} from './dist/traversal.js';const d=DurableState.open(${JSON.stringify(path)});d.writeTraversal(createTraversal(${JSON.stringify(activeIntervalGeometry)},{cells:1,submissions:1,activeTime:10}));const db=new DatabaseSync(${JSON.stringify(path)});const s=JSON.parse(db.prepare('SELECT payload FROM traversal WHERE id=1').get().payload);delete s.recoveryPending;db.prepare('UPDATE traversal SET payload=?').run(JSON.stringify(s));db.close();process.exit(0)`;
+    assert.equal(spawnSync(process.execPath, ['--input-type=module', '-e', child], { encoding: 'utf8' }).status, 0);
+    const recovered = DurableState.open(path); assert.equal(recovered.readTraversal().recoveryPending, true); recovered.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('unresolved crash accounting blocks admission and dispatch', () => {
+  let state = createTraversal(activeIntervalGeometry, { cells: 3, submissions: 3, activeTime: 100 });
+  state = { ...state, queue: ['0,0'], recoveryPending: true };
+  assert.throws(() => admitNextCell(state), /recovery/i);
+  state = { ...state, cells: { '0,0': { outcome: 'running' } } };
+  state = { ...state, attempts: [{ id: 'a', workId: 'work:0,0', cellKey: '0,0', status: 'reserved' }], submissions: 1 };
+  assert.throws(() => dispatchSubmission(state, '0,0'), /recovery/i);
+});
+
+test('ordinary traversal writes cannot overwrite unmarked recovery-pending checkpoints', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'time-unit-')); const path = join(dir, 'state.db');
+  try {
+    const d = DurableState.open(path);
+    const marked = createTraversal(activeIntervalGeometry, { cells: 1, submissions: 1, activeTime: 10 });
+    d.writeTraversal(marked);
+    const legacy = { ...marked, timeUnit: undefined, recoveryPending: true };
+    const raw = new DatabaseSync(path);
+    raw.prepare('UPDATE traversal SET payload=?').run(JSON.stringify(legacy));
+    raw.close();
+    assert.throws(() => d.writeTraversal(marked), /unmarked/);
+    const check = new DatabaseSync(path);
+    const unchanged = JSON.parse(check.prepare('SELECT payload FROM traversal').get().payload);
+    check.close();
+    assert.equal(unchanged.timeUnit, undefined);
+    assert.equal(unchanged.recoveryPending, true);
+    assert.throws(() => d.transitionTraversal(() => marked), /unmarked/);
+    d.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('serialized traversal writes and transitions must retain validated time marker', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'time-unit-')); const path = join(dir, 'state.db');
+  try {
+    const d = DurableState.open(path);
+    const marked = createTraversal(activeIntervalGeometry, { cells: 1, submissions: 1, activeTime: 10 });
+    const adversarial = { ...marked, toJSON() { return { ...marked, timeUnit: undefined }; } };
+    assert.throws(() => d.writeTraversal(adversarial), /unmarked/);
+    d.writeTraversal(marked);
+    assert.throws(() => d.transitionTraversal(() => ({ ...marked, toJSON() { return { ...marked, timeUnit: undefined }; } })), /unmarked/);
+    assert.equal(d.readTraversal().timeUnit, 'milliseconds');
+    d.close();
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

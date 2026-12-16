@@ -1,111 +1,282 @@
 import type { DurableState } from './durable-state.js';
-import { admitNextCell, applyDiscoveryResult, authorizeSafeRetry, authorizeSafeRetryReservation, dispatchSubmission, confirmNoSend, markUncertain, observeKnownId, reserveSubmission, retryKnownIdObservation, type DiscoveryResult, type TraversalState } from './traversal.js';
+import {
+  admitNextCell,
+  applyDiscoveryResult,
+  authorizeSafeRetry,
+  authorizeSafeRetryReservation,
+  confirmNoSend,
+  dispatchSubmission,
+  markUncertain,
+  observeKnownId,
+  reserveSubmission,
+  retryKnownIdObservation,
+  type DiscoveryResult,
+  type TraversalState,
+} from './traversal.js';
 
 export type SyntheticSend = (workId: string) => { id: string };
 export type SyntheticObserve = (id: string) => { result: DiscoveryResult; elapsed: number };
 
 export type DurableStopReason = 'active-time-limit' | 'recovery-pending';
+
 export class DurableStopError extends Error {
-  constructor(readonly reason: DurableStopReason, message: string) {
+  constructor(
+    readonly reason: DurableStopReason,
+    message: string,
+  ) {
     super(message);
     this.name = 'DurableStopError';
   }
 }
 
-function readDetailElapsed(observed: unknown): number | undefined {
+function readObservationElapsed(observed: unknown): number | undefined {
   try {
     if (typeof observed !== 'object' || observed === null) return undefined;
     const elapsed = (observed as { elapsed?: unknown }).elapsed;
-    return typeof elapsed === 'number' && Number.isFinite(elapsed) && elapsed >= 0 ? elapsed : undefined;
+    return typeof elapsed === 'number' && Number.isFinite(elapsed) && elapsed >= 0
+      ? elapsed
+      : undefined;
   } catch {
     return undefined;
   }
 }
 
-export type DurableRetryPolicy = { observationCeiling: number; knownSafeObservationError: (error: unknown) => boolean; observationTimeoutMs?: number; submissionCeiling?: number; knownSafeSubmissionError?: (error: unknown) => boolean; retryBaseDelayMs?: number; retryMaxDelayMs?: number; wait?: (milliseconds: number) => void };
+export type DurableRetryPolicy = {
+  observationCeiling: number;
+  knownSafeObservationError: (error: unknown) => boolean;
+  submissionCeiling?: number;
+  knownSafeSubmissionError?: (error: unknown) => boolean;
+  retryBaseDelayMs?: number;
+  retryMaxDelayMs?: number;
+  wait?: (milliseconds: number) => void;
+};
+
 function retryDelay(policy: DurableRetryPolicy | undefined, ordinal: number): number {
   const base = policy?.retryBaseDelayMs ?? 0;
   const cap = policy?.retryMaxDelayMs ?? base;
-  if (!Number.isSafeInteger(base) || base < 0 || !Number.isSafeInteger(cap) || cap < 0) throw new Error('Invalid retry delay bounds');
+  if (!Number.isSafeInteger(base) || base < 0 || !Number.isSafeInteger(cap) || cap < 0) {
+    throw new Error('Invalid retry delay bounds');
+  }
   if (base === 0 || cap === 0) return 0;
   return Math.min(cap, base * 2 ** Math.max(0, ordinal - 1));
 }
+
 function waitForRetry(policy: DurableRetryPolicy | undefined, delay: number): void {
-  if (delay > 0) (policy?.wait ?? (milliseconds => { const end = Date.now() + milliseconds; while (Date.now() < end) {} }))(delay);
+  if (delay <= 0) return;
+  const waiter =
+    policy?.wait ??
+    (milliseconds => {
+      const end = Date.now() + milliseconds;
+      while (Date.now() < end) {}
+    });
+  waiter(delay);
 }
-export type DurableDiscoveryBoundary = 'dequeued' | 'retry-authorized' | 'resend-approved' | 'reserved' | 'dispatched' | 'sent' | 'id-persisted' | 'observing' | 'observed' | 'committed';
+
+export type DurableDiscoveryBoundary =
+  | 'dequeued'
+  | 'retry-authorized'
+  | 'reserved'
+  | 'dispatched'
+  | 'sent'
+  | 'id-persisted'
+  | 'observing'
+  | 'observed'
+  | 'committed';
+
 let boundaryHook: ((boundary: DurableDiscoveryBoundary) => void) | undefined;
+
 /** Test-only crash injection seam; unset during normal crawler execution. */
-export function setDurableDiscoveryBoundaryHookForTest(hook: ((boundary: DurableDiscoveryBoundary) => void) | undefined): void { boundaryHook = hook; }
+export function setDurableDiscoveryBoundaryHookForTest(
+  hook: ((boundary: DurableDiscoveryBoundary) => void) | undefined,
+): void {
+  boundaryHook = hook;
+}
 
 /** Reserve before send; known IDs are re-observed on restart without another submission. */
-function executeDurableDiscoveryImpl(state: DurableState, send: SyntheticSend, observe: SyntheticObserve, uncertaintyScope: 'isolated' | 'global', retryPolicy: DurableRetryPolicy | undefined, reservedRetryId?: string, targetKey?: string, settle?: (change?: (value: TraversalState) => TraversalState) => void): TraversalState {
+function executeDurableDiscoveryImpl(
+  state: DurableState,
+  send: SyntheticSend,
+  observe: SyntheticObserve,
+  uncertaintyScope: 'isolated' | 'global',
+  retryPolicy: DurableRetryPolicy | undefined,
+  reservedRetryId?: string,
+  settle?: (change?: (value: TraversalState) => TraversalState) => void,
+): TraversalState {
   let current = state.readTraversal();
-  if (current.recoveryPending) throw new DurableStopError('recovery-pending', 'Recovery accounting is unresolved');
-  if (current.paused || current.cancelled) throw new Error(current.paused ? 'Traversal is paused' : 'Traversal is cancelled');
-  if (current.gaps.some(gap => gap.scope === 'global' && gap.status !== 'resolved' && gap.status !== 'skipped') || current.detailGaps?.some(gap => gap.status === 'unresolved') || current.detailWork?.some(work => ['reserved', 'dispatched', 'uncertain'].includes(work.status) && !work.attempts.at(-1)?.knownId)) throw new Error('Global uncertainty blocks new discovery work');
-  let running = targetKey ?? Object.entries(current.cells).find(([, cell]) => cell.outcome === 'running')?.[0];
+  if (current.recoveryPending) {
+    throw new DurableStopError('recovery-pending', 'Recovery accounting is unresolved');
+  }
+  if (current.paused || current.cancelled) {
+    throw new Error(current.paused ? 'Traversal is paused' : 'Traversal is cancelled');
+  }
+  const hasGlobalUncertainty =
+    current.gaps.some(
+      gap => gap.scope === 'global' && gap.status !== 'resolved' && gap.status !== 'skipped',
+    ) ||
+    current.detailGaps?.some(gap => gap.status === 'unresolved') ||
+    current.detailWork?.some(
+      work =>
+        ['reserved', 'dispatched', 'uncertain'].includes(work.status) &&
+        !work.attempts.at(-1)?.knownId,
+    );
+  if (hasGlobalUncertainty) {
+    throw new Error('Global uncertainty blocks new discovery work');
+  }
+
+  let running = Object.entries(current.cells).find(([, cell]) => cell.outcome === 'running')?.[0];
   const latestAttempt = current.attempts.at(-1);
   const latestUncertain = latestAttempt?.status === 'uncertain' ? latestAttempt : undefined;
-  const latestAttemptByCell = new Map<string, typeof current.attempts[number]>();
-  for (const item of current.attempts) latestAttemptByCell.set(item.cellKey, item);
-  const currentAttempts = current.attempts.filter(item => latestAttemptByCell.get(item.cellKey) === item);
-  const recoverable = currentAttempts.findLast(item => ['uncertain', 'dispatched', 'observing'].includes(item.status) && item.knownId)
-    ?? (latestUncertain && !latestUncertain.knownId && latestUncertain.safeRetryAuthorization ? latestUncertain : undefined);
-  if (!targetKey && recoverable && !current.paused && (current.activeTime >= current.limits.activeTime || current.submissions >= current.limits.submissions || (!running && current.queue.length === 0) || (running && !current.attempts.some(item => item.cellKey === running && ['reserved', 'dispatched', 'observing'].includes(item.status))))) {
+  const latestAttemptByCell = new Map<string, (typeof current.attempts)[number]>();
+  for (const item of current.attempts) {
+    latestAttemptByCell.set(item.cellKey, item);
+  }
+  const currentAttempts = current.attempts.filter(
+    item => latestAttemptByCell.get(item.cellKey) === item,
+  );
+  const recoverable =
+    currentAttempts.findLast(
+      item => ['uncertain', 'dispatched', 'observing'].includes(item.status) && item.knownId,
+    ) ??
+    (latestUncertain && !latestUncertain.knownId && latestUncertain.safeRetryAuthorization
+      ? latestUncertain
+      : undefined);
+
+  if (
+    recoverable &&
+    !current.paused &&
+    (current.activeTime >= current.limits.activeTime ||
+      current.submissions >= current.limits.submissions ||
+      (!running && current.queue.length === 0) ||
+      (running &&
+        !current.attempts.some(
+          item =>
+            item.cellKey === running &&
+            ['reserved', 'dispatched', 'observing'].includes(item.status),
+        )))
+  ) {
     const previousRunning = running;
     running = recoverable.cellKey;
-    state.transitionTraversal(value => ({ ...value, queue: previousRunning && previousRunning !== running ? [previousRunning, ...value.queue.filter(key => key !== previousRunning && key !== running)] : value.queue.filter(key => key !== running), cells: { ...value.cells, ...(previousRunning && previousRunning !== running ? { [previousRunning]: { outcome: 'queued' as const } } : {}), [running!]: { outcome: 'running' } } }));
+    state.transitionTraversal(value => ({
+      ...value,
+      queue:
+        previousRunning && previousRunning !== running
+          ? [previousRunning, ...value.queue.filter(key => key !== previousRunning && key !== running)]
+          : value.queue.filter(key => key !== running),
+      cells: {
+        ...value.cells,
+        ...(previousRunning && previousRunning !== running
+          ? { [previousRunning]: { outcome: 'queued' as const } }
+          : {}),
+        [running!]: { outcome: 'running' },
+      },
+    }));
     current = state.readTraversal();
   }
+
   if (!running && current.queue.length === 0) {
     throw new Error('No recoverable discovery work');
   }
+
   if (!running) {
     settle?.();
     current = state.readTraversal();
-    if (current.activeTime >= current.limits.activeTime) throw new DurableStopError('active-time-limit', 'Active-time limit reached before cell admission');
+    if (current.activeTime >= current.limits.activeTime) {
+      throw new DurableStopError('active-time-limit', 'Active-time limit reached before cell admission');
+    }
     state.transitionTraversal(value => admitNextCell(value));
     boundaryHook?.('dequeued');
     settle?.();
     current = state.readTraversal();
-    if (current.activeTime >= current.limits.activeTime) throw new DurableStopError('active-time-limit', 'Active-time limit reached after cell dequeue');
+    if (current.activeTime >= current.limits.activeTime) {
+      throw new DurableStopError('active-time-limit', 'Active-time limit reached after cell dequeue');
+    }
     running = Object.entries(current.cells).find(([, cell]) => cell.outcome === 'running')![0];
   }
+
   const latestForCell = current.attempts.findLast(item => item.cellKey === running);
-  if (latestForCell?.status === 'uncertain' && !latestForCell.knownId && latestForCell.safeRetryAuthorization) {
+  if (
+    latestForCell?.status === 'uncertain' &&
+    !latestForCell.knownId &&
+    latestForCell.safeRetryAuthorization
+  ) {
     const auth = latestForCell.safeRetryAuthorization;
     waitForRetry(retryPolicy, auth.delayMs ?? 0);
     settle?.();
-    if (state.readTraversal().activeTime >= state.readTraversal().limits.activeTime) throw new DurableStopError('active-time-limit', 'Active-time limit reached before retry reservation');
-    state.transitionTraversal(value => authorizeSafeRetryReservation(value, running!, auth.ordinal, auth.ceiling));
-    return executeDurableDiscoveryImpl(state, send, observe, uncertaintyScope, retryPolicy, state.readTraversal().attempts.at(-1)!.id, undefined, settle);
+    if (state.readTraversal().activeTime >= state.readTraversal().limits.activeTime) {
+      throw new DurableStopError(
+        'active-time-limit',
+        'Active-time limit reached before retry reservation',
+      );
+    }
+    state.transitionTraversal(value =>
+      authorizeSafeRetryReservation(value, running!, auth.ordinal, auth.ceiling),
+    );
+    return executeDurableDiscoveryImpl(
+      state,
+      send,
+      observe,
+      uncertaintyScope,
+      retryPolicy,
+      state.readTraversal().attempts.at(-1)!.id,
+      settle,
+    );
   }
   if (latestForCell?.status === 'uncertain' && !latestForCell.knownId) {
     throw new Error('Dispatched attempt has unknown outcome; refusing resend');
   }
   if (latestForCell?.status === 'uncertain' && latestForCell.knownId) {
     running = latestForCell.cellKey;
-    state.transitionTraversal(value => ({ ...value, cells: { ...value.cells, [running!]: { outcome: 'running' } } }));
+    state.transitionTraversal(value => ({
+      ...value,
+      cells: { ...value.cells, [running!]: { outcome: 'running' } },
+    }));
     current = state.readTraversal();
   }
+
   let reservedThisInvocation = false;
-  if (!current.attempts.some(item => item.cellKey === running && ['reserved', 'dispatched', 'observing', 'observed', 'uncertain'].includes(item.status))) {
+  if (
+    !current.attempts.some(
+      item =>
+        item.cellKey === running &&
+        ['reserved', 'dispatched', 'observing', 'observed', 'uncertain'].includes(item.status),
+    )
+  ) {
     settle?.();
-    if (state.readTraversal().activeTime >= state.readTraversal().limits.activeTime) throw new DurableStopError('active-time-limit', 'Active-time limit reached before reservation');
+    if (state.readTraversal().activeTime >= state.readTraversal().limits.activeTime) {
+      throw new DurableStopError('active-time-limit', 'Active-time limit reached before reservation');
+    }
     state.transitionTraversal(value => reserveSubmission(value, running!));
     reservedThisInvocation = true;
     boundaryHook?.('reserved');
     current = state.readTraversal();
     running = Object.entries(current.cells).find(([, cell]) => cell.outcome === 'running')![0];
   }
-  let attempt = current.attempts.findLast(item => item.cellKey === running && ['reserved', 'dispatched', 'observing', 'observed', 'uncertain'].includes(item.status));
+
+  let attempt = current.attempts.findLast(
+    item =>
+      item.cellKey === running &&
+      ['reserved', 'dispatched', 'observing', 'observed', 'uncertain'].includes(item.status),
+  );
   if (!attempt) throw new Error('Running cell has no recoverable attempt');
-  const freshlyReserved = attempt.status === 'reserved' && (reservedThisInvocation || attempt.id === reservedRetryId);
+
+  const freshlyReserved =
+    attempt.status === 'reserved' && (reservedThisInvocation || attempt.id === reservedRetryId);
   if (attempt.status === 'reserved' && !reservedThisInvocation && attempt.id !== reservedRetryId) {
-    state.transitionTraversal(value => ({ ...value, attempts: value.attempts.map(item => item.id === attempt!.id ? { ...item, status: 'uncertain' } : item), cells: { ...value.cells, [running!]: { outcome: 'parked' } }, gaps: [...value.gaps, { cellKey: running!, cause: 'uncertain', scope: uncertaintyScope, status: 'unresolved' }], paused: value.paused || uncertaintyScope === 'global' }));
+    state.transitionTraversal(value => ({
+      ...value,
+      attempts: value.attempts.map(item =>
+        item.id === attempt!.id ? { ...item, status: 'uncertain' } : item,
+      ),
+      cells: { ...value.cells, [running!]: { outcome: 'parked' } },
+      gaps: [
+        ...value.gaps,
+        { cellKey: running!, cause: 'uncertain', scope: uncertaintyScope, status: 'unresolved' },
+      ],
+      paused: value.paused || uncertaintyScope === 'global',
+    }));
     throw new Error('Persisted reservation has unknown outcome; refusing send');
   }
+
   if (freshlyReserved) {
     settle?.();
     if (state.readTraversal().activeTime >= state.readTraversal().limits.activeTime) {
@@ -126,95 +297,234 @@ function executeDurableDiscoveryImpl(state: DurableState, send: SyntheticSend, o
     }
     attempt = current.attempts.findLast(item => item.cellKey === running)!;
   }
+
   if (!attempt.knownId && attempt.status === 'dispatched' && !freshlyReserved) {
     state.transitionTraversal(value => markUncertain(value, running!, uncertaintyScope));
     throw new Error('Dispatched attempt has unknown outcome; refusing resend');
   }
+
   if (!attempt.knownId) {
-    if (!freshlyReserved || attempt.status !== 'dispatched') throw new Error('Send requires a freshly reserved and dispatched attempt');
+    if (!freshlyReserved || attempt.status !== 'dispatched') {
+      throw new Error('Send requires a freshly reserved and dispatched attempt');
+    }
     let response: { id: string };
-    try { response = send(attempt.workId); }
-    catch (error) {
-      const priorAttempt = state.readTraversal().attempts.findLast(item => item.cellKey === running && (item.submissionRetryCeiling !== undefined || (item.submissionRetryOrdinal !== undefined && item.retryCeiling !== undefined)));
-      const priorSubmissionCeiling = priorAttempt?.submissionRetryCeiling ?? (priorAttempt?.submissionRetryOrdinal !== undefined ? priorAttempt.retryCeiling : undefined);
+    try {
+      response = send(attempt.workId);
+    } catch (error) {
+      const priorAttempt = state
+        .readTraversal()
+        .attempts.findLast(
+          item =>
+            item.cellKey === running &&
+            (item.submissionRetryCeiling !== undefined ||
+              (item.submissionRetryOrdinal !== undefined && item.retryCeiling !== undefined)),
+        );
+      const priorSubmissionCeiling =
+        priorAttempt?.submissionRetryCeiling ??
+        (priorAttempt?.submissionRetryOrdinal !== undefined ? priorAttempt.retryCeiling : undefined);
       const submissionCeiling = priorSubmissionCeiling ?? retryPolicy?.submissionCeiling ?? 0;
-      if (retryPolicy?.knownSafeSubmissionError?.(error) && (attempt.submissionRetryOrdinal ?? 0) < submissionCeiling && state.readTraversal().submissions < state.readTraversal().limits.submissions) {
+      if (
+        retryPolicy?.knownSafeSubmissionError?.(error) &&
+        (attempt.submissionRetryOrdinal ?? 0) < submissionCeiling &&
+        state.readTraversal().submissions < state.readTraversal().limits.submissions
+      ) {
         const retryOrdinal = (attempt.submissionRetryOrdinal ?? 0) + 1;
         state.transitionTraversal(value => {
-          const uncertain = { ...value, attempts: value.attempts.map(item => item.id === attempt!.id ? { ...item, status: 'uncertain' as const } : item), gaps: [...value.gaps, { cellKey: running!, cause: 'failed' as const, scope: 'isolated' as const, status: 'unresolved' as const }] };
-          return authorizeSafeRetry(uncertain, running!, retryOrdinal, submissionCeiling, retryDelay(retryPolicy, retryOrdinal));
+          const uncertain = {
+            ...value,
+            attempts: value.attempts.map(item =>
+              item.id === attempt!.id ? { ...item, status: 'uncertain' as const } : item,
+            ),
+            gaps: [
+              ...value.gaps,
+              { cellKey: running!, cause: 'failed' as const, scope: 'isolated' as const, status: 'unresolved' as const },
+            ],
+          };
+          return authorizeSafeRetry(
+            uncertain,
+            running!,
+            retryOrdinal,
+            submissionCeiling,
+            retryDelay(retryPolicy, retryOrdinal),
+          );
         });
         boundaryHook?.('retry-authorized');
-        return executeDurableDiscoveryImpl(state, send, observe, uncertaintyScope, retryPolicy, state.readTraversal().attempts.at(-1)!.id, undefined, settle);
+        return executeDurableDiscoveryImpl(
+          state,
+          send,
+          observe,
+          uncertaintyScope,
+          retryPolicy,
+          state.readTraversal().attempts.at(-1)!.id,
+          settle,
+        );
       }
       state.transitionTraversal(value => markUncertain(value, running!, uncertaintyScope));
       throw error;
     }
-      boundaryHook?.('sent');
+    boundaryHook?.('sent');
     settle?.();
     if (!response.id) {
       state.transitionTraversal(value => markUncertain(value, running!, uncertaintyScope));
       throw new Error('Synthetic send returned no durable ID');
     }
-    state.transitionTraversal(value => ({ ...value, attempts: value.attempts.map(item => item.id === attempt!.id ? { ...item, knownId: response.id } : item) }));
+    state.transitionTraversal(value => ({
+      ...value,
+      attempts: value.attempts.map(item =>
+        item.id === attempt!.id ? { ...item, knownId: response.id } : item,
+      ),
+    }));
     boundaryHook?.('id-persisted');
   }
+
   const id = state.readTraversal().attempts.find(item => item.id === attempt!.id)!.knownId!;
   let response: { result: DiscoveryResult; elapsed: number };
-  state.transitionTraversal(value => ({ ...value, attempts: value.attempts.map(item => item.id === attempt!.id ? { ...item, status: 'observing' } : item) }));
+  state.transitionTraversal(value => ({
+    ...value,
+    attempts: value.attempts.map(item =>
+      item.id === attempt!.id ? { ...item, status: 'observing' } : item,
+    ),
+  }));
   boundaryHook?.('observing');
-  const pending = state.readTraversal().attempts.find(item => item.id === attempt!.id)!.observationRetryPendingDelayMs;
+
+  const pending = state
+    .readTraversal()
+    .attempts.find(item => item.id === attempt!.id)!.observationRetryPendingDelayMs;
   if (pending !== undefined) {
     waitForRetry(retryPolicy, pending);
-    state.transitionTraversal(value => ({ ...value, attempts: value.attempts.map(item => { if (item.id !== attempt!.id) return item; const { observationRetryPendingDelayMs: _, ...rest } = item; return rest; }) }));
+    state.transitionTraversal(value => ({
+      ...value,
+      attempts: value.attempts.map(item => {
+        if (item.id !== attempt!.id) return item;
+        const { observationRetryPendingDelayMs: _, ...rest } = item;
+        return rest;
+      }),
+    }));
   }
-  try { response = observe(id); }
-  catch (error) {
+
+  try {
+    response = observe(id);
+  } catch (error) {
     if (!retryPolicy?.knownSafeObservationError(error)) {
       state.transitionTraversal(value => markUncertain(value, running!, uncertaintyScope, id));
       throw error;
     }
-    const legacyObservationCeiling = (attempt.submissionRetryOrdinal === undefined || attempt.submissionRetryCeiling !== undefined) && attempt.retryOrdinal !== undefined ? attempt.retryCeiling : undefined;
-    const storedCeiling = attempt.observationRetryCeiling ?? legacyObservationCeiling ?? (attempt.submissionRetryOrdinal !== undefined && attempt.submissionRetryCeiling === undefined && attempt.retryCeiling !== undefined ? 0 : attempt.retryOrdinal === undefined ? retryPolicy.observationCeiling : 0);
+    const legacyObservationCeiling =
+      (attempt.submissionRetryOrdinal === undefined ||
+        attempt.submissionRetryCeiling !== undefined) &&
+      attempt.retryOrdinal !== undefined
+        ? attempt.retryCeiling
+        : undefined;
+    const storedCeiling =
+      attempt.observationRetryCeiling ??
+      legacyObservationCeiling ??
+      (attempt.submissionRetryOrdinal !== undefined &&
+      attempt.submissionRetryCeiling === undefined &&
+      attempt.retryCeiling !== undefined
+        ? 0
+        : attempt.retryOrdinal === undefined
+          ? retryPolicy.observationCeiling
+          : 0);
     if (legacyObservationCeiling !== undefined && (attempt.retryOrdinal ?? 0) < legacyObservationCeiling) {
-      state.transitionTraversal(value => ({ ...value, attempts: value.attempts.map(item => { if (item.id !== attempt!.id) return item; const { retryCeiling: _, ...rest } = item; return { ...rest, observationRetryCeiling: legacyObservationCeiling }; }) }));
+      state.transitionTraversal(value => ({
+        ...value,
+        attempts: value.attempts.map(item => {
+          if (item.id !== attempt!.id) return item;
+          const { retryCeiling: _, ...rest } = item;
+          return { ...rest, observationRetryCeiling: legacyObservationCeiling };
+        }),
+      }));
     }
     if ((state.readTraversal().attempts.find(item => item.id === attempt!.id)!.retryOrdinal ?? 0) >= storedCeiling) {
-      state.transitionTraversal(value => markUncertain({ ...value, attempts: value.attempts.map(item => item.id === attempt!.id && item.retryCeiling === undefined ? { ...item, observationRetryCeiling: storedCeiling } : item) }, running!, uncertaintyScope, id));
+      state.transitionTraversal(value =>
+        markUncertain(
+          {
+            ...value,
+            attempts: value.attempts.map(item =>
+              item.id === attempt!.id && item.retryCeiling === undefined
+                ? { ...item, observationRetryCeiling: storedCeiling }
+                : item,
+            ),
+          },
+          running!,
+          uncertaintyScope,
+          id,
+        ),
+      );
       throw error;
     }
     while (true) {
-      const ordinal = (state.readTraversal().attempts.find(item => item.id === attempt!.id)!.retryOrdinal ?? 0) + 1;
+      const ordinal =
+        (state.readTraversal().attempts.find(item => item.id === attempt!.id)!.retryOrdinal ?? 0) +
+        1;
       const delay = retryDelay(retryPolicy, ordinal);
-      state.transitionTraversal(value => { const next = retryKnownIdObservation(value, running!, storedCeiling); return { ...next, attempts: next.attempts.map(item => item.id === attempt!.id ? { ...item, observationRetryPendingDelayMs: delay } : item) }; });
+      state.transitionTraversal(value => {
+        const next = retryKnownIdObservation(value, running!, storedCeiling);
+        return {
+          ...next,
+          attempts: next.attempts.map(item =>
+            item.id === attempt!.id ? { ...item, observationRetryPendingDelayMs: delay } : item,
+          ),
+        };
+      });
       waitForRetry(retryPolicy, delay);
       settle?.();
-      state.transitionTraversal(value => ({ ...value, attempts: value.attempts.map(item => { if (item.id !== attempt!.id) return item; const { observationRetryPendingDelayMs: _, ...rest } = item; return rest; }) }));
-      try { response = observe(id); break; }
-      catch (retryError) {
-        if ((state.readTraversal().attempts.find(item => item.id === attempt!.id)!.retryOrdinal ?? 0) >= storedCeiling || !retryPolicy.knownSafeObservationError(retryError)) {
+      state.transitionTraversal(value => ({
+        ...value,
+        attempts: value.attempts.map(item => {
+          if (item.id !== attempt!.id) return item;
+          const { observationRetryPendingDelayMs: _, ...rest } = item;
+          return rest;
+        }),
+      }));
+      try {
+        response = observe(id);
+        break;
+      } catch (retryError) {
+        if (
+          (state.readTraversal().attempts.find(item => item.id === attempt!.id)!.retryOrdinal ??
+            0) >= storedCeiling ||
+          !retryPolicy.knownSafeObservationError(retryError)
+        ) {
           state.transitionTraversal(value => markUncertain(value, running!, uncertaintyScope, id));
           throw retryError;
         }
       }
     }
   }
-  const elapsed = readDetailElapsed(response);
+
+  const elapsed = readObservationElapsed(response);
   if (elapsed === undefined) {
     state.transitionTraversal(value => markUncertain(value, running!, uncertaintyScope, id));
     throw new Error('Invalid observation time');
   }
   boundaryHook?.('observed');
-  settle!(value => applyDiscoveryResult(observeKnownId(value, running!, id, 0), running!, response.result));
+  settle!(value =>
+    applyDiscoveryResult(observeKnownId(value, running!, id, 0), running!, response.result),
+  );
   boundaryHook?.('committed');
   return state.readTraversal();
 }
 
-function executeTimed(state: DurableState, operation: (settle: (change?: (value: TraversalState) => TraversalState) => void) => TraversalState, clock: { monotonicNow: () => number }): TraversalState {
+function executeTimed(
+  state: DurableState,
+  operation: (settle: (change?: (value: TraversalState) => TraversalState) => void) => TraversalState,
+  clock: { monotonicNow: () => number },
+): TraversalState {
   const current = state.readTraversal();
   if (current.recoveryPending) throw new Error('Recovery accounting is unresolved');
-  const hasRecoverableKnownId = current.attempts.some(item => ['uncertain', 'dispatched', 'observing'].includes(item.status) && item.knownId);
-  if (current.paused || current.cancelled || (!current.queue.length && !Object.values(current.cells).some(cell => cell.outcome === 'running') && !hasRecoverableKnownId)) return operation(() => {});
+  const hasRecoverableKnownId = current.attempts.some(
+    item => ['uncertain', 'dispatched', 'observing'].includes(item.status) && item.knownId,
+  );
+  if (
+    current.paused ||
+    current.cancelled ||
+    (!current.queue.length &&
+      !Object.values(current.cells).some(cell => cell.outcome === 'running') &&
+      !hasRecoverableKnownId)
+  ) {
+    return operation(() => {});
+  }
   state.beginActiveInterval();
   let last = clock.monotonicNow();
   if (!Number.isFinite(last)) throw new Error('Invalid monotonic clock sample');
@@ -253,10 +563,44 @@ function executeTimed(state: DurableState, operation: (settle: (change?: (value:
   }
 }
 
-export function executeDurableDiscovery(state: DurableState, send: SyntheticSend, observe: SyntheticObserve, uncertaintyScope: 'isolated' | 'global' = 'global', retryPolicy?: DurableRetryPolicy, clock: { monotonicNow: () => number } = { monotonicNow: () => Number(process.hrtime.bigint()) / 1_000_000 }): TraversalState {
+export function executeDurableDiscovery(
+  state: DurableState,
+  send: SyntheticSend,
+  observe: SyntheticObserve,
+  uncertaintyScope: 'isolated' | 'global' = 'global',
+  retryPolicy?: DurableRetryPolicy,
+  clock: { monotonicNow: () => number } = {
+    monotonicNow: () => Number(process.hrtime.bigint()) / 1_000_000,
+  },
+): TraversalState {
   const current = state.readTraversal();
-  if (current.recoveryPending) throw new DurableStopError('recovery-pending', 'Recovery accounting is unresolved');
-  const hasRecoverableKnownId = current.attempts.some(item => ['uncertain', 'dispatched', 'observing'].includes(item.status) && item.knownId);
-  if (current.paused || current.cancelled || (!current.queue.length && !Object.values(current.cells).some(cell => cell.outcome === 'running') && !hasRecoverableKnownId)) return executeDurableDiscoveryImpl(state, send, observe, uncertaintyScope, retryPolicy);
-  return executeTimed(state, settle => executeDurableDiscoveryImpl(state, send, observe, uncertaintyScope, retryPolicy, undefined, undefined, settle), clock);
+  if (current.recoveryPending) {
+    throw new DurableStopError('recovery-pending', 'Recovery accounting is unresolved');
+  }
+  const hasRecoverableKnownId = current.attempts.some(
+    item => ['uncertain', 'dispatched', 'observing'].includes(item.status) && item.knownId,
+  );
+  if (
+    current.paused ||
+    current.cancelled ||
+    (!current.queue.length &&
+      !Object.values(current.cells).some(cell => cell.outcome === 'running') &&
+      !hasRecoverableKnownId)
+  ) {
+    return executeDurableDiscoveryImpl(state, send, observe, uncertaintyScope, retryPolicy);
+  }
+  return executeTimed(
+    state,
+    settle =>
+      executeDurableDiscoveryImpl(
+        state,
+        send,
+        observe,
+        uncertaintyScope,
+        retryPolicy,
+        undefined,
+        settle,
+      ),
+    clock,
+  );
 }
