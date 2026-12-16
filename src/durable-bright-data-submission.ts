@@ -189,7 +189,8 @@ export async function submitDurableBrightData(state: DurableState, transport: Pi
   if (unresolvedSubmissionBlock(current)) throw new Error('Submission is blocked');
   if (current.recoveryPending || current.paused || current.cancelled || current.activeInterval) throw new Error('Traversal is not available for submission');
   if (current.gaps.some(g => g.scope === 'global' && g.status !== 'resolved' && g.status !== 'skipped') || current.detailGaps?.some(g => g.status === 'unresolved') || current.detailWork?.some(w => ['reserved', 'dispatched', 'uncertain'].includes(w.status) && !w.attempts.at(-1)?.knownId)) throw new Error('Global uncertainty blocks submission');
-  const started = performance.now();
+  const started = clock.monotonicNow();
+  if (!Number.isFinite(started)) throw new Error('Invalid monotonic clock sample');
   state.transitionTraversal(s => ({ ...s, activeInterval: true }));
   try {
   let key = Object.entries(current.cells).find(([, cell]) => cell.outcome === 'running')?.[0];
@@ -241,7 +242,8 @@ export async function submitDurableBrightData(state: DurableState, transport: Pi
     throw error;
   }
   } finally {
-    const elapsed = Math.max(0, performance.now() - started);
+    const now = clock.monotonicNow();
+    const elapsed = Number.isFinite(now) && now >= started ? now - started : 0;
     state.transitionTraversal(s => ({ ...s, activeTime: s.activeTime + elapsed, activeInterval: false }));
   }
 }

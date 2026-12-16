@@ -155,3 +155,21 @@ test('prior clean cap-hit partial gap on another cell does not block stopped-ID 
   assert.equal(state.readTraversal().candidates.length, 2);
  } finally { state?.close(); rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('submitDurableBrightData debits activeTime from injected monotonic clock', async () => {
+ const dir = mkdtempSync(join(tmpdir(), 'submit-clock-')); const path = join(dir, 'state.db'); let state;
+ try {
+  DurableState.createBound(path, binding, createTraversal({ seed: { latitude: 51, longitude: -1 }, spacing: 1000, area: { type: 'radius', radius: 2000 } }, { cells: 1, submissions: 1, activeTime: 1000 }));
+  state = DurableState.openBound(path, binding);
+  let now = 100;
+  await submitDurableBrightData(state, {
+   submit: async () => {
+    await new Promise(resolve => setTimeout(resolve, 30));
+    now = 105;
+    return { status: 202, body: { snapshot_id: 'clock-id' } };
+   },
+  }, bounds(), { monotonicNow: () => now });
+  assert.equal(state.readTraversal().activeTime, 5);
+  assert.equal(state.readTraversal().attempts[0].knownId, 'clock-id');
+ } finally { state?.close(); rmSync(dir, { recursive: true, force: true }); }
+});

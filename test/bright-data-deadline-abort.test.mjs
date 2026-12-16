@@ -10,7 +10,10 @@ import { createBrightDataHttpCandidate } from '../dist/bright-data-http-candidat
 
 const binding = { version: 2, mode: 'bright-data', keyword: 'pizza', country: 'GB', zoom: 14, limitPerInput: 10 };
 for (const stage of ['submit', 'observe', 'retrieve']) for (const cutoff of ['active', 'request']) {
- test(`${stage} aborts local fetch at ${cutoff} deadline and isolates late response`, async () => {
+ test(`${stage} aborts local fetch at ${cutoff} deadline and isolates late response`, async t => {
+  // Freeze wall time so pre-stage SQLite writes cannot expire activeUntil before dispatch;
+  // real setTimeout timers still enforce the 50ms abort deadline once dispatched.
+  t.mock.timers.enable({ apis: ['Date'], now: 100000 });
   const dir = mkdtempSync(join(tmpdir(), 'deadline-')); const path = join(dir, 'state.db');
   let state;
   try {
@@ -24,7 +27,7 @@ for (const stage of ['submit', 'observe', 'retrieve']) for (const cutoff of ['ac
     return new Response(JSON.stringify(kind === 'submit' ? { snapshot_id: 'id' } : kind === 'observe' ? { status: 'ready' } : [{ name: 'Synthetic', place_id: 'p' }]), { status: kind === 'submit' ? 202 : 200 });
    });
    const now = Date.now();
-   await runSyntheticBrightData(state, transport, { requestMilliseconds: cutoff === 'request' ? 50 : 1000, activeUntil: now + (cutoff === 'active' ? 50 : 3000), observationDeadline: now + 3000, maxObservations: 1 });
+   await runSyntheticBrightData(state, transport, { requestMilliseconds: cutoff === 'request' ? 50 : 1000, activeUntil: now + (cutoff === 'active' ? 50 : 3000), observationDeadline: now + 3000, maxObservations: 1 }, { monotonicNow: () => 0 });
    assert.ok(signal, 'target request dispatched'); assert.equal(signal.aborted, true, 'local fetch signal must be aborted');
    assert.deepEqual(calls, ['submit', 'observe', 'retrieve'].slice(0, ['submit', 'observe', 'retrieve'].indexOf(stage) + 1));
    const stopped = state.readTraversal(); assert.ok(stopped.gaps.length); assert.equal(stopped.candidates.length, 0);
