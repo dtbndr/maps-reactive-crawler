@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { resolveLocation } from '../dist/location-input.js';
+import { resolveLocation } from '../dist/location.js';
 import { runCli } from '../dist/cli.js';
 
 const candidate={label:'Synthetic place',country:'GB',latitude:51.12345678901234,longitude:-0.123456789012345};

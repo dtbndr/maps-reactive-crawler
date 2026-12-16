@@ -1,8 +1,13 @@
 #!/usr/bin/env node
 import { fileURLToPath } from 'node:url';
-import { lookupLocation, resolveLocation, type LocationResolver, type LocationSelection } from './location-input.js';
-import { selectLocationOnTerminal } from './location-terminal.js';
-import { createGuardedLocationResolver } from './guarded-location-resolver.js';
+import {
+  createLocationResolver,
+  lookupLocation,
+  resolveLocation,
+  selectLocationOnTerminal,
+  type LocationResolver,
+  type LocationSelection,
+} from './location.js';
 import { readFileSync, realpathSync } from 'node:fs';
 import { previewProviderInvocation, previewProviderResume } from './provider-preview.js';
 import { terminalPrompt } from './terminal-prompt.js';
@@ -252,7 +257,7 @@ export async function runCli(args: string[], library: CliLibrary, io: CliIo, loc
       if (values.has('--fixture') && liveConfigured) throw new Error('Fixture and live configuration are exclusive');
       if (liveConfigured && liveFlags.some(flag => !values.get(flag)?.trim())) throw new Error('Complete live configuration required: --endpoint, --cache and --user-agent');
       if (!location && liveConfigured) {
-        location = { resolver: createGuardedLocationResolver({ endpoint: values.get('--endpoint')!, directory: values.get('--cache')!, identification: values.get('--user-agent')! }), select: selectLocationOnTerminal };
+        location = { resolver: createLocationResolver({ endpoint: values.get('--endpoint')!, directory: values.get('--cache')!, identification: values.get('--user-agent')! }), select: selectLocationOnTerminal };
       }
       if (!location && values.has('--fixture')) {
         const path = values.get('--fixture')!;

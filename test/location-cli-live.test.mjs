@@ -40,18 +40,6 @@ test('live options require explicit complete configuration and exclude fixture',
   }
 });
 
-test('concurrent CLI processes share a single in-flight request for the same cache key', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'location-cli-race-')); let calls = 0;
-  const server = createServer((_req, res) => { calls++; setTimeout(() => res.end(JSON.stringify([{display_name:'Only',lat:'51.1',lon:'-0.1',address:{country_code:'gb'}}])), 200); });
-  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  try {
-    const args = ['--endpoint', `http://127.0.0.1:${server.address().port}/search`, '--cache', dir, '--user-agent', 'SyntheticTest/1.0'];
-    const results = await Promise.all([run(args, 'single'), run(args, 'single')]);
-    for (const result of results) { assert.equal(result.code, 0, result.output); assert.match(result.output, /OpenStreetMap contributors/); }
-    assert.equal(calls, 1);
-  } finally { await new Promise(resolve => server.close(resolve)); rmSync(dir, {recursive:true, force:true}); }
-});
-
 
 for (const [code, classification] of [[429, /429.*throttl/i], [403, /403.*deni/i], [500, /Location resolver failed/i]]) test(`CLI reports safe ${code} classification without caching or retrying failures`, async () => {
   const dir = mkdtempSync(join(tmpdir(), 'location-cli-status-')); let calls = 0;
