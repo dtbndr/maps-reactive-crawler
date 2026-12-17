@@ -13,6 +13,7 @@ import {
 } from '../dist/index.js';
 import { DurableState } from '../dist/durable-state.js';
 import { MAPS_DATASET } from '../dist/bright-data-mapping.js';
+import { MAX_TIMER_MILLISECONDS } from '../dist/durable-bright-data-submission.js';
 import { callMcpTool, listMcpTools, UnknownMcpToolError } from '../dist/mcp-tools.js';
 
 const EXPECTED_TOOL_NAMES = [
@@ -791,6 +792,209 @@ test('MCP preview_resume, resume_crawl, and crawl_status parity for pre-ID fail-
       assert.notEqual(afterStatus.isError, true);
       assert.equal(afterStatus.structuredContent?.state, 'potentially_interrupted');
       assert.ok(afterStatus.structuredContent?.conditions?.includes('recovery_pending'));
+    });
+  } finally {
+    globalThis.fetch = savedFetch;
+    if (savedKey === undefined) delete process.env.BRIGHT_DATA_API_KEY;
+    else process.env.BRIGHT_DATA_API_KEY = savedKey;
+  }
+});
+
+test('listMcpTools exposes optional pollIntervalMs (integer 1..2147483647) on start and resume tools', () => {
+  const tools = new Map(listMcpTools().map(t => [t.name, t]));
+  for (const name of ['preview_start', 'start_crawl', 'preview_resume', 'resume_crawl']) {
+    const tool = tools.get(name);
+    assert.ok(tool, `${name} must exist`);
+    const prop = tool.inputSchema.properties.pollIntervalMs;
+    assert.ok(prop, `${name} must expose pollIntervalMs`);
+    assert.equal(prop.type, 'integer');
+    assert.equal(prop.minimum, 1);
+    assert.equal(prop.maximum, MAX_TIMER_MILLISECONDS);
+    assert.equal(tool.inputSchema.required?.includes('pollIntervalMs') ?? false, false);
+  }
+});
+
+test('preview_start and start_crawl forward --poll-interval-ms when wait is true', async () => {
+  const recordedArgvs = [];
+  const spyRunCli = async (argv, _lib, io) => {
+    recordedArgvs.push(argv);
+    io.stdout(`${JSON.stringify({ ok: true })}\n`);
+    return 0;
+  };
+  const previewRes = await callMcpTool(
+    'preview_start',
+    { ...baseStartArgs('/tmp/start.db'), wait: true, pollIntervalMs: 250 },
+    { runCli: spyRunCli },
+  );
+  const startRes = await callMcpTool(
+    'start_crawl',
+    { ...baseStartArgs('/tmp/start.db'), wait: true, pollIntervalMs: 250, confirm: true },
+    { runCli: spyRunCli },
+  );
+  assert.notEqual(previewRes.isError, true, previewRes.content[0]?.text);
+  assert.notEqual(startRes.isError, true, startRes.content[0]?.text);
+  assert.equal(recordedArgvs.length, 2);
+  assert.deepEqual(recordedArgvs[0].slice(-4), ['--preview', '--wait', '--poll-interval-ms', '250']);
+  assert.deepEqual(recordedArgvs[1].slice(-4), ['--confirm', '--wait', '--poll-interval-ms', '250']);
+});
+
+test('preview_resume and resume_crawl forward --poll-interval-ms when wait is true', async () => {
+  const recordedArgvs = [];
+  const spyRunCli = async (argv, _lib, io) => {
+    recordedArgvs.push(argv);
+    io.stdout(`${JSON.stringify({ ok: true })}\n`);
+    return 0;
+  };
+  const previewRes = await callMcpTool(
+    'preview_resume',
+    { checkpoint: '/tmp/resume.db', account: 'ops-test', wait: true, pollIntervalMs: 125 },
+    { runCli: spyRunCli },
+  );
+  const resumeRes = await callMcpTool(
+    'resume_crawl',
+    { checkpoint: '/tmp/resume.db', account: 'ops-test', wait: true, pollIntervalMs: 125, confirm: true },
+    { runCli: spyRunCli },
+  );
+  assert.notEqual(previewRes.isError, true, previewRes.content[0]?.text);
+  assert.notEqual(resumeRes.isError, true, resumeRes.content[0]?.text);
+  assert.equal(recordedArgvs.length, 2);
+  assert.deepEqual(recordedArgvs[0].slice(-4), ['--preview', '--wait', '--poll-interval-ms', '125']);
+  assert.deepEqual(recordedArgvs[1].slice(-4), ['--confirm', '--wait', '--poll-interval-ms', '125']);
+});
+
+test('MCP start and resume tools reject pollIntervalMs without wait: true and never invoke runCli', async () => {
+  let cliCalls = 0;
+  const spyRunCli = async () => {
+    cliCalls++;
+    return 0;
+  };
+  const cases = [
+    ['preview_start', { ...baseStartArgs('/tmp/a.db'), pollIntervalMs: 250 }],
+    ['preview_start', { ...baseStartArgs('/tmp/a.db'), wait: false, pollIntervalMs: 250 }],
+    ['start_crawl', { ...baseStartArgs('/tmp/a.db'), confirm: true, pollIntervalMs: 250 }],
+    ['preview_resume', { checkpoint: '/tmp/a.db', account: 'ops-test', pollIntervalMs: 250 }],
+    ['preview_resume', { checkpoint: '/tmp/a.db', account: 'ops-test', wait: false, pollIntervalMs: 250 }],
+    ['resume_crawl', { checkpoint: '/tmp/a.db', account: 'ops-test', confirm: true, pollIntervalMs: 250 }],
+  ];
+  for (const [toolName, args] of cases) {
+    const res = await callMcpTool(toolName, args, { runCli: spyRunCli });
+    assert.equal(res.isError, true, `${toolName} should fail`);
+    assert.match(res.content[0].text, /pollIntervalMs.*wait/i, `${toolName}: ${res.content[0].text}`);
+  }
+  assert.equal(cliCalls, 0);
+});
+
+test('MCP start and resume tools reject invalid or out-of-range pollIntervalMs values and never invoke runCli', async () => {
+  let cliCalls = 0;
+  const spyRunCli = async () => {
+    cliCalls++;
+    return 0;
+  };
+  for (const invalid of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, '100', MAX_TIMER_MILLISECONDS + 1]) {
+    const startRes = await callMcpTool(
+      'preview_start',
+      { ...baseStartArgs('/tmp/a.db'), wait: true, pollIntervalMs: invalid },
+      { runCli: spyRunCli },
+    );
+    assert.equal(startRes.isError, true, `preview_start should reject ${String(invalid)}`);
+    assert.match(startRes.content[0].text, /Invalid "pollIntervalMs"/, `preview_start(${String(invalid)}): ${startRes.content[0].text}`);
+
+    const resumeRes = await callMcpTool(
+      'preview_resume',
+      { checkpoint: '/tmp/a.db', account: 'ops-test', wait: true, pollIntervalMs: invalid },
+      { runCli: spyRunCli },
+    );
+    assert.equal(resumeRes.isError, true, `preview_resume should reject ${String(invalid)}`);
+    assert.match(resumeRes.content[0].text, /Invalid "pollIntervalMs"/, `preview_resume(${String(invalid)}): ${resumeRes.content[0].text}`);
+  }
+  assert.equal(cliCalls, 0);
+});
+
+test('end-to-end MCP preview_resume and resume_crawl promotes cellsBlocked FIFO (#22) and polls with custom pollIntervalMs 25ms (#14)', async () => {
+  const savedKey = process.env.BRIGHT_DATA_API_KEY;
+  const savedFetch = globalThis.fetch;
+  const calls = [];
+  let progressPolls = 0;
+  try {
+    await withTempDirAsync(async dir => {
+      const checkpoint = join(dir, 'cells-blocked.db');
+      let state = createTraversal(
+        validateGeometry({
+          seed: { latitude: 51, longitude: -1 },
+          spacing: 500,
+          area: { type: 'radius', radius: 1000 },
+        }),
+        { cells: 1, submissions: 2, activeTime: 2000 },
+      );
+      state = reserveSubmission(admitNextCell(state), '0,0');
+      state = {
+        ...state,
+        attempts: state.attempts.map(a => ({ ...a, status: 'dispatched', knownId: 'snap-seed' })),
+      };
+      state = observeKnownId(state, '0,0', 'snap-seed', 0);
+      state = applyDiscoveryResult(state, '0,0', {
+        status: 'success',
+        candidates: [{ id: 'place-seed', name: 'Seed Cafe', coordinate: { latitude: 51, longitude: -1 } }],
+      });
+      assert.deepEqual(state.queue, []);
+      assert.ok(state.cellsBlocked && state.cellsBlocked.length > 0, 'seed neighbors should be recorded in cellsBlocked');
+      DurableState.createBound(checkpoint, PROVIDER_BINDING, state);
+
+      delete process.env.BRIGHT_DATA_API_KEY;
+      const preview = await callMcpTool('preview_resume', {
+        checkpoint,
+        account: 'ops-test',
+        cells: 2,
+        wait: true,
+        pollIntervalMs: 25,
+      });
+      assert.notEqual(preview.isError, true, preview.content[0]?.text);
+      assert.equal(preview.structuredContent?.wait, true);
+      assert.equal(preview.structuredContent?.pollIntervalMs, 25);
+      assert.equal(preview.structuredContent?.invocation?.limits?.cells, 2);
+
+      process.env.BRIGHT_DATA_API_KEY = 'synthetic-key';
+      globalThis.fetch = async (url, options = {}) => {
+        const pathname = new URL(String(url)).pathname;
+        calls.push([options.method ?? 'GET', pathname]);
+        if (options.method === 'POST' && pathname === '/datasets/v3/scrape') {
+          return new Response(JSON.stringify({ snapshot_id: 'snap-promoted' }), { status: 202 });
+        }
+        if (options.method === 'GET' && pathname === '/datasets/v3/progress/snap-promoted') {
+          progressPolls++;
+          return new Response(JSON.stringify({ status: progressPolls === 1 ? 'running' : 'ready' }), { status: 200 });
+        }
+        if (options.method === 'GET' && pathname === '/datasets/v3/snapshot/snap-promoted') {
+          return new Response(JSON.stringify([{ name: 'Promoted Cafe', place_id: 'place-promoted', lat: 51.0045, lon: -1 }]), { status: 200 });
+        }
+        throw new Error(`Unexpected fetch: ${options.method} ${pathname}`);
+      };
+
+      const started = Date.now();
+      const resumed = await callMcpTool('resume_crawl', {
+        checkpoint,
+        account: 'ops-test',
+        cells: 2,
+        wait: true,
+        pollIntervalMs: 25,
+        confirm: true,
+      });
+      const elapsed = Date.now() - started;
+      assert.notEqual(resumed.isError, true, resumed.content[0]?.text);
+      assert.equal(resumed.structuredContent?.command, 'resume');
+      assert.equal(resumed.structuredContent?.reason, 'submission-limit');
+      assert.deepEqual(calls, [
+        ['POST', '/datasets/v3/scrape'],
+        ['GET', '/datasets/v3/progress/snap-promoted'],
+        ['GET', '/datasets/v3/progress/snap-promoted'],
+        ['GET', '/datasets/v3/snapshot/snap-promoted'],
+      ]);
+      assert.ok(elapsed < 1000, `expected < 1000 ms, took ${elapsed} ms`);
+
+      const afterStatus = await callMcpTool('crawl_status', { checkpoint });
+      assert.notEqual(afterStatus.isError, true);
+      assert.equal(afterStatus.structuredContent?.counters?.submissions, 2);
+      assert.equal(afterStatus.structuredContent?.counters?.admitted, 2);
     });
   } finally {
     globalThis.fetch = savedFetch;

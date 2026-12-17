@@ -59,6 +59,7 @@ export function classifyProviderRecovery(
 }
 
 export const DEFAULT_WAIT_POLL_INTERVAL_MS = 5000;
+export const MAX_TIMER_MILLISECONDS = 2147483647;
 export type WaitBounds = { pollIntervalMs?: number; sleep?: (milliseconds: number) => Promise<void> };
 type Clock = { monotonicNow: () => number; wallNow?: () => number };
 const defaultClock: Clock = { monotonicNow: () => performance.now(), wallNow: () => Date.now() };
@@ -71,7 +72,6 @@ function retryReady(state: DurableState, attempt: Attempt, clock: Clock): boolea
   return now >= attempt.retryAfterNotBeforeEpochMs;
 }
 
-const MAX_TIMER_MILLISECONDS = 2147483647;
 const defaultSleep = (milliseconds: number): Promise<void> => new Promise(resolve => setTimeout(resolve, milliseconds));
 
 /** Remaining local budget in ms: persisted active time and both caller deadlines, from real time. */
