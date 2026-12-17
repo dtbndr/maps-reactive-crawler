@@ -177,8 +177,9 @@ test('resume requires every supplied cap to strictly increase and rejects mixed 
     try {
       assert.equal(check.readTraversal().limits.submissions, 2);
       assert.equal(check.readTraversal().limits.cells, 2);
-      assert.equal(check.readTraversal().attempts.length, 1);
-      assert.deepEqual(check.readTraversal().blocked.sort(), ['-1,0', '0,-1', '0,1', '1,0']);
+      assert.equal(check.readTraversal().attempts.length, 2);
+      assert.deepEqual(check.readTraversal().admitted, ['0,0', '0,1']);
+      assert.deepEqual(check.readTraversal().blocked.sort(), ['-1,0', '0,-1', '1,0']);
       assert.deepEqual(check.readTraversal().queue, []);
     } finally { check.close(); }
   } finally { rmSync(files.directory, { recursive: true, force: true }); }

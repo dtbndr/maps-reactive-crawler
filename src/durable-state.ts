@@ -692,7 +692,19 @@ function validateCandidatesAndGraph(s: any): void {
     ) &&
     s.attempts.every((a: any) => validCellKey(a.cellKey));
 
-  if (!validCandidates || !validGaps || !validGraph) corruptCheckpoint();
+  const validCellsBlocked =
+    s.cellsBlocked === undefined ||
+    (Array.isArray(s.cellsBlocked) &&
+      new Set(s.cellsBlocked).size === s.cellsBlocked.length &&
+      s.cellsBlocked.every(
+        (key: unknown) =>
+          typeof key === 'string' &&
+          validCellKey(key) &&
+          s.blocked.includes(key) &&
+          !s.admitted.includes(key),
+      ));
+
+  if (!validCandidates || !validGaps || !validGraph || !validCellsBlocked) corruptCheckpoint();
 }
 
 function validateTraversal(value: unknown): asserts value is TraversalState {

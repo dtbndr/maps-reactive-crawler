@@ -1,7 +1,7 @@
 import type { DurableState } from './durable-state.js';
 import { submitOnce, observeOnce, retrieveOnce, type SyntheticTransport, type HandoffBounds } from './bright-data-handoff.js';
 import { mapAdmittedDiscoveryRequest, type Candidate } from './bright-data-mapping.js';
-import { admitNextCell, reserveSubmission, dispatchSubmission, confirmNoSend, markUncertain, applyDiscoveryResult, unresolvedSubmissionBlock, type Attempt, type TraversalState } from './traversal.js';
+import { admitNextCell, reserveSubmission, dispatchSubmission, confirmNoSend, markUncertain, applyDiscoveryResult, unresolvedSubmissionBlock, promoteCellsBlocked, type Attempt, type TraversalState } from './traversal.js';
 
 export type ProviderRecoveryMode = 'none' | 'known-snapshot' | 'blocked';
 
@@ -143,6 +143,11 @@ export async function runSyntheticBrightData(state: DurableState, transport: Syn
     const resumable = !sameCellPartial && outstanding.length === 1 && outstanding[0]!.status === 'uncertain' && blockingGaps.length === 1 && blockingGaps[0]!.id === undefined && blockingGaps[0]!.cellKey === outstanding[0]!.cellKey && blockingGaps[0]!.cause === 'uncertain' && blockingGaps[0]!.scope === 'isolated' && current.attempts.filter(a => a.cellKey === outstanding[0]!.cellKey).length === 1;
     if ((blockingGaps.length || sameCellPartial) && !resumable) return { reason: 'gap' };
     if (outstanding.length > 1) return { reason: 'unsupported-recovery' };
+    if (current.attempts.some(a => a.id !== outstanding[0]?.id && ['reserved', 'dispatched', 'uncertain'].includes(a.status))) return { reason: 'unsupported-recovery' };
+    if (current.cellsBlocked?.length && current.admitted.length < current.limits.cells) {
+      state.transitionTraversal(promoteCellsBlocked);
+      current = state.readTraversal();
+    }
     if (outstanding.length === 1) {
       if (wait && observations >= bounds.maxObservations) return { reason: 'observation-pending' };
       if (!retryReady(state, outstanding[0]!, clock)) {
@@ -169,7 +174,6 @@ export async function runSyntheticBrightData(state: DurableState, transport: Syn
       }
       continue;
     }
-    if (current.attempts.some(a => ['reserved', 'dispatched', 'uncertain'].includes(a.status))) return { reason: 'unsupported-recovery' };
     if (current.submissions >= current.limits.submissions) return { reason: 'submission-limit' };
     if (!current.queue.length && !Object.values(current.cells).some(c => c.outcome === 'running')) return { reason: 'exhausted' };
     await submitDurableBrightData(state, transport, bounds, clock);

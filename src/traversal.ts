@@ -218,6 +218,7 @@ export function createTraversal(geometry: Geometry, limits: TraversalLimits): Tr
     submissions: 0,
     activeTime: 0,
     blocked: [],
+    cellsBlocked: [],
     attempts: [],
     cancelled: false,
     recoveryPending: false,
@@ -520,7 +521,42 @@ export function updateTraversalLimits(
 }
 
 export function promoteCellsBlocked(state: TraversalState): TraversalState {
-  return state;
+  if (
+    state.cancelled ||
+    state.paused ||
+    state.recoveryPending ||
+    state.activeInterval === true ||
+    state.activeTime >= state.limits.activeTime ||
+    unresolvedSubmissionBlock(state) !== undefined ||
+    state.gaps.some(g => g.scope === 'global' && g.status !== 'resolved' && g.status !== 'skipped') ||
+    state.detailGaps?.some(g => g.status === 'unresolved') ||
+    state.detailWork?.some(
+      w =>
+        ['reserved', 'dispatched', 'uncertain'].includes(w.status) &&
+        !(typeof w.attempts.at(-1)?.knownId === 'string' && w.attempts.at(-1)!.knownId!.trim().length > 0),
+    ) ||
+    !state.cellsBlocked?.length ||
+    state.admitted.length >= state.limits.cells
+  ) {
+    return state;
+  }
+
+  const slots = state.limits.cells - state.admitted.length;
+  const toPromote = state.cellsBlocked
+    .filter(key => state.blocked.includes(key) && !state.admitted.includes(key))
+    .slice(0, slots);
+  if (toPromote.length === 0) return state;
+
+  const promotedSet = new Set(toPromote);
+  const cellsBlocked = state.cellsBlocked.filter(key => !promotedSet.has(key));
+  const blocked = state.blocked.filter(key => !promotedSet.has(key));
+  const admitted = [...state.admitted, ...toPromote];
+  const queue = [...state.queue, ...toPromote];
+  const cells = { ...state.cells };
+  for (const key of toPromote) {
+    cells[key] = { outcome: 'queued' };
+  }
+  return { ...state, cellsBlocked, blocked, admitted, queue, cells };
 }
 
 export function cancelTraversal(state: TraversalState): TraversalState {
@@ -699,6 +735,7 @@ export function applyDiscoveryResult(
   const queue = [...state.queue];
   const admitted = [...state.admitted];
   const blocked = [...state.blocked];
+  const cellsBlocked = state.cellsBlocked ? [...state.cellsBlocked] : [];
   let paused = state.paused;
 
   if ((result.status === 'success' || result.status === 'partial') && result.candidates.length > 0) {
@@ -753,9 +790,23 @@ export function applyDiscoveryResult(
           state.activeTime >= state.limits.activeTime ||
           admitted.length >= state.limits.cells
         ) {
-          if (!blocked.includes(nextKey)) blocked.push(nextKey);
+          const strictlyCellsBlocked =
+            !state.cancelled &&
+            !state.paused &&
+            state.activeTime < state.limits.activeTime &&
+            admitted.length >= state.limits.cells;
+          if (!blocked.includes(nextKey)) {
+            blocked.push(nextKey);
+            if (strictlyCellsBlocked && !cellsBlocked.includes(nextKey)) {
+              cellsBlocked.push(nextKey);
+            }
+          }
           continue;
         }
+        const blockedIndex = blocked.indexOf(nextKey);
+        if (blockedIndex >= 0) blocked.splice(blockedIndex, 1);
+        const cellsBlockedIndex = cellsBlocked.indexOf(nextKey);
+        if (cellsBlockedIndex >= 0) cellsBlocked.splice(cellsBlockedIndex, 1);
         admitted.push(nextKey);
         cells[nextKey] = { outcome: 'queued' };
         queue.push(nextKey);
@@ -789,5 +840,5 @@ export function applyDiscoveryResult(
     }
   }
 
-  return { ...state, queue, admitted, cells, candidates, detailWork, gaps, blocked, paused };
+  return { ...state, queue, admitted, cells, candidates, detailWork, gaps, blocked, cellsBlocked, paused };
 }

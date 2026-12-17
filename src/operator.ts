@@ -16,7 +16,7 @@ import { DurableState, readOnlyCheckpointSnapshot } from './durable-state.js';
 import { DurableStopError, executeDurableDiscovery, type SyntheticObserve, type SyntheticSend } from './durable-discovery.js';
 import { validateGeometry, type GeometryInput } from './index.js';
 import { classifyOperatorEligibility, projectOperatorStatus, type OperatorEligibility, type OperatorStatus } from './operator-status.js';
-import { createTraversal, type DiscoveryResult, type TraversalLimits } from './traversal.js';
+import { createTraversal, promoteCellsBlocked, type DiscoveryResult, type TraversalLimits } from './traversal.js';
 
 export { classifyOperatorEligibility, projectOperatorStatus, type OperatorEligibility, type OperatorStatus };
 
@@ -165,11 +165,19 @@ export type OperatorDiscoveryDependencies = { send: SyntheticSend; observe: Synt
 async function executeOperatorDiscovery(state: DurableState, fixture: ParsedSyntheticFixture, dependencies: OperatorDiscoveryDependencies, signal?: AbortSignal): Promise<InternalRunResult> {
   let partial = state.readTraversal().gaps.some(gap => ['failed', 'unrecognized'].includes(gap.cause) && gap.status !== 'resolved' && gap.status !== 'skipped');
   for (;;) {
-    const current = state.readTraversal();
+    let current = state.readTraversal();
     if (signal?.aborted) return { kind: 'blocked', reason: 'cancelled', state: current };
-    const decision = classifyOperatorEligibility(current);
+    let decision = classifyOperatorEligibility(current);
     if (['cancelled', 'paused', 'recovery-pending', 'global-gap', 'parked-only-uncertainty', 'refuse-unknown-id', 'refuse-safe-retry'].includes(decision.kind)) {
       return { kind: 'blocked', reason: decision.kind as OperatorBlockReason, state: current };
+    }
+    if (!['submit', 'observe-known-id', 'submission-cap', 'active-time-cap', 'exhausted'].includes(decision.kind)) {
+      return { kind: 'blocked', reason: 'recovery-pending', state: current };
+    }
+    if (current.cellsBlocked?.length && current.admitted.length < current.limits.cells && current.activeTime < current.limits.activeTime) {
+      state.transitionTraversal(promoteCellsBlocked);
+      current = state.readTraversal();
+      decision = classifyOperatorEligibility(current);
     }
     if (['submission-cap', 'active-time-cap', 'exhausted'].includes(decision.kind)) return { kind: partial ? 'partial' : 'completed', state: current };
     if (decision.kind !== 'submit' && decision.kind !== 'observe-known-id') return { kind: 'blocked', reason: 'recovery-pending', state: current };
