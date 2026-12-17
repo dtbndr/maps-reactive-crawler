@@ -118,8 +118,8 @@ function writeOfflineFixture(dir) {
   const fixturePath = join(dir, 'offline-fixture.json');
   writeFileSync(fixturePath, JSON.stringify({
     version: 1,
-    discoveries: { 'work:0,0': { id: 'disc-0', observationId: 'obs-0' } },
-    observations: { 'obs-0': { result: { outcome: 'empty', places: [] }, elapsed: 10 } },
+    discoveries: { 'work:0,0': { id: 'obs-0', observationId: 'obs-0' } },
+    observations: { 'obs-0': { result: { status: 'empty' }, elapsed: 10 } },
   }));
   return fixturePath;
 }

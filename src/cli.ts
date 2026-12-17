@@ -4,10 +4,13 @@ import {
   createLocationResolver,
   lookupLocation,
   resolveLocation,
+  resolveStartLocation,
   selectLocationOnTerminal,
   type LocationResolver,
   type LocationSelection,
+  type ResolvedLocation,
 } from './location.js';
+import { isAssignedIsoCountry } from './iso-country.js';
 import { readFileSync, realpathSync } from 'node:fs';
 import { previewProviderInvocation, previewProviderResume } from './provider-preview.js';
 import { terminalPrompt } from './terminal-prompt.js';
@@ -16,7 +19,7 @@ import { DurableState, validateProviderBinding, type ProviderBinding } from './d
 import { createTraversal } from './traversal.js';
 import { createBrightDataHttpCandidate } from './bright-data-http-candidate.js';
 import { MAX_TIMER_MILLISECONDS, runSyntheticBrightData } from './durable-bright-data-submission.js';
-import { cancelCheckpoint, exportResults, projectOperatorStatus, resume, start, status, type ExportFormat, type FormattedExport, type OperatorResumeOptions, type OperatorStartOptions } from './operator.js';
+import { cancelCheckpoint, exportResults, projectOperatorStatus, resume, start, status, validateOperatorConfig, type ExportFormat, type FormattedExport, type OperatorResumeOptions, type OperatorStartOptions } from './operator.js';
 
 // The documented synchronous scrape acknowledgement can take one minute.
 // Allow a 15-second buffer; the handoff still enforces remaining active time.
@@ -52,15 +55,79 @@ export type CliLibrary = {
   exportResults: (options: { checkpoint: string; format?: ExportFormat; insideOnly?: boolean; dedupe?: boolean }) => unknown;
 };
 
+type StartLocationInput = {
+  text: string;
+  country?: string;
+  selectNumber?: number;
+  fixture?: string;
+  endpoint?: string;
+  cache?: string;
+  userAgent?: string;
+};
+
 type ParsedCommand =
-  | { command: 'start'; options: Omit<OperatorStartOptions, 'onPreflight'> }
+  | { command: 'start'; options: Omit<OperatorStartOptions, 'onPreflight'>; locationInput?: StartLocationInput }
   | { command: 'resume'; options: OperatorResumeOptions }
   | { command: 'cancel'; checkpoint: string }
   | { command: 'status'; checkpoint: string }
   | { command: 'export'; checkpoint: string; format?: ExportFormat; insideOnly?: boolean; dedupe?: boolean };
 
-const startOptions = new Set(['checkpoint', 'fixture', 'provider', 'lat', 'lon', 'spacing-m', 'radius-m', 'bbox', 'cells', 'submissions', 'active-ms']);
+const startOptions = new Set([
+  'checkpoint', 'fixture', 'provider', 'lat', 'lon', 'spacing-m', 'radius-m', 'bbox', 'cells', 'submissions', 'active-ms',
+  'location', 'location-select', 'location-fixture', 'location-endpoint', 'location-cache', 'location-user-agent', 'country',
+]);
 const resumeOptions = new Set(['checkpoint', 'fixture', 'provider', 'cells', 'submissions', 'active-ms']);
+const auxiliaryLocationOptions = ['location-select', 'location-fixture', 'location-endpoint', 'location-cache', 'location-user-agent'] as const;
+
+function parseLocationSelect(raw: string, flag = '--location-select'): number {
+  const parsed = /^[1-9]\d*$/.test(raw) ? Number(raw) : NaN;
+  if (!Number.isSafeInteger(parsed)) {
+    throw new Error(`Invalid ${flag}: expected a positive integer candidate number`);
+  }
+  return parsed;
+}
+
+function placeholderSeedForArea(area: OperatorStartOptions['geometry']['area']): { latitude: number; longitude: number } {
+  if (area.type === 'bbox') {
+    return { latitude: (area.south + area.north) / 2, longitude: (area.west + area.east) / 2 };
+  }
+  return { latitude: 0, longitude: 0 };
+}
+
+function buildStartLocationResolver(
+  loc: StartLocationInput,
+  injected?: { resolver: LocationResolver; select: LocationSelection },
+): { resolver: LocationResolver; select: LocationSelection } {
+  const liveConfigured = loc.endpoint !== undefined || loc.cache !== undefined || loc.userAgent !== undefined;
+  if (loc.fixture !== undefined && liveConfigured) {
+    throw new Error('Location fixture and live configuration are exclusive');
+  }
+  if (loc.fixture !== undefined && !loc.fixture.trim()) {
+    throw new Error('Invalid --location-fixture');
+  }
+  if (liveConfigured && (!loc.endpoint?.trim() || !loc.cache?.trim() || !loc.userAgent?.trim())) {
+    throw new Error('Complete live location configuration required: --location-endpoint, --location-cache and --location-user-agent');
+  }
+  if (injected) return injected;
+  if (liveConfigured) {
+    return {
+      resolver: createLocationResolver({
+        endpoint: loc.endpoint!,
+        directory: loc.cache!,
+        identification: loc.userAgent!,
+      }),
+      select: selectLocationOnTerminal,
+    };
+  }
+  if (loc.fixture !== undefined) {
+    const path = loc.fixture;
+    return {
+      resolver: async () => JSON.parse(readFileSync(path, 'utf8')),
+      select: selectLocationOnTerminal,
+    };
+  }
+  throw new Error('Location resolver unavailable; specify --location-fixture or live --location-endpoint, --location-cache and --location-user-agent');
+}
 
 function strictNumber(value: string, flag: string): number {
   if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(value)) throw new Error(`Invalid number for --${flag}`);
@@ -69,7 +136,7 @@ function strictNumber(value: string, flag: string): number {
   return number;
 }
 
-function parseArgs(args: string[]): ParsedCommand {
+function parseArgs(args: string[], options: { providerMode?: boolean } = {}): ParsedCommand {
   const [command, ...tokens] = args;
   if (command !== 'start' && command !== 'resume' && command !== 'cancel' && command !== 'status' && command !== 'export') throw new Error('Expected command: start, resume, cancel, status, or export');
   const allowed = command === 'start' ? startOptions : command === 'resume' ? resumeOptions : command === 'export' ? new Set(['checkpoint', 'format']) : new Set(['checkpoint']);
@@ -128,6 +195,15 @@ function parseArgs(args: string[]): ParsedCommand {
     if (activeTime !== undefined) limits.activeTime = activeTime;
     return { command, options: { checkpoint, fixture, ...(Object.keys(limits).length ? { limits } : {}) } };
   }
+  const hasLocation = values.has('location');
+  if (!hasLocation) {
+    if (values.has('country')) throw new Error('Unknown option: --country');
+    for (const flag of auxiliaryLocationOptions) {
+      if (values.has(flag)) throw new Error(`Option --${flag} requires --location`);
+    }
+  } else {
+    if (values.has('lat') || values.has('lon')) throw new Error('--location cannot be combined with --lat or --lon');
+  }
   const radius = values.has('radius-m');
   const bbox = values.has('bbox');
   if (radius === bbox) throw new Error('Specify exactly one of --radius-m or --bbox');
@@ -139,17 +215,47 @@ function parseArgs(args: string[]): ParsedCommand {
     const [south, north, west, east] = parts.map((part, index) => strictNumber(part, `bbox[${index}]`));
     area = { type: 'bbox', south: south!, north: north!, west: west!, east: east! };
   }
+  const limits = { cells: requiredNumber('cells'), submissions: requiredNumber('submissions'), activeTime: requiredNumber('active-ms') };
+  const spacing = requiredNumber('spacing-m');
+  if (!hasLocation) {
+    return {
+      command,
+      options: {
+        checkpoint, fixture,
+        geometry: { seed: { latitude: requiredNumber('lat'), longitude: requiredNumber('lon') }, spacing, area },
+        limits,
+      },
+    };
+  }
+  const locationText = values.get('location')!;
+  if (!locationText.trim()) throw new Error('Location text required');
+  const selectNumber = values.has('location-select') ? parseLocationSelect(values.get('location-select')!) : undefined;
+  let country: string | undefined;
+  if (!options.providerMode) {
+    country = required('country');
+    if (!isAssignedIsoCountry(country)) throw new Error('Explicit assigned ISO two-letter uppercase country required');
+  }
+  const locationInput: StartLocationInput = {
+    text: locationText,
+    ...(country !== undefined ? { country } : {}),
+    ...(selectNumber !== undefined ? { selectNumber } : {}),
+    ...(values.has('location-fixture') ? { fixture: values.get('location-fixture')! } : {}),
+    ...(values.has('location-endpoint') ? { endpoint: values.get('location-endpoint')! } : {}),
+    ...(values.has('location-cache') ? { cache: values.get('location-cache')! } : {}),
+    ...(values.has('location-user-agent') ? { userAgent: values.get('location-user-agent')! } : {}),
+  };
   return {
     command,
     options: {
       checkpoint, fixture,
-      geometry: { seed: { latitude: requiredNumber('lat'), longitude: requiredNumber('lon') }, spacing: requiredNumber('spacing-m'), area },
-      limits: { cells: requiredNumber('cells'), submissions: requiredNumber('submissions'), activeTime: requiredNumber('active-ms') },
+      geometry: { seed: placeholderSeedForArea(area), spacing, area },
+      limits,
     },
+    locationInput,
   };
 }
 
-async function providerPreview(args: string[], io: CliIo): Promise<number> {
+async function providerPreview(args: string[], io: CliIo, injectedLocation?: { resolver: LocationResolver; select: LocationSelection }): Promise<number> {
   const [command, ...tokens] = args;
   if (command !== 'start' && command !== 'resume') throw new Error('Unsupported provider command');
   const extra = new Map<string, string>();
@@ -181,7 +287,7 @@ async function providerPreview(args: string[], io: CliIo): Promise<number> {
   const account = required('--account'); const dataset = required('--dataset');
   if (dataset !== MAPS_DATASET) throw new Error('Unsupported Maps dataset');
   ordinary.push('--fixture', 'unused');
-  const parsed = parseArgs(ordinary);
+  const parsed = parseArgs(ordinary, { providerMode: true });
   if (parsed.command !== 'start' && parsed.command !== 'resume') throw new Error('Unsupported provider command');
   let pollIntervalMs: number | undefined;
   if (extra.has('--poll-interval-ms')) {
@@ -203,8 +309,27 @@ async function providerPreview(args: string[], io: CliIo): Promise<number> {
     geometry = resumeDetails.geometry; limits = resumeDetails.limits;
     ({ keyword, country, zoom, limitPerInput } = resumeDetails.binding);
   }
-  const preview = previewProviderInvocation({ invocation: { operation: command, query: { keyword, country }, geometry, limits, account, dataset, zoom, limitPerInput }, submissionsUsed: resumeDetails?.submissionsUsed ?? 0, inFlightObservations: resumeDetails?.inFlightObservations ?? 0, wait: booleans.has('--wait'), ...(pollIntervalMs !== undefined ? { pollIntervalMs } : {}) });
+  let preview = previewProviderInvocation({ invocation: { operation: command, query: { keyword, country }, geometry, limits, account, dataset, zoom, limitPerInput }, submissionsUsed: resumeDetails?.submissionsUsed ?? 0, inFlightObservations: resumeDetails?.inFlightObservations ?? 0, wait: booleans.has('--wait'), ...(pollIntervalMs !== undefined ? { pollIntervalMs } : {}) });
   if (preview.kind === 'blocked') throw new Error(preview.reason);
+  const interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY);
+  if (!booleans.has('--preview') && !booleans.has('--confirm') && !interactive) {
+    throw new Error('Confirmation requires fresh affirmative terminal input; declined or unavailable. Use --preview to inspect and --confirm to run without a terminal. No checkpoint changed or provider called.');
+  }
+  let resolvedLocation: ResolvedLocation | undefined;
+  if (parsed.command === 'start' && parsed.locationInput) {
+    const locationDeps = buildStartLocationResolver(parsed.locationInput, injectedLocation);
+    resolvedLocation = await resolveStartLocation({
+      text: parsed.locationInput.text,
+      country,
+      resolver: locationDeps.resolver,
+      ...(parsed.locationInput.selectNumber !== undefined ? { selectNumber: parsed.locationInput.selectNumber } : {}),
+      interactive: interactive && !booleans.has('--preview') && !booleans.has('--confirm'),
+      select: locationDeps.select,
+    });
+    geometry = { ...geometry, seed: { latitude: resolvedLocation.latitude, longitude: resolvedLocation.longitude } };
+    preview = previewProviderInvocation({ invocation: { operation: command, query: { keyword, country }, geometry, limits, account, dataset, zoom, limitPerInput }, submissionsUsed: 0, inFlightObservations: 0, wait: booleans.has('--wait'), ...(pollIntervalMs !== undefined ? { pollIntervalMs } : {}), resolvedLocation });
+    if (preview.kind === 'blocked') throw new Error(preview.reason);
+  }
   const binding: ProviderBinding = resumeDetails ? resumeDetails.binding : validateProviderBinding({ version: 2, mode: 'bright-data', keyword, country, zoom, limitPerInput });
   const display = JSON.stringify({ ...preview, ...(resumeDetails ? { resume: resumeDetails, ...(resumeDetails.gaps.some(g => g.status !== 'resolved' && g.status !== 'skipped') ? { gapWarning: 'Gaps are keyed by cell and cause, not attempt; ambiguous recovery remains blocked.' } : {}) } : {}) }, null, 2);
   if (booleans.has('--preview')) { io.stdout(`${display}\n`); return 0; }
@@ -290,12 +415,28 @@ export async function runCli(args: string[], library: CliLibrary, io: CliIo, loc
       io.stdout(`${JSON.stringify({ country, latitude: chosen.latitude, longitude: chosen.longitude, label: chosen.label, attribution })}\n`);
       return 0;
     }
-    if (args.includes('--provider')) return await providerPreview(args, io);
+    if (args.includes('--provider')) return await providerPreview(args, io, location);
     const parsed = parseArgs(args);
     let result: unknown;
     if (parsed.command === 'start') {
-      result = await library.start({ ...parsed.options, onPreflight: configuration => {
-        io.stderr(`${JSON.stringify({ version: 1, type: 'preflight', geometry: configuration.geometry, limits: configuration.limits })}\n`);
+      let options = parsed.options;
+      let resolvedLocation: ResolvedLocation | undefined;
+      if (parsed.locationInput) {
+        validateOperatorConfig({ geometry: options.geometry, limits: options.limits });
+        const locationDeps = buildStartLocationResolver(parsed.locationInput, location);
+        resolvedLocation = await resolveStartLocation({
+          text: parsed.locationInput.text,
+          country: parsed.locationInput.country!,
+          resolver: locationDeps.resolver,
+          ...(parsed.locationInput.selectNumber !== undefined ? { selectNumber: parsed.locationInput.selectNumber } : {}),
+          interactive: false,
+        });
+        const geometry = { ...options.geometry, seed: { latitude: resolvedLocation.latitude, longitude: resolvedLocation.longitude } };
+        validateOperatorConfig({ geometry, limits: options.limits });
+        options = { ...options, geometry };
+      }
+      result = await library.start({ ...options, onPreflight: configuration => {
+        io.stderr(`${JSON.stringify({ version: 1, type: 'preflight', geometry: configuration.geometry, limits: configuration.limits, ...(resolvedLocation ? { resolvedLocation } : {}) })}\n`);
       } });
     } else if (parsed.command === 'resume') result = await library.resume(parsed.options);
     else if (parsed.command === 'cancel') result = library.cancelCheckpoint({ checkpoint: parsed.checkpoint });

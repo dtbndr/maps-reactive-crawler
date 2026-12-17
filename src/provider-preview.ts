@@ -1,6 +1,8 @@
 import { readOnlyBoundSnapshot, validateProviderBinding, type ProviderBinding } from './durable-state.js';
 import { MAPS_DATASET } from './bright-data-mapping.js';
 import { classifyProviderRecovery, DEFAULT_WAIT_POLL_INTERVAL_MS, MAX_TIMER_MILLISECONDS, type ProviderRecoveryMode } from './durable-bright-data-submission.js';
+import { isAssignedIsoCountry } from './iso-country.js';
+import type { ResolvedLocation } from './location.js';
 import { validateOperatorConfig, type OperatorConfig } from './operator.js';
 import { effectiveResumeLimits, providerResumeFingerprint } from './provider-resume-fingerprint.js';
 export { effectiveResumeLimits } from './provider-resume-fingerprint.js';
@@ -11,7 +13,7 @@ type Estimate = {
   currency: 'USD'; ratePerThousandRecords: number; remainingNewSubmissions: number; maxNewRecords: number; estimatedMaxAmount: number;
   inFlightObservations: number; assumptions: string; disclaimer: string;
 };
-export type ProviderPreview = { kind: 'blocked'; reason: string } | { kind: 'preview'; invocation: Invocation; estimate: Estimate; notice: string; authorization: 'not-authorized'; wait: boolean; pollIntervalMs?: number };
+export type ProviderPreview = { kind: 'blocked'; reason: string } | { kind: 'preview'; invocation: Invocation; estimate: Estimate; notice: string; authorization: 'not-authorized'; wait: boolean; pollIntervalMs?: number; resolvedLocation?: ResolvedLocation };
 
 // Observed in docs/research/bounded-live-discovery-observation.md; indicative only, not an account quote.
 const REFERENCE_RATE_USD_PER_THOUSAND_RECORDS = 1.5;
@@ -45,6 +47,34 @@ export function previewProviderInvocation(input: unknown): ProviderPreview {
   }
   const submissionsUsed = input.submissionsUsed ?? 0; const inFlightObservations = input.inFlightObservations ?? 0;
   if (!count(submissionsUsed) || !count(inFlightObservations)) return blocked('Invalid submission or in-flight count');
+  let resolvedLocation: ResolvedLocation | undefined;
+  if (input.resolvedLocation !== undefined) {
+    const raw = input.resolvedLocation;
+    if (
+      !object(raw) ||
+      !text(raw.text) ||
+      !text(raw.label) ||
+      !text(raw.attribution) ||
+      typeof raw.country !== 'string' ||
+      !isAssignedIsoCountry(raw.country) ||
+      typeof raw.latitude !== 'number' ||
+      !Number.isFinite(raw.latitude) ||
+      Math.abs(raw.latitude) > 90 ||
+      typeof raw.longitude !== 'number' ||
+      !Number.isFinite(raw.longitude) ||
+      Math.abs(raw.longitude) > 180
+    ) {
+      return blocked('Invalid resolvedLocation');
+    }
+    resolvedLocation = {
+      text: raw.text,
+      label: raw.label,
+      country: raw.country,
+      latitude: raw.latitude,
+      longitude: raw.longitude,
+      attribution: raw.attribution,
+    };
+  }
   const { limits, limitPerInput } = invocation as unknown as Invocation;
   const remainingNewSubmissions = Math.max(0, limits.submissions - submissionsUsed);
   const maxNewRecords = remainingNewSubmissions * limitPerInput;
@@ -52,6 +82,7 @@ export function previewProviderInvocation(input: unknown): ProviderPreview {
   return structuredClone({
     kind: 'preview', invocation: invocation as Invocation, notice: wait ? NOTICE + WAIT_NOTICE : NOTICE, authorization: 'not-authorized', wait,
     ...(wait ? { pollIntervalMs: rawPollIntervalMs ?? DEFAULT_WAIT_POLL_INTERVAL_MS } : {}),
+    ...(resolvedLocation !== undefined ? { resolvedLocation } : {}),
     estimate: {
       currency: 'USD', ratePerThousandRecords: REFERENCE_RATE_USD_PER_THOUSAND_RECORDS, remainingNewSubmissions, maxNewRecords, estimatedMaxAmount: maxNewRecords * REFERENCE_RATE_USD_PER_THOUSAND_RECORDS / 1000, inFlightObservations,
       assumptions: 'Upper bound: every remaining new submission returns the full limit-per-input records. Already-submitted (in-flight) observations are not recounted; later retrievals are not priced separately.',

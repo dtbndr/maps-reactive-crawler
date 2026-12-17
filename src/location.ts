@@ -150,9 +150,71 @@ export async function resolveLocation(
 }
 
 export async function resolveStartLocation(
-  _options: ResolveStartLocationOptions,
+  options: ResolveStartLocationOptions,
 ): Promise<ResolvedLocation> {
-  return { text: '', label: '', country: '', latitude: NaN, longitude: NaN, attribution: '' };
+  if (
+    options.selectNumber !== undefined &&
+    (!Number.isSafeInteger(options.selectNumber) || options.selectNumber < 1)
+  ) {
+    throw new Error('Invalid --location-select: expected a positive integer candidate number');
+  }
+  const { country, attribution, candidates } = await lookupLocation(
+    options.text,
+    options.country,
+    options.resolver,
+  );
+  const normalizedText = options.text.trim();
+  if (options.selectNumber !== undefined) {
+    const chosen = candidates[options.selectNumber - 1];
+    if (!chosen) {
+      throw new Error(
+        `--location-select ${options.selectNumber} exceeds the ${candidates.length} candidates returned`,
+      );
+    }
+    return {
+      text: normalizedText,
+      label: chosen.label,
+      country,
+      latitude: chosen.latitude,
+      longitude: chosen.longitude,
+      attribution,
+    };
+  }
+  if (candidates.length === 1) {
+    const chosen = candidates[0]!;
+    return {
+      text: normalizedText,
+      label: chosen.label,
+      country,
+      latitude: chosen.latitude,
+      longitude: chosen.longitude,
+      attribution,
+    };
+  }
+  if (!options.interactive) {
+    const lines = candidates
+      .map((c, index) => `${index + 1}. ${c.label} | ${c.country} | ${c.latitude}, ${c.longitude}`)
+      .join('\n');
+    throw new Error(
+      `Multiple location candidates (${candidates.length}) matched for ${JSON.stringify(normalizedText)} (${country}); ambiguous location requires --location-select N (1-${candidates.length}).\nAttribution: ${attribution}\n${lines}`,
+    );
+  }
+  const select = options.select ?? selectLocationOnTerminal;
+  const display = JSON.stringify({ country, attribution, candidates }, null, 2);
+  const selected = await select(display, candidates);
+  if (selected === null) throw new Error('Location selection cancelled');
+  if (!Number.isInteger(selected) || selected < 0 || selected >= candidates.length) {
+    throw new Error('Invalid candidate selection');
+  }
+  const chosen = candidates[selected]!;
+  return {
+    text: normalizedText,
+    label: chosen.label,
+    country,
+    latitude: chosen.latitude,
+    longitude: chosen.longitude,
+    attribution,
+  };
 }
 
 const terminalHelper = String.raw`
@@ -191,6 +253,8 @@ export const selectLocationOnTerminal: LocationSelection = async (display, candi
       c => `${JSON.stringify(c.label).slice(1, -1)} | ${c.country} | ${c.latitude}, ${c.longitude}`,
     );
     const child = spawn('/usr/bin/python3', ['-I', '-c', terminalHelper, display, JSON.stringify(rows)], {
+      // Do not inherit operator credentials (BRIGHT_DATA_API_KEY) into the helper.
+      env: {},
       stdio: ['inherit', 'inherit', 'pipe'],
     });
     let choice = '';
