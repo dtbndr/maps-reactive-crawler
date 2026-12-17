@@ -26,16 +26,16 @@ An early-stage, MIT-licensed, operator-run Google Maps spatial crawler (`v0.3.0`
 
 ### Implemented & offline fixture-tested
 
-- Bounded spatial traversal core (`radius` or `bbox` plus independent `cells`, `submissions`, and `activeTime` limits).
+- Bounded spatial traversal core (`radius` or `bbox` plus independent `cells`, `submissions`, and `activeTime` limits), including gate-respecting FIFO promotion of strictly `cells`-blocked neighbors when `--cells` is raised on `resume`.
 - SQLite durable recovery and synthetic result-identity tracking across fresh-process restarts.
-- Fixture-backed offline CLI and guarded direct-provider Bright Data discovery CLI (`--preview`, `--confirm`, `--wait`, interactive TTY confirmation), including offline fixture-tested known-`snapshot_id` post-crash auto-recovery on `resume` (`resume.recovery` preview indicator: `none` / `known-snapshot` / `blocked`, continuation within previewed limits, zero resend of acknowledged attempts).
+- Fixture-backed offline CLI and guarded direct-provider Bright Data discovery CLI (`--preview`, `--confirm`, `--wait`, optional `--poll-interval-ms`, interactive TTY confirmation), including offline fixture-tested direct `--location` resolution on CLI `start` and known-`snapshot_id` post-crash auto-recovery on `resume` (`resume.recovery` preview indicator: `none` / `known-snapshot` / `blocked`, continuation within previewed limits, zero resend of acknowledged attempts).
 - Standalone location selection (`--fixture` or explicitly configured Nominatim-compatible endpoint).
 - `v0.2.0` discovery metadata extraction and tabular export (`json`, `jsonl`, `csv`, `--inside-only`, `--dedupe`).
 - Repo-root Agent Skill ([SKILL.md](SKILL.md)) and zero-dependency `v0.3.0` local `stdio` MCP server (`maps-reactive-crawler-mcp` / `dist/mcp.js`).
 
 ### Not yet implemented / unvalidated
 
-- Live-provider validation of known-`snapshot_id` post-crash auto-recovery (offline fixture-tested only; bounded live probes remain separately approval-gated). Pre-ID crashes and all ambiguous/paused/blocked interrupted states remain strictly fail-closed (`resume.recovery: "blocked"`).
+- Live-provider validation of direct `--location` on CLI `start` and known-`snapshot_id` post-crash auto-recovery (both offline fixture-tested only; bounded live probes remain separately approval-gated). Pre-ID crashes and all ambiguous/paused/blocked interrupted states remain strictly fail-closed (`resume.recovery: "blocked"`).
 - Live detail enrichment / lookup.
 - Complete end-to-end production crawler validation.
 - Synthetic fixture identity tests do **not** establish live-provider identity, retry, billing, lookup, or cancellation contracts.
@@ -142,8 +142,8 @@ mise exec -- node dist/cli.js export --checkpoint ./crawl.db --inside-only --ded
 
 ### Offline CLI rules & caveats
 
-- **`start`** requires `--checkpoint`, `--fixture`, `--lat`, `--lon`, `--spacing-m`, exactly one of `--radius-m` or `--bbox` (`SOUTH,NORTH,WEST,EAST`), and independent `--cells`, `--submissions`, and `--active-ms` limits.
-- **`resume`** requires the same `--fixture` and only accepts strictly increased `--cells`, `--submissions`, or `--active-ms` limits; it does not change geometry.
+- **`start`** requires `--checkpoint`, `--fixture`, either `--lat` + `--lon` or `--location TEXT --country CODE` (with `--location-fixture PATH` or `--location-endpoint URL --location-cache DIR --location-user-agent STRING`, optional `--location-select N`), `--spacing-m`, exactly one of `--radius-m` or `--bbox` (`SOUTH,NORTH,WEST,EAST`), and independent `--cells`, `--submissions`, and `--active-ms` limits. `--location*` is mutually exclusive with `--lat`/`--lon`; `--country` is rejected on offline `--fixture` `start` when `--location` is absent. Ambiguous offline `--location` matches always fail closed with attribution, numbered candidates, and `--location-select N` guidance; resolved metadata (`resolvedLocation`) is emitted only on `stderr` `preflight` JSON and is never persisted to SQLite checkpoints or `export`.
+- **`resume`** requires the same `--fixture` and only accepts strictly increased `--cells`, `--submissions`, or `--active-ms` limits; it does not change geometry and rejects `--location*` flags.
 - **`status`**, **`export`**, and **`cancel --checkpoint ./crawl.db`** inspect or cancel an existing checkpoint.
 - In `status`, `cells` indicates neighbors were blocked during expansion (not necessarily that the cell cap was hit). Raising `--cells` on `resume` promotes strictly `cells`-blocked neighbors FIFO when gates allow (out-of-area, already-admitted, or fail-closed states are never promoted).
 - Pending detail work is recorded but not executed. Export preserves source provenance and separates unverified observations from fixture-verified identity groups. Keep fixture and checkpoint files local and synthetic.
@@ -161,16 +161,16 @@ Provider `start` and `resume` use the direct Bright Data API (Bright Data MCP is
 ### Required provider options
 
 - **Both `start` and `resume`:** `--provider bright-data --account NAME --dataset gd_m8ebnr0q2qlklc02fz`
-- **Additional on `start`:** `--keyword TEXT --country CODE --zoom INTEGER --limit-per-input INTEGER` (zoom `0`–`21`, per-input limit `1`–`200`) plus standard geometry and limits.
-- **`resume`:** Reads query, request settings, and geometry from the checkpoint, accepts only increased limits (`--cells`, `--submissions`, `--active-ms`), and rejects stale checkpoint state on acquisition. The legacy `--evidence` flag was removed and is rejected.
+- **Additional on `start`:** `--keyword TEXT --country CODE --zoom INTEGER --limit-per-input INTEGER` (zoom `0`–`21`, per-input limit `1`–`200`), either `--lat` + `--lon` or `--location TEXT` (with `--location-fixture PATH` or `--location-endpoint URL --location-cache DIR --location-user-agent STRING`, optional `--location-select N`; mutually exclusive with `--lat`/`--lon`), plus standard geometry and limits.
+- **`resume`:** Reads query, request settings, and geometry from the checkpoint, accepts only increased limits (`--cells`, `--submissions`, `--active-ms`), rejects `--location*` flags, and rejects stale checkpoint state on acquisition. The legacy `--evidence` flag was removed and is rejected.
 
 ### Preview, approval, and polling workflow
 
 | Mode / Flag | Behavior |
 | --- | --- |
-| `--preview` | Read-only (exit `0`). Validates arguments and prints deterministic JSON (`kind: "preview"`, `invocation`, `estimate`, `notice`, `authorization: "not-authorized"`, `wait`, plus `resume` and optional `gapWarning` on `resume`). Performs **zero** credential reads (`BRIGHT_DATA_API_KEY` not required), network calls, or checkpoint writes. Uses an indicative reference rate of `$1.50` / `1,000` records (`currency: "USD"`, `ratePerThousandRecords: 1.5`, `remainingNewSubmissions`, `maxNewRecords`, `estimatedMaxAmount`, `inFlightObservations`, `assumptions`, `disclaimer`) observed in one bounded live run—**not** an account quote or cost cap. |
-| `--confirm` | Non-TTY execution. Explicit caller/agent assertion of operator approval after reviewing `--preview` (mutually exclusive with `--preview`). The CLI does not cryptographically bind `--confirm` to a prior `--preview`; the caller must ensure the executed invocation matches what was approved. |
-| Interactive TTY *(default)* | Used when neither `--preview` nor `--confirm` is passed. Requires TTY stdin/stdout and `/usr/bin/python3` with POSIX `termios.tcflush`. Displays the preview, flushes pending terminal input, prints `READY`, and accepts only `yes` + Enter; non-TTY or missing terminal support fails closed. |
+| `--preview` | Read-only (exit `0`). Validates arguments and prints deterministic JSON (`kind: "preview"`, `invocation`, `estimate`, `notice`, `authorization: "not-authorized"`, `wait`, optional `resolvedLocation` when `--location` is used, plus `resume` and optional `gapWarning` on `resume`). Coordinate-only `--preview` performs **zero** credential reads, network calls, or checkpoint writes. `--preview --location` resolves via `--location-fixture` or authorized Nominatim + `--location-cache` (warming the cache for subsequent `--confirm`) while still performing **zero** Bright Data credential reads, **zero** paid provider calls, and **zero** checkpoint writes. Uses an indicative reference rate of `$1.50` / `1,000` records (`currency: "USD"`, `ratePerThousandRecords: 1.5`, `remainingNewSubmissions`, `maxNewRecords`, `estimatedMaxAmount`, `inFlightObservations`, `assumptions`, `disclaimer`) observed in one bounded live run—**not** an account quote or cost cap. |
+| `--confirm` | Non-TTY execution. Explicit caller/agent assertion of operator approval after reviewing `--preview` (mutually exclusive with `--preview`). The CLI does not cryptographically bind `--confirm` to a prior `--preview`; the caller must ensure the executed invocation matches what was approved. Ambiguous `--location` matches fail closed in non-TTY (`--preview`, `--confirm`, or piped stdin) with attribution, numbered candidates, and `--location-select N` guidance. |
+| Interactive TTY *(default)* | Used when neither `--preview` nor `--confirm` is passed. Requires TTY stdin/stdout and `/usr/bin/python3` with POSIX `termios.tcflush`. When `--location` is ambiguous, prompts for numbered candidate selection before displaying the preview (including `resolvedLocation`), flushes pending terminal input, prints `READY`, and accepts only `yes` + Enter; non-TTY or missing terminal support fails closed. |
 | `--wait` & `--poll-interval-ms` *(optional)* | By default, `start`/`resume` run single-step (pausing with `retry-after-pending` or `observation-pending`). With `--wait`, the CLI sleeps through valid numeric `Retry-After` delays and polls `starting`/`running` snapshots every `5,000` ms (or `--poll-interval-ms N`, integer `1`–`2147483647`) within remaining `--active-ms` budget and a `20`-observation cap—keeping `activeInterval: false` during sleep, debiting sleep against `activeTime`, and failing closed on gaps, HTTP `429`, invalid `Retry-After`, or delays exceeding remaining budget. `--poll-interval-ms` requires `--wait` and fails closed on invalid/duplicate values before credential reads, prompts, network calls, or checkpoint opens. `--preview --wait` echoes `wait: true` and `pollIntervalMs` (`5000` or custom) in preview JSON; non-`--wait` previews omit `pollIntervalMs`. |
 | Execution JSON output | Prints `{ version: 1, command, status, reason, nextStep }` where `nextStep` is a deterministic, secret-free diagnostic string mapped from `reason`. |
 
@@ -208,6 +208,8 @@ mise exec -- node dist/cli.js start \
 ## Standalone location selection
 
 `location` is a separate read-only command from `start`—pass the chosen coordinates and country to `start`. Selection never implies consent to a crawler provider call.
+
+Alternatively, CLI `start` (both Bright Data provider and offline `--fixture` modes; offline fixture-tested only) accepts `--location TEXT` directly alongside `--location-fixture PATH` or `--location-endpoint URL --location-cache DIR --location-user-agent STRING` (plus optional `--location-select N`, mutually exclusive with `--lat`/`--lon`; `--location*` flags are rejected on `resume`, `status`, `cancel`, `export`, and `location`). Non-TTY `--preview`, `--confirm`, piped stdin, and all offline `--fixture` `start` runs fail closed on ambiguous matches with attribution, numbered candidates, and `--location-select N` guidance; interactive TTY provider `start` prompts for selection before showing the preview and `READY` (`yes`). Unambiguous matches surface display-only `resolvedLocation` (`text`, `label`, `country`, `latitude`, `longitude`, `attribution`) in provider preview JSON, interactive TTY display, or offline `stderr` `preflight` JSON—**never** persisted into SQLite checkpoints or `export` output.
 
 ### Synthetic fixture mode
 
@@ -287,7 +289,7 @@ mise exec -- node dist/cli.js location \
 
 CLI-capable AI coding agents can load the repo-root Agent Skill in [SKILL.md](SKILL.md) (included in `package.json` `files`). It encodes:
 
-- The approval-gated operator workflow: `location` → read-only `start --preview` → explicit operator spend approval → `start --confirm --wait` / `resume --confirm --wait` → `status` / `cancel` → `export`.
+- The approval-gated operator workflow: `location` (or direct `--location` on CLI `start`) → read-only `start --preview` → explicit operator spend approval → `start --confirm --wait` / `resume --confirm --wait` → `status` / `cancel` → `export`.
 - Fail-closed recovery rules.
 - Stream-separated tabular export—capture both streams and inspect `export_summary` for counts, `verifiedIdentity: false`, and partial/unresolved gap caveats:
 
@@ -331,16 +333,16 @@ Pass `BRIGHT_DATA_API_KEY` via client `env` (never in tool arguments or checkpoi
 
 | Tool | Access | Description |
 | --- | --- | --- |
-| `lookup_location` | Read-only | Standalone location lookup (`--json` / `--select`) via fixture or explicitly configured Nominatim-compatible endpoint. |
-| `preview_start` | Read-only | Cost/limit preview (`--preview`, optional `wait` and `pollIntervalMs` `1`–`2147483647` when `wait: true`); zero credential reads, network calls, or checkpoint writes. |
+| `lookup_location` | Read-only | Standalone location lookup (`--json` / `--select`) via fixture or explicitly configured Nominatim-compatible endpoint. Compose resolved `latitude`/`longitude` into `preview_start` and then `start_crawl`. |
+| `preview_start` | Read-only | Coordinates-only (`lat`/`lon` required) cost/limit preview (`--preview`, optional `wait` and `pollIntervalMs` `1`–`2147483647` when `wait: true`); `openWorldHint: false` with zero credential reads, network calls, or checkpoint writes. Resolve text locations first with `lookup_location`. |
 | `preview_resume` | Read-only | Resume cost/limit preview (`--preview`, optional `wait` and `pollIntervalMs` when `wait: true`) against an existing checkpoint. |
-| `start_crawl` | Paid / mutating | Runs provider `start` (`--confirm`, optional `wait: true` recommended for bounded 1–3 cell runs with optional `pollIntervalMs` `1`–`2147483647`, `wait: false` for step-by-step polling). Gated on explicit `confirm: true` after operator preview approval. |
+| `start_crawl` | Paid / mutating | Coordinates-only (`lat`/`lon` required) provider `start` (`--confirm`, optional `wait: true` recommended for bounded 1–3 cell runs with optional `pollIntervalMs` `1`–`2147483647`, `wait: false` for step-by-step polling). Resolve text locations first with `lookup_location`; gated on explicit `confirm: true` after `preview_start` and operator approval. |
 | `resume_crawl` | Paid / mutating | Runs provider `resume` (`--confirm`, optional `wait: true`/`false` and `pollIntervalMs` when `wait: true`; raising `cells` promotes strictly `cells`-blocked neighbors FIFO when gates allow). Gated on explicit `confirm: true`. |
 | `crawl_status` | Read-only | Local checkpoint status inspection. |
 | `cancel_crawl` | Local mutating | Cancels local checkpoint state only; does **not** cancel already-submitted remote provider jobs. |
 | `export_results` | Read-only | Local export supporting `json`, `jsonl`, and `csv` (with `insideOnly`, `dedupe`). For `jsonl` and `csv`, returns `{ format, content, summary }` with both records and parsed `export_summary`. |
 
-**Boundaries:** Local `stdio`-only (no HTTP/SSE listener, no hosted/multi-tenant mode, zero runtime dependencies). Paid calls remain gated on explicit `confirm: true` and operator approval.
+**Boundaries:** Local `stdio`-only (no HTTP/SSE listener, no hosted/multi-tenant mode, zero runtime dependencies). MCP `preview_start` and `start_crawl` stay coordinates-only (`lookup_location` → `preview_start` → `start_crawl`) so `preview_start` preserves `openWorldHint: false` and strict zero-network/zero-disk behavior. Paid calls remain gated on explicit `confirm: true` and operator approval.
 
 ---
 

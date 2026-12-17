@@ -160,7 +160,7 @@ const TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
   {
     name: 'lookup_location',
     description:
-      'Resolve a text location query to candidate coordinates via a synthetic fixture or guarded live Nominatim endpoint. Always runs non-interactively (--json or --select N), preserves attribution, and never authorizes a crawl.',
+      'Resolve a text location query to candidate coordinates via a synthetic fixture or guarded live Nominatim endpoint. Always runs non-interactively (--json or --select N), preserves attribution, and never authorizes a crawl. Pass the resolved latitude/longitude into preview_start and then start_crawl.',
     annotations: {
       readOnlyHint: true,
       destructiveHint: false,
@@ -185,7 +185,7 @@ const TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
   {
     name: 'preview_start',
     description:
-      'Read-only cost and parameter preview for starting a Bright Data Google Maps crawl. Uses zero credentials, makes zero network calls, and never creates or modifies checkpoints. Specify exactly one of radiusMeters or bbox.',
+      'Read-only cost and parameter preview for starting a Bright Data Google Maps crawl. Uses zero credentials, makes zero network calls, and never creates or modifies checkpoints. Accepts coordinates (lat/lon) only; resolve text locations first with lookup_location. Specify exactly one of radiusMeters or bbox.',
     annotations: {
       readOnlyHint: true,
       destructiveHint: false,
@@ -202,7 +202,7 @@ const TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
   {
     name: 'start_crawl',
     description:
-      'Execute a paid Bright Data Google Maps crawl after explicit operator spend approval (confirm: true). Always run preview_start first and obtain explicit operator approval before setting confirm: true. Specify exactly one of radiusMeters or bbox.',
+      'Execute a paid Bright Data Google Maps crawl after explicit operator spend approval (confirm: true). Always run preview_start first and obtain explicit operator approval before setting confirm: true. Accepts coordinates (lat/lon) only; resolve text locations first with lookup_location. Specify exactly one of radiusMeters or bbox.',
     // Keep destructiveHint: true to prompt spend confirmation in MCP clients, and omit
     // confirm from required so omitted confirm returns explicit preview-first refusal
     // rather than a raw schema error (verified live in Claude Desktop on 2026-12-15).
