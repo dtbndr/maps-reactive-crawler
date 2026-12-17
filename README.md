@@ -1,6 +1,6 @@
 # Maps Reactive Crawler
 
-An early-stage, MIT-licensed, operator-run Google Maps spatial crawler (`v0.3.0`) built as a TypeScript library, CLI, Agent Skill, and local `stdio` MCP server with SQLite checkpoints. A crawl starts from one operator-supplied coordinate or resolved location and reactively expands to neighboring cells based on results, within explicit geographic and work limits.
+An early-stage, MIT-licensed, operator-run Google Maps spatial crawler (`v0.4.0`) built as a TypeScript library, CLI, Agent Skill, and local `stdio` MCP server with SQLite checkpoints. A crawl starts from one operator-supplied coordinate or resolved location and reactively expands to neighboring cells based on results, within explicit geographic and work limits.
 
 **Contents**
 
@@ -28,14 +28,14 @@ An early-stage, MIT-licensed, operator-run Google Maps spatial crawler (`v0.3.0`
 
 - Bounded spatial traversal core (`radius` or `bbox` plus independent `cells`, `submissions`, and `activeTime` limits), including gate-respecting FIFO promotion of strictly `cells`-blocked neighbors when `--cells` is raised on `resume`.
 - SQLite durable recovery and synthetic result-identity tracking across fresh-process restarts.
-- Fixture-backed offline CLI and guarded direct-provider Bright Data discovery CLI (`--preview`, `--confirm`, `--wait`, optional `--poll-interval-ms`, interactive TTY confirmation), including offline fixture-tested direct `--location` resolution on CLI `start` and known-`snapshot_id` post-crash auto-recovery on `resume` (`resume.recovery` preview indicator: `none` / `known-snapshot` / `blocked`, continuation within previewed limits, zero resend of acknowledged attempts).
+- Fixture-backed offline CLI and guarded direct-provider Bright Data discovery CLI (`--preview`, `--confirm`, `--wait`, optional `--poll-interval-ms`, interactive TTY confirmation), including direct `--location` resolution on CLI `start` (bounded live-validated 2026-12-17) and offline fixture-tested known-`snapshot_id` post-crash auto-recovery on `resume` (`resume.recovery` preview indicator: `none` / `known-snapshot` / `blocked`, continuation within previewed limits, zero resend of acknowledged attempts).
 - Standalone location selection (`--fixture` or explicitly configured Nominatim-compatible endpoint).
 - `v0.2.0` discovery metadata extraction and tabular export (`json`, `jsonl`, `csv`, `--inside-only`, `--dedupe`).
 - Repo-root Agent Skill ([SKILL.md](SKILL.md)) and zero-dependency `v0.3.0` local `stdio` MCP server (`maps-reactive-crawler-mcp` / `dist/mcp.js`).
 
 ### Not yet implemented / unvalidated
 
-- Live-provider validation of direct `--location` on CLI `start` and known-`snapshot_id` post-crash auto-recovery (both offline fixture-tested only; bounded live probes remain separately approval-gated). Pre-ID crashes and all ambiguous/paused/blocked interrupted states remain strictly fail-closed (`resume.recovery: "blocked"`).
+- Live-provider validation of known-`snapshot_id` post-crash auto-recovery and multi-cell `resume --cells` promotion (both offline fixture-tested only; bounded live probes remain separately approval-gated). Pre-ID crashes and all ambiguous/paused/blocked interrupted states remain strictly fail-closed (`resume.recovery: "blocked"`).
 - Live detail enrichment / lookup.
 - Complete end-to-end production crawler validation.
 - Synthetic fixture identity tests do **not** establish live-provider identity, retry, billing, lookup, or cancellation contracts.
@@ -49,13 +49,14 @@ An early-stage, MIT-licensed, operator-run Google Maps spatial crawler (`v0.3.0`
 | 2026-12-07 | 1-cell `v0.2.0` smoke observing the 7 discovery metadata fields and `export --inside-only --dedupe --format csv` with `stderr` `export_summary` |
 | 2026-12-15 | Local `stdio` MCP end-to-end multi-cell runs (`wait: true` and `wait: false`), `--inside-only`/`--dedupe` `csv`/`jsonl` export, and CLI parity (plus 2026-12-14 read-only `preview_start` chat-app smoke check) |
 | 2026-12-16 | 1-cell `SIGKILL` mid-flight fail-closed crash probe confirming SQLite integrity and zero duplicate resend on `resume --confirm` |
+| 2026-12-17 | 1-cell direct `start --location` with live Nominatim ambiguity fail-closed, warm `--location-cache` `--preview` → `--confirm`, `--wait --poll-interval-ms`, and `export --inside-only --dedupe --format csv` |
 
 ---
 
 ## Installation and setup
 
 > [!NOTE]
-> `v0.3.0` is packaged for local/Git checkout use only (`"private": true` in [package.json](package.json); not published to npm—do not run `npx maps-reactive-crawler`).
+> `v0.4.0` is packaged for local/Git checkout use only (`"private": true` in [package.json](package.json); not published to npm—do not run `npx maps-reactive-crawler`).
 
 Install [mise](https://mise.jdx.dev/) (`mise.toml` pins Node `26.13.1`, `engines.node: ">=26 <27"`), then install and verify:
 
