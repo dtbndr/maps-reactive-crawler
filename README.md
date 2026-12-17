@@ -28,14 +28,14 @@ An early-stage, MIT-licensed, operator-run Google Maps spatial crawler (`v0.3.0`
 
 - Bounded spatial traversal core (`radius` or `bbox` plus independent `cells`, `submissions`, and `activeTime` limits).
 - SQLite durable recovery and synthetic result-identity tracking across fresh-process restarts.
-- Fixture-backed offline CLI and guarded direct-provider Bright Data discovery CLI (`--preview`, `--confirm`, `--wait`, interactive TTY confirmation).
+- Fixture-backed offline CLI and guarded direct-provider Bright Data discovery CLI (`--preview`, `--confirm`, `--wait`, interactive TTY confirmation), including offline fixture-tested known-`snapshot_id` post-crash auto-recovery on `resume` (`resume.recovery` preview indicator: `none` / `known-snapshot` / `blocked`, continuation within previewed limits, zero resend of acknowledged attempts).
 - Standalone location selection (`--fixture` or explicitly configured Nominatim-compatible endpoint).
 - `v0.2.0` discovery metadata extraction and tabular export (`json`, `jsonl`, `csv`, `--inside-only`, `--dedupe`).
 - Repo-root Agent Skill ([SKILL.md](SKILL.md)) and zero-dependency `v0.3.0` local `stdio` MCP server (`maps-reactive-crawler-mcp` / `dist/mcp.js`).
 
 ### Not yet implemented / unvalidated
 
-- Automatic post-crash recovery (current crash behavior is fail-closed with preserved gaps).
+- Live-provider validation of known-`snapshot_id` post-crash auto-recovery (offline fixture-tested only; bounded live probes remain separately approval-gated). Pre-ID crashes and all ambiguous/paused/blocked interrupted states remain strictly fail-closed (`resume.recovery: "blocked"`).
 - Live detail enrichment / lookup.
 - Complete end-to-end production crawler validation.
 - Synthetic fixture identity tests do **not** establish live-provider identity, retry, billing, lookup, or cancellation contracts.
@@ -198,6 +198,7 @@ mise exec -- node dist/cli.js start \
 
 ### Provider safety caveats
 
+- **Post-crash recovery:** When a provider run crashes after persisting a remote `snapshot_id`, `resume --preview` reports `resume.recovery: "known-snapshot"` and `resume --confirm` polls/completes that snapshot without resending and continues queued cells within previewed limits (offline fixture-tested; un-settled milliseconds from the crashed active interval are not retroactively debited against `activeTime`). Pre-ID crashes and all ambiguous, paused, live-owner, `invalid-retry-after`, or global-gap states report `resume.recovery: "blocked"` and remain strictly fail-closed (`reason: "unavailable"`, `recoveryPending: true`, zero resend). Live-provider validation of post-crash auto-recovery requires separate operator approval.
 - **Remote cancellation:** A local stop or abort does **not** cancel a remote Bright Data job. Preserve known IDs and unresolved gaps for manual inspection rather than resending uncertain work.
 - **Partial responses:** Clean cap-hit cells (`limit_per_input` reached with no malformed/error entries) record an isolated `partial` gap and still expand eligible cardinal neighbors; malformed or error-bearing partial responses fail closed as global gaps without expansion.
 - **Polling & live-readiness limits:** Single-step pauses and bounded `--wait` sleep/poll loops are offline fixture-tested; cross-resume spacing, aggregate cost bounds, provider cadence, contracts, rights, and account pricing remain live-readiness questions requiring separate operator authorization.

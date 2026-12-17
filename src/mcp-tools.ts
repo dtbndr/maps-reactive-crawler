@@ -211,7 +211,7 @@ const TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
   {
     name: 'preview_resume',
     description:
-      'Read-only cost and state preview for resuming an existing provider-bound SQLite checkpoint. Uses zero credentials, makes zero network calls, and never modifies the checkpoint.',
+      "Read-only cost and state preview for resuming an existing provider-bound SQLite checkpoint. Uses zero credentials, makes zero network calls, and never modifies the checkpoint. Reports resume.recovery ('none', 'known-snapshot' for eligible post-crash known-snapshot_id auto-recovery, or 'blocked' for fail-closed pre-ID/ambiguous crashes).",
     annotations: {
       readOnlyHint: true,
       destructiveHint: false,
@@ -228,7 +228,7 @@ const TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
   {
     name: 'resume_crawl',
     description:
-      'Resume a paid Bright Data Google Maps crawl from an existing provider-bound SQLite checkpoint after explicit operator spend approval (confirm: true). Always run preview_resume first and obtain explicit operator approval before setting confirm: true.',
+      "Resume a paid Bright Data Google Maps crawl from an existing provider-bound SQLite checkpoint after explicit operator spend approval (confirm: true). Always run preview_resume first and obtain explicit operator approval before setting confirm: true. Auto-recovers eligible post-crash known-snapshot_id checkpoints (resume.recovery === 'known-snapshot') without resending; pre-ID and ambiguous crashes (resume.recovery === 'blocked') fail closed.",
     // Same conservative rationale as start_crawl: destructiveHint: true prompts spend
     // confirmation and optional confirm allows explicit preview-first fail-closed refusal.
     annotations: {
