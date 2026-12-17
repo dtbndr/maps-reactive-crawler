@@ -1002,3 +1002,38 @@ test('end-to-end MCP preview_resume and resume_crawl promotes cellsBlocked FIFO 
     else process.env.BRIGHT_DATA_API_KEY = savedKey;
   }
 });
+
+test('preview_start and start_crawl remain coordinates-only with required lat/lon and preview_start keeps openWorldHint: false', () => {
+  const tools = new Map(listMcpTools().map(t => [t.name, t]));
+  const previewStart = tools.get('preview_start');
+  const startCrawl = tools.get('start_crawl');
+
+  assert.equal(previewStart.annotations.openWorldHint, false);
+  for (const [name, tool] of [['preview_start', previewStart], ['start_crawl', startCrawl]]) {
+    assert.ok(tool.inputSchema.required?.includes('lat'), `${name} must require lat`);
+    assert.ok(tool.inputSchema.required?.includes('lon'), `${name} must require lon`);
+    assert.equal('location' in tool.inputSchema.properties, false, `${name} must not accept text location input`);
+    assert.equal('locationSelect' in tool.inputSchema.properties, false, `${name} must not accept locationSelect input`);
+  }
+});
+
+test('lookup_location description documents composing resolved coordinates into preview_start and start_crawl', () => {
+  const tools = new Map(listMcpTools().map(t => [t.name, t]));
+  const description = tools.get('lookup_location').description;
+  assert.match(description, /preview_start/);
+  assert.match(description, /start_crawl/);
+});
+
+test('preview_start description documents coordinates-only contract and lookup_location composition', () => {
+  const tools = new Map(listMcpTools().map(t => [t.name, t]));
+  const description = tools.get('preview_start').description;
+  assert.match(description, /lookup_location/);
+  assert.match(description, /lat.*lon|coordinates/i);
+});
+
+test('start_crawl description documents coordinates-only contract and lookup_location composition', () => {
+  const tools = new Map(listMcpTools().map(t => [t.name, t]));
+  const description = tools.get('start_crawl').description;
+  assert.match(description, /lookup_location/);
+  assert.match(description, /lat.*lon|coordinates/i);
+});
