@@ -15,7 +15,7 @@ import { MAPS_DATASET } from './bright-data-mapping.js';
 import { DurableState, validateProviderBinding, type ProviderBinding } from './durable-state.js';
 import { createTraversal } from './traversal.js';
 import { createBrightDataHttpCandidate } from './bright-data-http-candidate.js';
-import { runSyntheticBrightData } from './durable-bright-data-submission.js';
+import { MAX_TIMER_MILLISECONDS, runSyntheticBrightData } from './durable-bright-data-submission.js';
 import { cancelCheckpoint, exportResults, projectOperatorStatus, resume, start, status, type ExportFormat, type FormattedExport, type OperatorResumeOptions, type OperatorStartOptions } from './operator.js';
 
 // The documented synchronous scrape acknowledgement can take one minute.
@@ -155,7 +155,7 @@ async function providerPreview(args: string[], io: CliIo): Promise<number> {
   const extra = new Map<string, string>();
   const booleans = new Set<string>();
   const ordinary: string[] = [command];
-  const providerValueFlags = ['--provider', '--account', '--dataset', '--keyword', '--country', '--zoom', '--limit-per-input'];
+  const providerValueFlags = ['--provider', '--account', '--dataset', '--keyword', '--country', '--zoom', '--limit-per-input', '--poll-interval-ms'];
   for (let i = 0; i < tokens.length;) {
     const flag = tokens[i]!;
     if (flag === '--evidence') throw new Error(EVIDENCE_REMOVED);
@@ -183,6 +183,16 @@ async function providerPreview(args: string[], io: CliIo): Promise<number> {
   ordinary.push('--fixture', 'unused');
   const parsed = parseArgs(ordinary);
   if (parsed.command !== 'start' && parsed.command !== 'resume') throw new Error('Unsupported provider command');
+  let pollIntervalMs: number | undefined;
+  if (extra.has('--poll-interval-ms')) {
+    if (!booleans.has('--wait')) throw new Error('--poll-interval-ms requires --wait');
+    const raw = extra.get('--poll-interval-ms')!;
+    const parsedPoll = /^[1-9]\d*$/.test(raw) ? Number(raw) : NaN;
+    if (!Number.isSafeInteger(parsedPoll) || parsedPoll > MAX_TIMER_MILLISECONDS) {
+      throw new Error(`Invalid --poll-interval-ms: expected integer between 1 and ${MAX_TIMER_MILLISECONDS}`);
+    }
+    pollIntervalMs = parsedPoll;
+  }
   let geometry; let limits; let keyword: string; let country: string; let zoom: number; let limitPerInput: number; let resumeDetails;
   if (parsed.command === 'start') {
     geometry = parsed.options.geometry; limits = parsed.options.limits;
@@ -193,7 +203,7 @@ async function providerPreview(args: string[], io: CliIo): Promise<number> {
     geometry = resumeDetails.geometry; limits = resumeDetails.limits;
     ({ keyword, country, zoom, limitPerInput } = resumeDetails.binding);
   }
-  const preview = previewProviderInvocation({ invocation: { operation: command, query: { keyword, country }, geometry, limits, account, dataset, zoom, limitPerInput }, submissionsUsed: resumeDetails?.submissionsUsed ?? 0, inFlightObservations: resumeDetails?.inFlightObservations ?? 0, wait: booleans.has('--wait') });
+  const preview = previewProviderInvocation({ invocation: { operation: command, query: { keyword, country }, geometry, limits, account, dataset, zoom, limitPerInput }, submissionsUsed: resumeDetails?.submissionsUsed ?? 0, inFlightObservations: resumeDetails?.inFlightObservations ?? 0, wait: booleans.has('--wait'), ...(pollIntervalMs !== undefined ? { pollIntervalMs } : {}) });
   if (preview.kind === 'blocked') throw new Error(preview.reason);
   const binding: ProviderBinding = resumeDetails ? resumeDetails.binding : validateProviderBinding({ version: 2, mode: 'bright-data', keyword, country, zoom, limitPerInput });
   const display = JSON.stringify({ ...preview, ...(resumeDetails ? { resume: resumeDetails, ...(resumeDetails.gaps.some(g => g.status !== 'resolved' && g.status !== 'skipped') ? { gapWarning: 'Gaps are keyed by cell and cause, not attempt; ambiguous recovery remains blocked.' } : {}) } : {}) }, null, 2);
@@ -213,7 +223,7 @@ async function providerPreview(args: string[], io: CliIo): Promise<number> {
     const now = Date.now();
     const deadline = now + Math.max(0, limits.activeTime - state.readTraversal().activeTime);
     const transport = createBrightDataHttpCandidate(key, PROVIDER_REQUEST_MILLISECONDS);
-    const outcome = await runSyntheticBrightData(state, transport, { requestMilliseconds: PROVIDER_REQUEST_MILLISECONDS, activeUntil: deadline, observationDeadline: deadline, maxObservations: 20, credential: key, ...(booleans.has('--wait') ? { wait: {} } : {}) });
+    const outcome = await runSyntheticBrightData(state, transport, { requestMilliseconds: PROVIDER_REQUEST_MILLISECONDS, activeUntil: deadline, observationDeadline: deadline, maxObservations: 20, credential: key, ...(booleans.has('--wait') ? { wait: pollIntervalMs !== undefined ? { pollIntervalMs } : {} } : {}) });
     state.releaseOwner();
     io.stdout(`${JSON.stringify({ version: 1, command, status: projectOperatorStatus(state.readTraversalSnapshot()), reason: outcome.reason, nextStep: providerNextStep(outcome.reason) })}\n`);
     return 0;

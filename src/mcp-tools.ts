@@ -1,5 +1,6 @@
 import { MAPS_DATASET } from './bright-data-mapping.js';
 import { runCli as defaultRunCli, type CliIo, type CliLibrary } from './cli.js';
+import { DEFAULT_WAIT_POLL_INTERVAL_MS, MAX_TIMER_MILLISECONDS } from './durable-bright-data-submission.js';
 import { cancelCheckpoint, exportResults, resume, start, status } from './operator.js';
 
 export type McpToolName =
@@ -108,6 +109,12 @@ const START_COMMON_PROPERTIES: Record<string, Record<string, unknown>> = {
     description:
       'Wait through Retry-After and snapshot polling within activeMs (recommended: true for bounded 1-3 cell MCP runs; false returns immediately for step-by-step polling)',
   },
+  pollIntervalMs: {
+    type: 'integer',
+    minimum: 1,
+    maximum: MAX_TIMER_MILLISECONDS,
+    description: `Optional snapshot polling interval in milliseconds (1..${MAX_TIMER_MILLISECONDS}, default ${DEFAULT_WAIT_POLL_INTERVAL_MS}). Requires wait: true.`,
+  },
 };
 
 const START_REQUIRED = [
@@ -129,13 +136,23 @@ const RESUME_COMMON_PROPERTIES: Record<string, Record<string, unknown>> = {
   checkpoint: { type: 'string', minLength: 1, description: 'Path to existing provider-bound SQLite checkpoint file' },
   account: { type: 'string', minLength: 1, description: 'Operator Bright Data account label' },
   dataset: { type: 'string', minLength: 1, description: `Bright Data dataset ID (defaults to '${MAPS_DATASET}')` },
-  cells: { type: 'integer', minimum: 1, description: 'Optional strictly higher cells limit (>= 1)' },
+  cells: {
+    type: 'integer',
+    minimum: 1,
+    description: 'Optional strictly higher cells limit (>= 1); raising cells promotes strictly cells-blocked neighbors FIFO when gates allow',
+  },
   submissions: { type: 'integer', minimum: 0, description: 'Optional strictly higher submissions limit (>= 0)' },
   activeMs: { type: 'integer', minimum: 0, description: 'Optional strictly higher active time limit in milliseconds (>= 0)' },
   wait: {
     type: 'boolean',
     description:
       'Wait through Retry-After and snapshot polling within activeMs (recommended: true for bounded 1-3 cell MCP runs; false returns immediately for step-by-step polling)',
+  },
+  pollIntervalMs: {
+    type: 'integer',
+    minimum: 1,
+    maximum: MAX_TIMER_MILLISECONDS,
+    description: `Optional snapshot polling interval in milliseconds (1..${MAX_TIMER_MILLISECONDS}, default ${DEFAULT_WAIT_POLL_INTERVAL_MS}). Requires wait: true.`,
   },
 };
 
@@ -440,6 +457,10 @@ function buildStartArgv(record: Record<string, unknown>, mode: 'preview' | 'conf
   const submissions = requireSafeInt(record, 'submissions', 0);
   const activeMs = requireSafeInt(record, 'activeMs', 0);
   const wait = optionalBoolean(record, 'wait') ?? false;
+  const pollIntervalMs = optionalSafeInt(record, 'pollIntervalMs', 1, MAX_TIMER_MILLISECONDS);
+  if (pollIntervalMs !== undefined && !wait) {
+    throw new ValidationError('"pollIntervalMs" requires "wait": true');
+  }
 
   const hasRadius = record.radiusMeters !== undefined;
   const hasBbox = record.bbox !== undefined;
@@ -482,6 +503,7 @@ function buildStartArgv(record: Record<string, unknown>, mode: 'preview' | 'conf
     '--active-ms', String(activeMs),
     mode === 'preview' ? '--preview' : '--confirm',
     ...(wait ? ['--wait'] : []),
+    ...(pollIntervalMs !== undefined ? ['--poll-interval-ms', String(pollIntervalMs)] : []),
   ];
 }
 
@@ -493,6 +515,10 @@ function buildResumeArgv(record: Record<string, unknown>, mode: 'preview' | 'con
   const submissions = optionalSafeInt(record, 'submissions', 0);
   const activeMs = optionalSafeInt(record, 'activeMs', 0);
   const wait = optionalBoolean(record, 'wait') ?? false;
+  const pollIntervalMs = optionalSafeInt(record, 'pollIntervalMs', 1, MAX_TIMER_MILLISECONDS);
+  if (pollIntervalMs !== undefined && !wait) {
+    throw new ValidationError('"pollIntervalMs" requires "wait": true');
+  }
 
   return [
     'resume',
@@ -505,6 +531,7 @@ function buildResumeArgv(record: Record<string, unknown>, mode: 'preview' | 'con
     ...(activeMs !== undefined ? ['--active-ms', String(activeMs)] : []),
     mode === 'preview' ? '--preview' : '--confirm',
     ...(wait ? ['--wait'] : []),
+    ...(pollIntervalMs !== undefined ? ['--poll-interval-ms', String(pollIntervalMs)] : []),
   ];
 }
 

@@ -1,6 +1,6 @@
 import { readOnlyBoundSnapshot, validateProviderBinding, type ProviderBinding } from './durable-state.js';
 import { MAPS_DATASET } from './bright-data-mapping.js';
-import { classifyProviderRecovery, type ProviderRecoveryMode } from './durable-bright-data-submission.js';
+import { classifyProviderRecovery, DEFAULT_WAIT_POLL_INTERVAL_MS, MAX_TIMER_MILLISECONDS, type ProviderRecoveryMode } from './durable-bright-data-submission.js';
 import { validateOperatorConfig, type OperatorConfig } from './operator.js';
 import { effectiveResumeLimits, providerResumeFingerprint } from './provider-resume-fingerprint.js';
 export { effectiveResumeLimits } from './provider-resume-fingerprint.js';
@@ -11,7 +11,7 @@ type Estimate = {
   currency: 'USD'; ratePerThousandRecords: number; remainingNewSubmissions: number; maxNewRecords: number; estimatedMaxAmount: number;
   inFlightObservations: number; assumptions: string; disclaimer: string;
 };
-export type ProviderPreview = { kind: 'blocked'; reason: string } | { kind: 'preview'; invocation: Invocation; estimate: Estimate; notice: string; authorization: 'not-authorized'; wait: boolean };
+export type ProviderPreview = { kind: 'blocked'; reason: string } | { kind: 'preview'; invocation: Invocation; estimate: Estimate; notice: string; authorization: 'not-authorized'; wait: boolean; pollIntervalMs?: number };
 
 // Observed in docs/research/bounded-live-discovery-observation.md; indicative only, not an account quote.
 const REFERENCE_RATE_USD_PER_THOUSAND_RECORDS = 1.5;
@@ -36,6 +36,13 @@ export function previewProviderInvocation(input: unknown): ProviderPreview {
   catch { return blocked('Invalid effective invocation'); }
   const wait = input.wait ?? false;
   if (typeof wait !== 'boolean') return blocked('Invalid wait setting');
+  const rawPollIntervalMs = input.pollIntervalMs;
+  if (rawPollIntervalMs !== undefined) {
+    if (!wait) return blocked('pollIntervalMs requires wait: true');
+    if (typeof rawPollIntervalMs !== 'number' || !Number.isSafeInteger(rawPollIntervalMs) || rawPollIntervalMs < 1 || rawPollIntervalMs > MAX_TIMER_MILLISECONDS) {
+      return blocked(`Invalid pollIntervalMs setting: expected integer between 1 and ${MAX_TIMER_MILLISECONDS}`);
+    }
+  }
   const submissionsUsed = input.submissionsUsed ?? 0; const inFlightObservations = input.inFlightObservations ?? 0;
   if (!count(submissionsUsed) || !count(inFlightObservations)) return blocked('Invalid submission or in-flight count');
   const { limits, limitPerInput } = invocation as unknown as Invocation;
@@ -44,6 +51,7 @@ export function previewProviderInvocation(input: unknown): ProviderPreview {
   // Snapshot the displayed values; later caller mutation cannot change the preview.
   return structuredClone({
     kind: 'preview', invocation: invocation as Invocation, notice: wait ? NOTICE + WAIT_NOTICE : NOTICE, authorization: 'not-authorized', wait,
+    ...(wait ? { pollIntervalMs: rawPollIntervalMs ?? DEFAULT_WAIT_POLL_INTERVAL_MS } : {}),
     estimate: {
       currency: 'USD', ratePerThousandRecords: REFERENCE_RATE_USD_PER_THOUSAND_RECORDS, remainingNewSubmissions, maxNewRecords, estimatedMaxAmount: maxNewRecords * REFERENCE_RATE_USD_PER_THOUSAND_RECORDS / 1000, inFlightObservations,
       assumptions: 'Upper bound: every remaining new submission returns the full limit-per-input records. Already-submitted (in-flight) observations are not recounted; later retrievals are not priced separately.',
