@@ -12,6 +12,24 @@ export type LocationCandidate = {
   longitude: number;
 };
 
+export type ResolvedLocation = {
+  text: string;
+  label: string;
+  country: string;
+  latitude: number;
+  longitude: number;
+  attribution: string;
+};
+
+export type ResolveStartLocationOptions = {
+  text: string;
+  country: string;
+  resolver: LocationResolver;
+  selectNumber?: number;
+  interactive: boolean;
+  select?: LocationSelection;
+};
+
 export type LocationResolver = (
   query: string,
   country: string,
@@ -129,6 +147,12 @@ export async function resolveLocation(
   }
   const candidate = candidates[selected]!;
   return { country, latitude: candidate.latitude, longitude: candidate.longitude };
+}
+
+export async function resolveStartLocation(
+  _options: ResolveStartLocationOptions,
+): Promise<ResolvedLocation> {
+  return { text: '', label: '', country: '', latitude: NaN, longitude: NaN, attribution: '' };
 }
 
 const terminalHelper = String.raw`

@@ -1,6 +1,13 @@
 import { appendFileSync } from 'node:fs';
+const originalFetch = globalThis.fetch;
 let progressPolls = 0;
 globalThis.fetch = async (url, options) => {
+  if (process.env.SYNTHETIC_ALLOW_LOOPBACK_LOCATION === '1') {
+    const parsed = new URL(typeof url === 'string' ? url : url.toString());
+    if (parsed.hostname === '127.0.0.1') {
+      return originalFetch(url, options);
+    }
+  }
   appendFileSync(process.env.SYNTHETIC_CALLS, JSON.stringify({url, method:options.method, body:options.body && JSON.parse(options.body)}) + '\n');
   if (process.env.SYNTHETIC_SCENARIO === 'running-then-ready') {
     const path = new URL(url).pathname;
