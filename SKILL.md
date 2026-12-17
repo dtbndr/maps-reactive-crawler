@@ -42,4 +42,4 @@ Run via `mise exec -- node dist/cli.js <cmd>`, `./dist/cli.js <cmd>`, or `maps-r
 ## Caveats
 
 - `--dedupe` is unverified `provider_place_id` grouping (`verifiedIdentity: false`); `exhaustive: false` always holds. The 7 nullable discovery fields are unverified.
-- Live-validated: Nominatim+Bright Data (2026-12-05), 3-cell `--wait`/`resume`/export (2026-12-07), `v0.2.0` metadata+CSV (2026-12-07), `stdio` MCP (2026-12-15), `SIGKILL` probe (2026-12-16), `start --location` (2026-12-17). Known-`snapshot_id` recovery and `--cells` promotion are offline-tested only; detail enrichment deferred.
+- Live-validated: Nominatim+Bright Data (2026-12-05), 3-cell `--wait`/`resume`/export (2026-12-07), `v0.2.0` metadata+CSV (2026-12-07), `stdio` MCP (2026-12-15), pre-ID `SIGKILL` (2026-12-16), `start --location`, known-`snapshot_id` recovery, and `--cells` promotion (2026-12-17). Pre-ID/ambiguous crashes stay fail-closed; detail enrichment deferred.
