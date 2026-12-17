@@ -1,7 +1,20 @@
 import type { DurableState } from './durable-state.js';
 import { submitOnce, observeOnce, retrieveOnce, type SyntheticTransport, type HandoffBounds } from './bright-data-handoff.js';
 import { mapAdmittedDiscoveryRequest, type Candidate } from './bright-data-mapping.js';
-import { admitNextCell, reserveSubmission, dispatchSubmission, confirmNoSend, markUncertain, applyDiscoveryResult, unresolvedSubmissionBlock, type Attempt } from './traversal.js';
+import { admitNextCell, reserveSubmission, dispatchSubmission, confirmNoSend, markUncertain, applyDiscoveryResult, unresolvedSubmissionBlock, type Attempt, type TraversalState } from './traversal.js';
+
+export type ProviderRecoveryMode = 'none' | 'known-snapshot' | 'blocked';
+
+export function canAutoRecoverKnownSnapshot(_state: TraversalState): boolean {
+  return false;
+}
+
+export function classifyProviderRecovery(
+  _state: TraversalState,
+  _owner: { pid: number | null; alive: boolean } = { pid: null, alive: false },
+): ProviderRecoveryMode {
+  return 'unimplemented' as ProviderRecoveryMode;
+}
 
 export const DEFAULT_WAIT_POLL_INTERVAL_MS = 5000;
 export type WaitBounds = { pollIntervalMs?: number; sleep?: (milliseconds: number) => Promise<void> };
