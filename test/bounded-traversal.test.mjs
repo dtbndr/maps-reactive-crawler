@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { validateGeometry, createTraversal, admitNextCell, applyDiscoveryResult, reserveSubmission, dispatchSubmission, markUncertain, debitActiveTime, observeKnownId, cancelTraversal, reportTraversal, skipAttempt, authorizeResend, pauseTraversal, resumeTraversal, updateTraversalLimits } from '../dist/index.js';
+import { validateGeometry, createTraversal, admitNextCell, applyDiscoveryResult, reserveSubmission, dispatchSubmission, markUncertain, debitActiveTime, observeKnownId, cancelTraversal, reportTraversal, skipAttempt, authorizeResend, pauseTraversal, resumeTraversal, updateTraversalLimits, promoteCellsBlocked } from '../dist/index.js';
 const geometry = validateGeometry({ seed: { latitude: 0, longitude: 0 }, spacing: 100, area: { type: 'bbox', south: -1, north: 1, west: -1, east: 1 } });
 const narrowGeometry = validateGeometry({ seed: { latitude: 0, longitude: 0 }, spacing: 100, area: { type: 'bbox', south: -0.0001, north: 0.0001, west: -0.0001, east: 0.001 } });
 const limits = { cells: 2, submissions: 2, activeTime: 10 };
@@ -397,4 +397,150 @@ test('queued initial work and running work cannot be reported complete', () => {
 test('discovery result cannot be applied before a submission is dispatched', () => {
   const state = admitNextCell(createTraversal(geometry, limits));
   assert.throws(() => applyDiscoveryResult(state, '0,0', { status: 'empty' }), /dispatched/i);
+});
+
+// ============================================================================
+// Strictly cells-blocked tracking and promoteCellsBlocked contracts
+// ============================================================================
+
+function makeCellsBlockedState(cellLimit = 1, activeTime = 100) {
+  let state = admitNextCell(createTraversal(geometry, { cells: cellLimit, submissions: 10, activeTime }));
+  state = dispatchSubmission(reserveSubmission(state, '0,0'), '0,0');
+  state = applyDiscoveryResult(state, '0,0', { status: 'success', candidates: [{ id: 'seed-1' }] });
+  return state;
+}
+
+test('createTraversal initializes cellsBlocked to an empty array', () => {
+  const state = createTraversal(geometry, { cells: 2, submissions: 2, activeTime: 10 });
+  assert.deepEqual(state.cellsBlocked, []);
+});
+
+test('applyDiscoveryResult records strictly cells-blocked neighbors in discovery order', () => {
+  const state = makeCellsBlockedState(2);
+  // neighbors(0,0) = [[0,1], [0,-1], [1,0], [-1,0]] -> 0,1 admitted; rest strictly cells-blocked
+  assert.deepEqual(state.admitted, ['0,0', '0,1']);
+  assert.deepEqual(state.blocked, ['0,-1', '1,0', '-1,0']);
+  assert.deepEqual(state.cellsBlocked, ['0,-1', '1,0', '-1,0']);
+});
+
+test('applyDiscoveryResult does not record cellsBlocked when blocked by paused, cancelled, or activeTime', () => {
+  for (const [label, stop] of [
+    ['paused', s => pauseTraversal(s)],
+    ['cancelled', s => cancelTraversal(s)],
+    ['activeTime', s => debitActiveTime(s, 100)],
+  ]) {
+    let state = admitNextCell(createTraversal(geometry, { cells: 1, submissions: 10, activeTime: 100 }));
+    state = dispatchSubmission(reserveSubmission(state, '0,0'), '0,0');
+    state = stop(state);
+    state = applyDiscoveryResult(state, '0,0', { status: 'success', candidates: [{ id: 'seed-1' }] });
+    assert.equal(state.blocked.length, 4, `${label}: neighbors should be recorded in blocked`);
+    assert.deepEqual(state.cellsBlocked, [], `${label}: neighbors must not be recorded in cellsBlocked`);
+  }
+});
+
+test('applyDiscoveryResult never upgrades a key already in blocked for a non-cells reason to cellsBlocked', () => {
+  // Expand 0,0 with cells=2 so 0,1 is admitted and 0,-1, 1,0, -1,0 are cellsBlocked.
+  // Actually set up a cell 1,0 already blocked due to activeTime, then expand 0,1 (whose neighbor is 1,1; use 0,0 -> 0,1 -> 1,1 -> 1,0 or seed with blocked=['1,0']).
+  let state = admitNextCell(createTraversal(geometry, { cells: 2, submissions: 10, activeTime: 100 }));
+  state = dispatchSubmission(reserveSubmission(state, '0,0'), '0,0');
+  state = { ...state, blocked: ['1,0'], cellsBlocked: [] };
+  state = applyDiscoveryResult(state, '0,0', { status: 'success', candidates: [{ id: 'seed-1' }] });
+  assert.ok(state.blocked.includes('1,0'));
+  assert.equal(state.cellsBlocked.includes('1,0'), false, 'previously blocked key must not be upgraded to cellsBlocked');
+  assert.deepEqual(state.cellsBlocked, ['0,-1', '-1,0']);
+});
+
+test('applyDiscoveryResult prunes newly admitted key from blocked and cellsBlocked when admitted after updateTraversalLimits', () => {
+  // Seed 0,0 with cells=1 blocks 0,1, 0,-1, 1,0, -1,0 in both blocked and cellsBlocked.
+  // Raise limits.cells directly via updateTraversalLimits (no promoteCellsBlocked) and simulate admitting 0,1 on expansion from 1,1 (neighbor 0,1) or 0,0 -> 0,1.
+  let state = makeCellsBlockedState(2); // admitted: ['0,0', '0,1'], blocked/cellsBlocked: ['0,-1', '1,0', '-1,0']
+  // Now raise cells to 5 without promoting, then expand 0,1? Its neighbors are [0,2], [0,0], [1,1], [-1,1] (not 1,0).
+  // Use a state where 0,1 is in blocked & cellsBlocked, raise cells to 3, and expand 0,0.
+  let direct = admitNextCell(createTraversal(geometry, { cells: 3, submissions: 10, activeTime: 100 }));
+  direct = dispatchSubmission(reserveSubmission(direct, '0,0'), '0,0');
+  direct = { ...direct, blocked: ['0,1', '0,-1'], cellsBlocked: ['0,1', '0,-1'] };
+  direct = applyDiscoveryResult(direct, '0,0', { status: 'success', candidates: [{ id: 'seed-1' }] });
+  assert.ok(direct.admitted.includes('0,1'));
+  assert.ok(direct.admitted.includes('0,-1'));
+  assert.equal(direct.blocked.includes('0,1'), false);
+  assert.equal(direct.cellsBlocked.includes('0,1'), false);
+  assert.equal(direct.blocked.includes('0,-1'), false);
+  assert.equal(direct.cellsBlocked.includes('0,-1'), false);
+});
+
+test('promoteCellsBlocked promotes FIFO up to limits.cells - admitted.length and preserves remainder', () => {
+  let state = makeCellsBlockedState(1); // admitted: ['0,0'], blocked & cellsBlocked: ['0,1', '0,-1', '1,0', '-1,0']
+  state = updateTraversalLimits(state, { cells: 3, submissions: 10, activeTime: 100 });
+  assert.deepEqual(state.admitted, ['0,0'], 'updateTraversalLimits must remain non-promoting');
+
+  const promoted = promoteCellsBlocked(state);
+  assert.deepEqual(promoted.admitted, ['0,0', '0,1', '0,-1']);
+  assert.deepEqual(promoted.queue, ['0,1', '0,-1']);
+  assert.deepEqual(promoted.cells['0,1'], { outcome: 'queued' });
+  assert.deepEqual(promoted.cells['0,-1'], { outcome: 'queued' });
+  assert.deepEqual(promoted.blocked, ['1,0', '-1,0']);
+  assert.deepEqual(promoted.cellsBlocked, ['1,0', '-1,0']);
+});
+
+test('promoteCellsBlocked fails closed on untagged blocked entries (cellsBlocked omitted or key absent)', () => {
+  let state = makeCellsBlockedState(1);
+  state = updateTraversalLimits(state, { cells: 5, submissions: 10, activeTime: 100 });
+  // Positive control: with cellsBlocked intact, promotion happens.
+  assert.equal(promoteCellsBlocked(state).admitted.length, 5);
+
+  const legacyOmitted = { ...state, cellsBlocked: undefined };
+  const afterOmitted = promoteCellsBlocked(legacyOmitted);
+  assert.deepEqual(afterOmitted.admitted, ['0,0']);
+  assert.deepEqual(afterOmitted.blocked, state.blocked);
+
+  const partialTagged = { ...state, cellsBlocked: ['1,0'] };
+  const afterPartial = promoteCellsBlocked(partialTagged);
+  assert.deepEqual(afterPartial.admitted, ['0,0', '1,0']);
+  assert.deepEqual(afterPartial.blocked, ['0,1', '0,-1', '-1,0']);
+  assert.deepEqual(afterPartial.cellsBlocked, []);
+});
+
+test('promoteCellsBlocked is a no-op under every stop, recovery, and gap gate (with positive control)', () => {
+  let base = makeCellsBlockedState(1);
+  base = updateTraversalLimits(base, { cells: 3, submissions: 10, activeTime: 100 });
+
+  // Positive control: open gates promote 2 cells.
+  assert.equal(promoteCellsBlocked(base).admitted.length, 3);
+
+  const gatedCases = [
+    ['paused', { ...base, paused: true }],
+    ['cancelled', { ...base, cancelled: true }],
+    ['recoveryPending', { ...base, recoveryPending: true }],
+    ['activeInterval', { ...base, activeInterval: true }],
+    ['activeTime at limit', { ...base, activeTime: 100 }],
+    ['unresolvedSubmissionBlock', {
+      ...base,
+      attempts: [{ ...base.attempts[0], status: 'uncertain', submissionBlockReason: 'invalid-retry-after' }],
+    }],
+    ['unresolved global gap', {
+      ...base,
+      gaps: [{ cellKey: '0,0', cause: 'failed', scope: 'global', status: 'unresolved' }],
+    }],
+    ['unresolved detailGaps', {
+      ...base,
+      detailGaps: [{ workId: 'detail:observation:1', identity: 'observation:1', observationIds: ['work:0,0:attempt:1:observation:1'], status: 'unresolved' }],
+    }],
+    ['unknown-ID detailWork (dispatched without knownId)', {
+      ...base,
+      detailWork: [{
+        id: 'detail:observation:work:0,0:attempt:1:observation:1',
+        status: 'dispatched',
+        identity: 'observation:work:0,0:attempt:1:observation:1',
+        observationIds: ['work:0,0:attempt:1:observation:1'],
+        attempts: [{ id: 'detail:observation:work:0,0:attempt:1:observation:1:attempt:1', status: 'dispatched' }],
+      }],
+    }],
+  ];
+
+  for (const [label, gated] of gatedCases) {
+    const result = promoteCellsBlocked(gated);
+    assert.deepEqual(result.admitted, ['0,0'], `${label}: must not promote`);
+    assert.deepEqual(result.queue, [], `${label}: queue must remain empty`);
+    assert.deepEqual(result.cellsBlocked, gated.cellsBlocked, `${label}: cellsBlocked must remain unchanged`);
+  }
 });

@@ -411,3 +411,38 @@ test('serialized traversal writes and transitions must retain validated time mar
     d.close();
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('DurableState accepts valid cellsBlocked subset of blocked and omitted cellsBlocked', () => {
+  const { dir, path } = temp();
+  try {
+    const d = DurableState.open(path);
+    const base = createTraversal(activeIntervalGeometry, { cells: 1, submissions: 1, activeTime: 10 });
+    const withValid = { ...base, blocked: ['0,1', '0,-1'], cellsBlocked: ['0,1'] };
+    d.writeTraversal(withValid);
+    assert.deepEqual(d.readTraversal().cellsBlocked, ['0,1']);
+
+    const omitted = { ...base, blocked: ['0,1'] };
+    delete omitted.cellsBlocked;
+    d.writeTraversal(omitted);
+    assert.equal(d.readTraversal().cellsBlocked, undefined);
+    d.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+for (const [label, mutate] of [
+  ['non-array cellsBlocked', s => ({ ...s, blocked: ['0,1'], cellsBlocked: '0,1' })],
+  ['duplicate keys in cellsBlocked', s => ({ ...s, blocked: ['0,1'], cellsBlocked: ['0,1', '0,1'] })],
+  ['invalid cell key in cellsBlocked', s => ({ ...s, blocked: ['0,1'], cellsBlocked: ['not-a-cell'] })],
+  ['cellsBlocked key not in blocked', s => ({ ...s, blocked: ['0,1'], cellsBlocked: ['0,-1'] })],
+  ['cellsBlocked key already in admitted', s => ({ ...s, blocked: ['0,0'], cellsBlocked: ['0,0'] })],
+]) {
+  test(`DurableState rejects ${label}`, () => {
+    const { dir, path } = temp();
+    try {
+      const d = DurableState.open(path);
+      const base = createTraversal(activeIntervalGeometry, { cells: 1, submissions: 1, activeTime: 10 });
+      assert.throws(() => d.writeTraversal(mutate(base)), /Corrupt traversal checkpoint/);
+      d.close();
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+}

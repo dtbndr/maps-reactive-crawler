@@ -154,6 +154,7 @@ export type TraversalState = {
   submissions: number;
   activeTime: number;
   blocked: string[];
+  cellsBlocked?: string[];
   attempts: Attempt[];
   cancelled: boolean;
   activeInterval?: boolean;
@@ -516,6 +517,10 @@ export function updateTraversalLimits(
     throw new Error('Invalid finite traversal limits');
   }
   return { ...state, limits: { ...limits } };
+}
+
+export function promoteCellsBlocked(state: TraversalState): TraversalState {
+  return state;
 }
 
 export function cancelTraversal(state: TraversalState): TraversalState {

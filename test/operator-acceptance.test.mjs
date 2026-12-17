@@ -248,16 +248,96 @@ test('harness cancellation is a separate durable outcome with its own public res
   } finally { rmSync(files.directory, { recursive: true, force: true }); }
 });
 
-test('increasing the cell cap does not promote neighbors blocked at expansion', () => {
+test('raising --cells on resume promotes strictly cells-blocked neighbors and crawls them when --submissions allows', () => {
   const files = createFiles();
   try {
     const start = run(['start', '--checkpoint', files.checkpoint, '--fixture', files.fixture, '--lat', '0', '--lon', '0', '--spacing-m', '100', '--radius-m', '300', '--cells', '1', '--submissions', '1', '--active-ms', '10000']);
     const before = commandJson(start).status;
     assert.deepEqual(before.frontier.blocked, ['-1,0', '0,-1', '0,1', '1,0']);
     const resumed = commandJson(run(['resume', '--checkpoint', files.checkpoint, '--fixture', files.fixture, '--cells', '2', '--submissions', '2'])).status;
-    assert.deepEqual(resumed.frontier.blocked, before.frontier.blocked);
+    assert.equal(resumed.counters.admitted, 2);
+    assert.equal(resumed.counters.submissions, 2);
     assert.deepEqual(resumed.frontier.queued, []);
-    assert.equal(resumed.counters.submissions, 1);
+    // 0,1 was promoted FIFO and crawled; its own eligible neighbors (0,2, 1,1, -1,1) are blocked by cells=2
+    assert.equal(resumed.frontier.blocked.includes('0,1'), false);
+    assert.ok(resumed.frontier.blocked.includes('0,-1'));
     assertNoCoverageClaim(resumed);
+  } finally { rmSync(files.directory, { recursive: true, force: true }); }
+});
+
+test('raising --cells alone at submission cap promotes into queue without submitting, and later resume --submissions crawls them', () => {
+  const files = createFiles();
+  try {
+    const start = run(['start', '--checkpoint', files.checkpoint, '--fixture', files.fixture, '--lat', '0', '--lon', '0', '--spacing-m', '100', '--radius-m', '300', '--cells', '1', '--submissions', '1', '--active-ms', '10000']);
+    assert.equal(commandJson(start).status.counters.admitted, 1);
+
+    const promotedOnly = commandJson(run(['resume', '--checkpoint', files.checkpoint, '--fixture', files.fixture, '--cells', '2'])).status;
+    assert.equal(promotedOnly.counters.admitted, 2);
+    assert.equal(promotedOnly.counters.submissions, 1);
+    assert.deepEqual(promotedOnly.frontier.queued, ['0,1']);
+    assert.deepEqual(promotedOnly.frontier.blocked, ['-1,0', '0,-1', '1,0']);
+
+    const crawled = commandJson(run(['resume', '--checkpoint', files.checkpoint, '--fixture', files.fixture, '--submissions', '2'])).status;
+    assert.equal(crawled.counters.submissions, 2);
+    assert.deepEqual(crawled.frontier.queued, []);
+    assertNoCoverageClaim(crawled);
+  } finally { rmSync(files.directory, { recursive: true, force: true }); }
+});
+
+test('resume --cells does not promote neighbors blocked under activeTime, paused, cancelled, or untagged blocked', () => {
+  const files = createFiles();
+  try {
+    // 1. Start with cells=1, submissions=1, activeTime=10000 -> 4 neighbors strictly cellsBlocked.
+    const start = run(['start', '--checkpoint', files.checkpoint, '--fixture', files.fixture, '--lat', '0', '--lon', '0', '--spacing-m', '100', '--radius-m', '300', '--cells', '1', '--submissions', '1', '--active-ms', '10000']);
+    assert.equal(commandJson(start).status.frontier.blocked.length, 4);
+
+    // Strip cellsBlocked to simulate legacy untagged blocked checkpoint.
+    const identity = parseSyntheticFixture(readFileSync(files.fixture)).identity;
+    let db = DurableState.openBound(files.checkpoint, identity);
+    try {
+      const s = db.readTraversal();
+      const untagged = { ...s };
+      delete untagged.cellsBlocked;
+      db.writeTraversal(untagged);
+      db.releaseOwner();
+    } finally { db.close(); }
+
+    const untaggedResumed = commandJson(run(['resume', '--checkpoint', files.checkpoint, '--fixture', files.fixture, '--cells', '2', '--submissions', '2'])).status;
+    assert.equal(untaggedResumed.counters.admitted, 1);
+    assert.deepEqual(untaggedResumed.frontier.queued, []);
+    assert.equal(untaggedResumed.counters.submissions, 1);
+
+    // 2. Restore cellsBlocked but set activeTime === limits.activeTime -> must not promote.
+    db = DurableState.openBound(files.checkpoint, identity);
+    try {
+      const s = db.readTraversal();
+      db.writeTraversal({ ...s, cellsBlocked: [...s.blocked], activeTime: s.limits.activeTime });
+      db.releaseOwner();
+    } finally { db.close(); }
+    const timeBlocked = commandJson(run(['resume', '--checkpoint', files.checkpoint, '--fixture', files.fixture, '--cells', '3'])).status;
+    assert.equal(timeBlocked.counters.admitted, 1);
+    assert.deepEqual(timeBlocked.frontier.queued, []);
+
+    // 3. Paused -> must not promote.
+    db = DurableState.openBound(files.checkpoint, identity);
+    try {
+      const s = db.readTraversal();
+      db.writeTraversal({ ...s, activeTime: 1, paused: true });
+      db.releaseOwner();
+    } finally { db.close(); }
+    const pausedResumed = commandJson(run(['resume', '--checkpoint', files.checkpoint, '--fixture', files.fixture, '--cells', '4'])).status;
+    assert.equal(pausedResumed.counters.admitted, 1);
+    assert.deepEqual(pausedResumed.frontier.queued, []);
+
+    // 4. Cancelled -> must not promote.
+    db = DurableState.openBound(files.checkpoint, identity);
+    try {
+      const s = db.readTraversal();
+      db.writeTraversal({ ...s, paused: false, cancelled: true });
+      db.releaseOwner();
+    } finally { db.close(); }
+    const cancelledResumed = commandJson(run(['resume', '--checkpoint', files.checkpoint, '--fixture', files.fixture, '--cells', '5'])).status;
+    assert.equal(cancelledResumed.counters.admitted, 1);
+    assert.deepEqual(cancelledResumed.frontier.queued, []);
   } finally { rmSync(files.directory, { recursive: true, force: true }); }
 });

@@ -243,3 +243,115 @@ test('CLI pre-ID crash fails closed on resume --confirm --wait with reason unava
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('CLI resume --confirm --wait --cells --submissions recovers known-snapshot crash, promotes cellsBlocked FIFO ahead of newly expanded neighbors, and completes with zero resend', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cli-recovery-promote-'));
+  try {
+    const checkpoint = join(dir, 'checkpoint.db');
+    const base = createTraversal(geometry, { cells: 2, submissions: 2, activeTime: 10000 });
+    const state = {
+      ...base,
+      queue: [],
+      admitted: ['0,0', '0,1'],
+      blocked: ['0,-1', '1,0', '-1,0'],
+      cellsBlocked: ['0,-1', '1,0', '-1,0'],
+      submissions: 2,
+      activeInterval: true,
+      cells: { '0,0': { outcome: 'nonempty' }, '0,1': { outcome: 'running' } },
+      attempts: [
+        { id: 'work:0,0:attempt:1', workId: 'work:0,0', cellKey: '0,0', status: 'observed', knownId: 'snap-seed' },
+        { id: 'work:0,1:attempt:1', workId: 'work:0,1', cellKey: '0,1', status: 'observing', knownId: 'snap-0-0' },
+      ],
+    };
+    DurableState.createBound(checkpoint, binding, state);
+    const db = new DatabaseSync(checkpoint);
+    try {
+      db.prepare('INSERT INTO owner VALUES(1, ?)').run(DEAD_PID);
+    } finally {
+      db.close();
+    }
+
+    const calls = join(dir, 'calls');
+    const env = {
+      ...process.env,
+      BRIGHT_DATA_API_KEY: 'synthetic-key',
+      SYNTHETIC_CALLS: calls,
+      SYNTHETIC_SCENARIO: 'known-snapshot-multicell',
+      NODE_OPTIONS: preloads('provider-fetch-preload'),
+    };
+
+    const resumed = spawnSync(
+      process.execPath,
+      [...resumeBaseArgs(checkpoint), '--confirm', '--wait', '--cells', '3', '--submissions', '3'],
+      { encoding: 'utf8', timeout: 15000, env, stdio: ['ignore', 'pipe', 'pipe'] },
+    );
+    assert.equal(resumed.status, 0, resumed.stderr + resumed.stdout);
+    const result = JSON.parse(resumed.stdout.trim());
+    assert.equal(result.command, 'resume');
+    assert.equal(result.reason, 'submission-limit');
+    assert.equal(result.status.state, 'idle');
+    assert.equal(result.status.counters.admitted, 3);
+    assert.equal(result.status.counters.submissions, 3);
+
+    const finalState = logicalState(checkpoint).traversal[0].payload;
+    assert.deepEqual(finalState.admitted, ['0,0', '0,1', '0,-1']);
+    assert.equal(finalState.attempts.filter(a => a.cellKey === '0,1').length, 1);
+    assert.equal(finalState.attempts.filter(a => a.cellKey === '0,-1').length, 1);
+    assert.deepEqual(
+      requestsOf(calls).map(r => [r.method, new URL(r.url).pathname]),
+      [
+        ['GET', '/datasets/v3/progress/snap-0-0'],
+        ['GET', '/datasets/v3/snapshot/snap-0-0'],
+        ['POST', '/datasets/v3/scrape'],
+        ['GET', '/datasets/v3/progress/snap-neighbor-1'],
+        ['GET', '/datasets/v3/snapshot/snap-neighbor-1'],
+      ],
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('CLI resume --confirm --cells alone at submission cap promotes cellsBlocked into queue and stops with submission-limit without network calls', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cli-promote-subcap-'));
+  try {
+    const checkpoint = join(dir, 'checkpoint.db');
+    const base = createTraversal(geometry, { cells: 1, submissions: 1, activeTime: 10000 });
+    const state = {
+      ...base,
+      queue: [],
+      admitted: ['0,0'],
+      blocked: ['0,1', '0,-1', '1,0', '-1,0'],
+      cellsBlocked: ['0,1', '0,-1', '1,0', '-1,0'],
+      submissions: 1,
+      cells: { '0,0': { outcome: 'nonempty' } },
+      attempts: [{ id: 'work:0,0:attempt:1', workId: 'work:0,0', cellKey: '0,0', status: 'observed', knownId: 'snap-seed' }],
+    };
+    DurableState.createBound(checkpoint, binding, state);
+
+    const calls = join(dir, 'calls');
+    const env = {
+      ...process.env,
+      BRIGHT_DATA_API_KEY: 'synthetic-key',
+      SYNTHETIC_CALLS: calls,
+      SYNTHETIC_SCENARIO: 'known-snapshot-multicell',
+      NODE_OPTIONS: preloads('provider-fetch-preload'),
+    };
+
+    const resumed = spawnSync(
+      process.execPath,
+      [...resumeBaseArgs(checkpoint), '--confirm', '--cells', '2'],
+      { encoding: 'utf8', timeout: 15000, env, stdio: ['ignore', 'pipe', 'pipe'] },
+    );
+    assert.equal(resumed.status, 0, resumed.stderr + resumed.stdout);
+    const result = JSON.parse(resumed.stdout.trim());
+    assert.equal(result.command, 'resume');
+    assert.equal(result.reason, 'submission-limit');
+    assert.equal(result.status.counters.admitted, 2);
+    assert.equal(result.status.counters.submissions, 1);
+    assert.deepEqual(result.status.frontier.queued, ['0,1']);
+    assert.equal(requestsOf(calls).length, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
