@@ -26,5 +26,24 @@ globalThis.fetch = async (url, options) => {
     if (options.method === 'GET' && path === '/datasets/v3/snapshot/synthetic-id') return new Response(JSON.stringify([{name:'Synthetic place',place_id:'synthetic-place'}]), {status:200});
     throw new Error('Unexpected synthetic request');
   }
+  if (process.env.SYNTHETIC_SCENARIO === 'known-snapshot-multicell') {
+    const path = new URL(url).pathname;
+    if (options.method === 'GET' && path === '/datasets/v3/progress/snap-0-0') {
+      return new Response(JSON.stringify({status:'ready'}), {status:200});
+    }
+    if (options.method === 'GET' && path === '/datasets/v3/snapshot/snap-0-0') {
+      return new Response(JSON.stringify([{name:'Seed Place',place_id:'place-0-0',lat:51,lon:-1}]), {status:200});
+    }
+    if (options.method === 'POST' && path === '/datasets/v3/scrape') {
+      return new Response(JSON.stringify({snapshot_id:'snap-neighbor-1'}), {status:202});
+    }
+    if (options.method === 'GET' && path === '/datasets/v3/progress/snap-neighbor-1') {
+      return new Response(JSON.stringify({status:'ready'}), {status:200});
+    }
+    if (options.method === 'GET' && path === '/datasets/v3/snapshot/snap-neighbor-1') {
+      return new Response(JSON.stringify([{name:'Neighbor Place',place_id:'place-neighbor-1',lat:51.001,lon:-1}]), {status:200});
+    }
+    throw new Error('Unexpected synthetic request');
+  }
   return new Response(JSON.stringify([]), {status:200, headers:{'content-type':'application/json'}});
 };

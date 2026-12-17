@@ -642,3 +642,159 @@ test('defensive BRIGHT_DATA_API_KEY scrubbing strips literal secret including re
     else process.env.BRIGHT_DATA_API_KEY = savedKey;
   }
 });
+
+test('listMcpTools documents known-snapshot recovery vs blocked fail-closed semantics on preview_resume and resume_crawl', () => {
+  const tools = new Map(listMcpTools().map(t => [t.name, t]));
+  assert.match(tools.get('preview_resume').description, /known-snapshot/i);
+  assert.match(tools.get('preview_resume').description, /blocked/i);
+  assert.match(tools.get('resume_crawl').description, /known-snapshot/i);
+  assert.match(tools.get('resume_crawl').description, /blocked/i);
+});
+
+function createCrashedProviderCheckpoint(dir, attempt) {
+  const checkpoint = join(dir, 'crashed.db');
+  const base = createTraversal(
+    validateGeometry({
+      seed: { latitude: 51, longitude: -1 },
+      spacing: 500,
+      area: { type: 'radius', radius: 1000 },
+    }),
+    { cells: 3, submissions: 2, activeTime: 10000 },
+  );
+  const state = {
+    ...base,
+    queue: [],
+    admitted: ['0,0'],
+    submissions: 1,
+    activeInterval: true,
+    cells: { '0,0': { outcome: 'running' } },
+    attempts: [attempt],
+  };
+  DurableState.createBound(checkpoint, PROVIDER_BINDING, state);
+  return checkpoint;
+}
+
+test('MCP preview_resume, resume_crawl, and crawl_status parity for known-snapshot post-crash recovery', async () => {
+  const savedKey = process.env.BRIGHT_DATA_API_KEY;
+  const savedFetch = globalThis.fetch;
+  const calls = [];
+  try {
+    await withTempDirAsync(async dir => {
+      const checkpoint = createCrashedProviderCheckpoint(dir, {
+        id: 'work:0,0:attempt:0',
+        workId: 'work:0,0',
+        cellKey: '0,0',
+        status: 'observing',
+        knownId: 'snap-0-0',
+      });
+
+      const beforeStatus = await callMcpTool('crawl_status', { checkpoint });
+      assert.notEqual(beforeStatus.isError, true);
+      assert.equal(beforeStatus.structuredContent?.state, 'potentially_interrupted');
+      assert.ok(beforeStatus.structuredContent?.conditions?.includes('recovery_pending'));
+
+      delete process.env.BRIGHT_DATA_API_KEY;
+      const preview = await callMcpTool('preview_resume', { checkpoint, account: 'ops-test', wait: true });
+      assert.notEqual(preview.isError, true);
+      assert.equal(preview.structuredContent?.resume?.recovery, 'known-snapshot');
+
+      process.env.BRIGHT_DATA_API_KEY = 'synthetic-key';
+      globalThis.fetch = async (url, options = {}) => {
+        const pathname = new URL(String(url)).pathname;
+        calls.push([options.method ?? 'GET', pathname]);
+        if (options.method === 'GET' && pathname === '/datasets/v3/progress/snap-0-0') {
+          return new Response(JSON.stringify({ status: 'ready' }), { status: 200 });
+        }
+        if (options.method === 'GET' && pathname === '/datasets/v3/snapshot/snap-0-0') {
+          return new Response(JSON.stringify([{ name: 'Seed Cafe', place_id: 'place-0-0', lat: 51, lon: -1 }]), { status: 200 });
+        }
+        if (options.method === 'POST' && pathname === '/datasets/v3/scrape') {
+          return new Response(JSON.stringify({ snapshot_id: 'snap-neighbor-1' }), { status: 202 });
+        }
+        if (options.method === 'GET' && pathname === '/datasets/v3/progress/snap-neighbor-1') {
+          return new Response(JSON.stringify({ status: 'ready' }), { status: 200 });
+        }
+        if (options.method === 'GET' && pathname === '/datasets/v3/snapshot/snap-neighbor-1') {
+          return new Response(JSON.stringify([{ name: 'Neighbor Cafe', place_id: 'place-neighbor-1', lat: 51.001, lon: -1 }]), { status: 200 });
+        }
+        throw new Error(`Unexpected fetch: ${options.method} ${pathname}`);
+      };
+
+      const resumed = await callMcpTool('resume_crawl', {
+        checkpoint,
+        account: 'ops-test',
+        wait: true,
+        confirm: true,
+      });
+      assert.notEqual(resumed.isError, true);
+      assert.equal(resumed.structuredContent?.command, 'resume');
+      assert.equal(resumed.structuredContent?.reason, 'submission-limit');
+      assert.equal(resumed.structuredContent?.status?.state, 'idle');
+      assert.deepEqual(calls, [
+        ['GET', '/datasets/v3/progress/snap-0-0'],
+        ['GET', '/datasets/v3/snapshot/snap-0-0'],
+        ['POST', '/datasets/v3/scrape'],
+        ['GET', '/datasets/v3/progress/snap-neighbor-1'],
+        ['GET', '/datasets/v3/snapshot/snap-neighbor-1'],
+      ]);
+
+      const afterStatus = await callMcpTool('crawl_status', { checkpoint });
+      assert.notEqual(afterStatus.isError, true);
+      assert.equal(afterStatus.structuredContent?.state, 'idle');
+      assert.equal(afterStatus.structuredContent?.conditions?.includes('recovery_pending'), false);
+    });
+  } finally {
+    globalThis.fetch = savedFetch;
+    if (savedKey === undefined) delete process.env.BRIGHT_DATA_API_KEY;
+    else process.env.BRIGHT_DATA_API_KEY = savedKey;
+  }
+});
+
+test('MCP preview_resume, resume_crawl, and crawl_status parity for pre-ID fail-closed crash', async () => {
+  const savedKey = process.env.BRIGHT_DATA_API_KEY;
+  const savedFetch = globalThis.fetch;
+  const calls = [];
+  try {
+    await withTempDirAsync(async dir => {
+      const checkpoint = createCrashedProviderCheckpoint(dir, {
+        id: 'work:0,0:attempt:0',
+        workId: 'work:0,0',
+        cellKey: '0,0',
+        status: 'dispatched',
+      });
+
+      delete process.env.BRIGHT_DATA_API_KEY;
+      const preview = await callMcpTool('preview_resume', { checkpoint, account: 'ops-test', wait: true });
+      assert.notEqual(preview.isError, true);
+      assert.equal(preview.structuredContent?.resume?.recovery, 'blocked');
+
+      process.env.BRIGHT_DATA_API_KEY = 'synthetic-key';
+      globalThis.fetch = async (url, options = {}) => {
+        calls.push([options.method ?? 'GET', new URL(String(url)).pathname]);
+        throw new Error('Unexpected network call on pre-ID fail-closed crash');
+      };
+
+      const resumed = await callMcpTool('resume_crawl', {
+        checkpoint,
+        account: 'ops-test',
+        wait: true,
+        confirm: true,
+      });
+      assert.notEqual(resumed.isError, true);
+      assert.equal(resumed.structuredContent?.command, 'resume');
+      assert.equal(resumed.structuredContent?.reason, 'unavailable');
+      assert.equal(resumed.structuredContent?.status?.state, 'potentially_interrupted');
+      assert.ok(resumed.structuredContent?.status?.conditions?.includes('recovery_pending'));
+      assert.equal(calls.length, 0);
+
+      const afterStatus = await callMcpTool('crawl_status', { checkpoint });
+      assert.notEqual(afterStatus.isError, true);
+      assert.equal(afterStatus.structuredContent?.state, 'potentially_interrupted');
+      assert.ok(afterStatus.structuredContent?.conditions?.includes('recovery_pending'));
+    });
+  } finally {
+    globalThis.fetch = savedFetch;
+    if (savedKey === undefined) delete process.env.BRIGHT_DATA_API_KEY;
+    else process.env.BRIGHT_DATA_API_KEY = savedKey;
+  }
+});

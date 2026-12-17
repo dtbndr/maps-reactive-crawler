@@ -130,3 +130,204 @@ test('guard detects checkpoint and owner changes before recovery writes', () => 
     assert.deepEqual(rows(path), before);
   }
 }));
+
+function withNoCredentialReads(fn) {
+  const originalEnv = process.env;
+  let reads = 0;
+  process.env = new Proxy(originalEnv, {
+    get(target, key) {
+      if (key === 'BRIGHT_DATA_API_KEY') reads++;
+      return Reflect.get(target, key);
+    },
+  });
+  try {
+    return fn(() => reads);
+  } finally {
+    process.env = originalEnv;
+  }
+}
+
+function withBoundState(state, { ownerPid } = {}, fn) {
+  const dir = mkdtempSync(join(tmpdir(), 'resume-preview-recovery-'));
+  const path = join(dir, 'checkpoint.db');
+  try {
+    DurableState.createBound(path, binding, state);
+    if (ownerPid !== undefined) {
+      const db = new DatabaseSync(path);
+      try {
+        db.prepare('INSERT INTO owner VALUES(1, ?)').run(ownerPid);
+      } finally {
+        db.close();
+      }
+    }
+    return fn(path);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function observingKnownIdState(overrides = {}) {
+  const base = createTraversal(geometry, limits);
+  return {
+    ...base,
+    queue: [],
+    admitted: ['0,0'],
+    submissions: 1,
+    cells: { '0,0': { outcome: 'running' } },
+    attempts: [{ id: 'work:0,0:attempt:0', workId: 'work:0,0', cellKey: '0,0', status: 'observing', knownId: 'snap-0-0' }],
+    ...overrides,
+  };
+}
+
+const DEAD_PID = 2147483647;
+
+test('resume preview classifies clean idle checkpoint as recovery none without mutation or credential reads', () =>
+  withDb(path =>
+    withNoCredentialReads(getReads => {
+      const before = rows(path);
+      const preview = previewProviderResume(path);
+      assert.equal(preview.recovery, 'none');
+      assert.deepEqual(rows(path), before);
+      assert.equal(getReads(), 0);
+    }),
+  ));
+
+test('resume preview classifies clean unowned --no-wait observing checkpoint as recovery none', () =>
+  withBoundState(observingKnownIdState({ activeInterval: false, recoveryPending: false }), {}, path =>
+    withNoCredentialReads(getReads => {
+      const before = rows(path);
+      const preview = previewProviderResume(path);
+      assert.equal(preview.recovery, 'none');
+      assert.deepEqual(rows(path), before);
+      assert.equal(getReads(), 0);
+    }),
+  ));
+
+test('resume preview classifies dead-owner known-snapshot checkpoint with activeInterval true as known-snapshot', () =>
+  withBoundState(observingKnownIdState({ activeInterval: true }), { ownerPid: DEAD_PID }, path =>
+    withNoCredentialReads(getReads => {
+      const before = rows(path);
+      const preview = previewProviderResume(path);
+      assert.equal(preview.recovery, 'known-snapshot');
+      assert.deepEqual(rows(path), before);
+      assert.equal(getReads(), 0);
+    }),
+  ));
+
+test('resume preview classifies dead-owner known-snapshot checkpoint with activeInterval false as known-snapshot', () =>
+  withBoundState(observingKnownIdState({ activeInterval: false }), { ownerPid: DEAD_PID }, path =>
+    withNoCredentialReads(getReads => {
+      const before = rows(path);
+      const preview = previewProviderResume(path);
+      assert.equal(preview.recovery, 'known-snapshot');
+      assert.deepEqual(rows(path), before);
+      assert.equal(getReads(), 0);
+    }),
+  ));
+
+test('resume preview classifies persisted recoveryPending known-snapshot checkpoint as known-snapshot', () =>
+  withBoundState(observingKnownIdState({ recoveryPending: true, activeInterval: false }), {}, path =>
+    withNoCredentialReads(getReads => {
+      const before = rows(path);
+      const preview = previewProviderResume(path);
+      assert.equal(preview.recovery, 'known-snapshot');
+      assert.deepEqual(rows(path), before);
+      assert.equal(getReads(), 0);
+    }),
+  ));
+
+test('resume preview classifies known-snapshot checkpoint with invalid-retry-after submission block as blocked', () =>
+  withBoundState(
+    observingKnownIdState({
+      recoveryPending: true,
+      attempts: [{ id: 'work:0,0:attempt:0', workId: 'work:0,0', cellKey: '0,0', status: 'observing', knownId: 'snap-0-0', submissionBlockReason: 'invalid-retry-after' }],
+    }),
+    {},
+    path =>
+      withNoCredentialReads(getReads => {
+        const before = rows(path);
+        const preview = previewProviderResume(path);
+        assert.equal(preview.recovery, 'blocked');
+        assert.deepEqual(rows(path), before);
+        assert.equal(getReads(), 0);
+      }),
+  ));
+
+test('resume preview classifies pre-ID dispatched crash as blocked', () =>
+  withBoundState(
+    observingKnownIdState({
+      activeInterval: true,
+      attempts: [{ id: 'work:0,0:attempt:0', workId: 'work:0,0', cellKey: '0,0', status: 'dispatched' }],
+    }),
+    { ownerPid: DEAD_PID },
+    path =>
+      withNoCredentialReads(getReads => {
+        const before = rows(path);
+        const preview = previewProviderResume(path);
+        assert.equal(preview.recovery, 'blocked');
+        assert.deepEqual(rows(path), before);
+        assert.equal(getReads(), 0);
+      }),
+  ));
+
+test('resume preview classifies live owner PID checkpoint as blocked', () =>
+  withBoundState(observingKnownIdState({ activeInterval: true }), { ownerPid: process.pid }, path =>
+    withNoCredentialReads(getReads => {
+      const before = rows(path);
+      const preview = previewProviderResume(path);
+      assert.equal(preview.recovery, 'blocked');
+      assert.deepEqual(rows(path), before);
+      assert.equal(getReads(), 0);
+    }),
+  ));
+
+test('resume preview classifies paused interrupted checkpoint as blocked', () =>
+  withBoundState(observingKnownIdState({ recoveryPending: true, paused: true }), {}, path =>
+    withNoCredentialReads(getReads => {
+      const before = rows(path);
+      const preview = previewProviderResume(path);
+      assert.equal(preview.recovery, 'blocked');
+      assert.deepEqual(rows(path), before);
+      assert.equal(getReads(), 0);
+    }),
+  ));
+
+test('resume preview classifies ambiguous interrupted checkpoint with two open attempts as blocked', () =>
+  withBoundState(
+    observingKnownIdState({
+      recoveryPending: true,
+      admitted: ['0,0', '0,1'],
+      submissions: 2,
+      cells: { '0,0': { outcome: 'running' }, '0,1': { outcome: 'running' } },
+      attempts: [
+        { id: 'work:0,0:attempt:0', workId: 'work:0,0', cellKey: '0,0', status: 'observing', knownId: 'snap-0-0' },
+        { id: 'work:0,1:attempt:0', workId: 'work:0,1', cellKey: '0,1', status: 'observing', knownId: 'snap-0-1' },
+      ],
+    }),
+    {},
+    path =>
+      withNoCredentialReads(getReads => {
+        const before = rows(path);
+        const preview = previewProviderResume(path);
+        assert.equal(preview.recovery, 'blocked');
+        assert.deepEqual(rows(path), before);
+        assert.equal(getReads(), 0);
+      }),
+  ));
+
+test('resume preview classifies global-gap interrupted checkpoint as blocked', () =>
+  withBoundState(
+    observingKnownIdState({
+      recoveryPending: true,
+      gaps: [{ cellKey: '0,0', cause: 'failed', scope: 'global', status: 'unresolved' }],
+    }),
+    {},
+    path =>
+      withNoCredentialReads(getReads => {
+        const before = rows(path);
+        const preview = previewProviderResume(path);
+        assert.equal(preview.recovery, 'blocked');
+        assert.deepEqual(rows(path), before);
+        assert.equal(getReads(), 0);
+      }),
+  ));
