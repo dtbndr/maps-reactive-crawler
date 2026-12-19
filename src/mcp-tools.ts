@@ -270,7 +270,7 @@ const TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
   {
     name: 'crawl_status',
     description:
-      'Read-only inspection of a local SQLite checkpoint status, counters, frontier, and gaps. Uses zero credentials and makes zero network calls. Note: pendingDetails and detailComplete: false refer only to optional unexecuted paid detail enrichment; discovered places and their 7 discovery metadata fields are already exportable via export_results.',
+      'Read-only inspection of a local SQLite checkpoint status, counters, frontier, and gaps. Uses zero credentials and makes zero network calls. Discovered places and their discovery metadata fields are exportable via export_results.',
     annotations: {
       readOnlyHint: true,
       destructiveHint: false,

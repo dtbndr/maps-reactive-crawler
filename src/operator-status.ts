@@ -12,11 +12,8 @@ export type OperatorEligibility = {
 
 /** Core-aligned eligibility decision; it reads persisted state and never mutates it. */
 export function classifyOperatorEligibility(state: TraversalState): OperatorEligibility {
-  const blockedUnknownDetail = state.detailWork?.some(work => ['reserved', 'dispatched', 'uncertain'].includes(work.status) && !work.attempts.at(-1)?.knownId);
-  const hasGlobalGap = state.gaps.some(gap => gap.scope === 'global' && gap.status !== 'resolved' && gap.status !== 'skipped')
-    || state.detailGaps?.some(gap => gap.status === 'unresolved')
-    || blockedUnknownDetail;
-  const decide = (value: Omit<OperatorEligibility, 'recoveryPending' | 'globalGap'>): OperatorEligibility => ({ ...value, recoveryPending: state.recoveryPending === true, globalGap: Boolean(hasGlobalGap) });
+  const hasGlobalGap = state.gaps.some(gap => gap.scope === 'global' && gap.status !== 'resolved' && gap.status !== 'skipped');
+  const decide = (value: Omit<OperatorEligibility, 'recoveryPending' | 'globalGap'>): OperatorEligibility => ({ ...value, recoveryPending: state.recoveryPending === true, globalGap: hasGlobalGap });
   if (state.cancelled) return decide({ kind: 'cancelled' });
   if (state.paused) return decide({ kind: 'paused' });
   if (state.recoveryPending) return decide({ kind: 'recovery-pending' });
@@ -64,20 +61,11 @@ export type OperatorStatus = {
   counters: { admitted: number; submissions: number; activeTime: number };
   frontier: { queued: string[]; running: string[]; parked: string[]; blocked: string[]; discoveryExhausted: boolean };
   discoveryGaps: { id: string | null; cellKey: string; cause: string; scope: 'isolated' | 'global' | null; status: 'unresolved' | 'resolved' | 'skipped' | null }[];
-  detailGaps: NonNullable<TraversalState['detailGaps']>;
-  pendingDetails: { id: string; identity: string; observationIds: string[]; status: string }[];
-  coverage: { cellCenterEligibility: true; returnedPlacesFiltered: false; exhaustive: false; detailComplete: false };
+  coverage: { cellCenterEligibility: true; returnedPlacesFiltered: false; exhaustive: false };
 };
 
 const lexical = (a: string, b: string): number => a < b ? -1 : a > b ? 1 : 0;
 const nullableLexical = (a: string | null, b: string | null): number => a === null ? b === null ? 0 : -1 : b === null ? 1 : lexical(a, b);
-const compareStringArrays = (a: string[], b: string[]): number => {
-  for (let index = 0; index < Math.min(a.length, b.length); index++) {
-    const compared = lexical(a[index]!, b[index]!);
-    if (compared) return compared;
-  }
-  return a.length - b.length;
-};
 
 export function projectOperatorStatus(state: TraversalState, owner: { pid: number | null; alive: boolean } = { pid: null, alive: false }): OperatorStatus {
   const decision = classifyOperatorEligibility(state);
@@ -102,9 +90,7 @@ export function projectOperatorStatus(state: TraversalState, owner: { pid: numbe
   for (const attempt of state.attempts) latestByCell.set(attempt.cellKey, attempt);
   const unresolvedCurrent = [...latestByCell.values()].some(attempt => ['reserved', 'dispatched', 'uncertain', 'observing'].includes(attempt.status));
   const discoveryExhausted = !queued.length && !running.length && !parked.length && !blocked.length && !unresolvedCurrent;
-  const unresolvedGlobal = state.gaps.some(gap => gap.scope === 'global' && (gap.status ?? 'unresolved') === 'unresolved')
-    || state.detailGaps?.some(gap => gap.status === 'unresolved')
-    || state.detailWork?.some(work => ['reserved', 'dispatched', 'uncertain'].includes(work.status) && !work.attempts.at(-1)?.knownId);
+  const unresolvedGlobal = state.gaps.some(gap => gap.scope === 'global' && (gap.status ?? 'unresolved') === 'unresolved');
   const headline = submissionBlock ?? (conditions.has('recovery_pending') ? 'recovery_pending'
     : unresolvedGlobal ? 'global_gap'
       : state.cancelled ? 'cancelled'
@@ -128,10 +114,6 @@ export function projectOperatorStatus(state: TraversalState, owner: { pid: numbe
     frontier: { queued, running, parked, blocked, discoveryExhausted },
     discoveryGaps: state.gaps.map(gap => ({ id: gap.id ?? null, cellKey: gap.cellKey, cause: gap.cause, scope: gap.scope ?? null, status: gap.status ?? null }))
       .sort((a, b) => lexical(a.cellKey, b.cellKey) || nullableLexical(a.id, b.id) || lexical(a.cause, b.cause) || nullableLexical(a.scope, b.scope) || nullableLexical(a.status, b.status)),
-    detailGaps: (state.detailGaps ?? []).map(gap => ({ workId: gap.workId, identity: gap.identity, observationIds: [...gap.observationIds].sort(), status: gap.status }))
-      .sort((a, b) => lexical(a.workId, b.workId) || lexical(a.identity, b.identity) || lexical(a.status, b.status) || compareStringArrays(a.observationIds, b.observationIds)),
-    pendingDetails: (state.detailWork ?? []).filter(work => !['completed', 'skipped'].includes(work.status)).map(work => ({ id: work.id, identity: work.identity, observationIds: [...work.observationIds].sort(), status: work.status }))
-      .sort((a, b) => lexical(a.id, b.id)),
-    coverage: { cellCenterEligibility: true, returnedPlacesFiltered: false, exhaustive: false, detailComplete: false },
+    coverage: { cellCenterEligibility: true, returnedPlacesFiltered: false, exhaustive: false },
   };
 }

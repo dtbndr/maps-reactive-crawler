@@ -151,7 +151,6 @@ test('actual CLI resumes a bounded known-ID stop without resubmitting', () => {
   const final=logicalState(checkpoint).traversal[0].payload;
   assert.equal(final.attempts.length,1); assert.equal(final.attempts[0].knownId,'synthetic-id'); assert.equal(final.attempts[0].status,'observed');
   assert.ok(final.candidates.some(c=>c.id==='synthetic-place' && c.sourceCell==='0,0' && c.attemptId===final.attempts[0].id));
-  assert.ok(final.detailWork.some(w=>final.candidates.some(c=>w.observationIds.includes(c.observationId))));
   assert.ok(!final.gaps.some(g=>g.status==='unresolved'));
   assert.deepEqual(requestsOf(calls).map(r=>[r.method,new URL(r.url).pathname]),[['POST','/datasets/v3/scrape'],['GET','/datasets/v3/progress/synthetic-id'],['GET','/datasets/v3/progress/synthetic-id'],['GET','/datasets/v3/progress/synthetic-id'],['GET','/datasets/v3/snapshot/synthetic-id']]);
  } finally {rmSync(dir,{recursive:true,force:true});}

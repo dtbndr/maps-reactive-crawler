@@ -60,36 +60,13 @@ test('v2 projects stored fields, identity, provenance and work association', () 
   assert.deepEqual(projectV2Checkpoint({ checkpoint }), result);
 }));
 
-function occurrence(c, state, detailState = 'not_attempted') {
+function occurrence(c, state) {
   return { candidateId: c.id, name: c.name ?? null, coordinate: c.coordinate ?? null,
     address: c.address ?? null, url: c.url ?? null, category: c.category ?? null, rating: c.rating ?? null, reviewsCount: c.reviewsCount ?? null, phoneNumber: c.phoneNumber ?? null, website: c.website ?? null,
     classification: c.classification,
-    fieldStatus: { name: c.name == null ? 'not_present' : 'present', coordinate: c.coordinate == null ? 'not_present' : 'present' }, detailState,
+    fieldStatus: { name: c.name == null ? 'not_present' : 'present', coordinate: c.coordinate == null ? 'not_present' : 'present' },
     sourceCell: c.sourceCell, workId: state.attempts.find(a => a.id === c.attemptId).workId, attemptId: c.attemptId, observationId: c.observationId, occurrence: c.occurrence };
 }
-
-test('legacy absent detail work yields unknown without changing checkpoint', () => fixture(({ checkpoint, state }) => {
-  const durable = DurableState.openBound(checkpoint, 'a'.repeat(64)); delete state.detailWork; durable.writeTraversal(state); durable.close();
-  const before = readFileSync(checkpoint);
-  const result = projectV2Checkpoint({ checkpoint });
-  assert.notEqual(result, null);
-  assert.equal(result.unverifiedObservations[0].detailState, 'unknown');
-  assert.deepEqual(readFileSync(checkpoint), before);
-}));
-
-test('projects every persisted work status by observation membership', () => fixture(({ checkpoint, state }) => {
-  for (const status of ['pending', 'reserved', 'dispatched', 'uncertain', 'completed', 'skipped']) {
-    const work = state.detailWork[0];
-    work.status = status;
-    work.attempts = status === 'pending' ? [] : [{ id: `${work.id}:attempt:1`, status, ...(status === 'completed' ? { knownId: 'synthetic-detail' } : {}) }];
-    state.submissions = state.attempts.length + work.attempts.length;
-    state.limits.submissions = 3;
-    const durable = DurableState.openBound(checkpoint, 'a'.repeat(64)); durable.writeTraversal(state); durable.close();
-    const result = projectV2Checkpoint({ checkpoint });
-    assert.deepEqual(result.verifiedPlaces[1].observations.map(c => c.detailState), [status === 'pending' ? 'not_attempted' : status, status === 'pending' ? 'not_attempted' : status]);
-    assert.deepEqual(result.unverifiedObservations.map(c => c.detailState), ['not_attempted', 'not_attempted']);
-  }
-}));
 
 test('owner metadata is identical to status and inspection remains read-only', () => fixture(({ checkpoint }) => {
   for (const pid of [process.pid, 2147483647]) {
@@ -107,8 +84,8 @@ test('invalid or unsupported checkpoints fail closed without repair', () => fixt
   const update = db.prepare('UPDATE traversal SET payload = ? WHERE id = 1');
   const original = JSON.stringify(state);
   for (const mutate of [
-    s => { s.detailWork[0].observationIds.pop(); },
-    s => { s.detailWork[0].observationIds.push(s.detailWork[0].observationIds[0]); },
+    s => { s.submissions = 999; },
+    s => { s.candidates[0].attemptId = 'missing'; },
   ]) {
     const corrupt = structuredClone(state); mutate(corrupt); update.run(JSON.stringify(corrupt));
     assert.throws(() => projectV2Checkpoint({ checkpoint }));
@@ -121,22 +98,6 @@ test('invalid or unsupported checkpoints fail closed without repair', () => fixt
   db.close();
 }));
 
-test('status retains overlapping detail-origin and detail gaps', () => fixture(({ checkpoint, state }) => {
-  const work = state.detailWork[0];
-  work.status = 'uncertain';
-  work.attempts = [{ id: `${work.id}:attempt:1`, status: 'uncertain' }];
-  state.submissions++; state.limits.submissions++;
-  const gapId = `detail-origin:${work.id}`;
-  state.gaps.push({ id: gapId, cellKey: '0,0', cause: 'uncertain', scope: 'global', status: 'unresolved' });
-  state.detailOriginBlockers = [{ workId: work.id, cellKey: '0,0', gapId, status: 'unresolved' }];
-  state.detailGaps = [{ workId: work.id, identity: work.identity, observationIds: [...work.observationIds], status: 'unresolved' }];
-  const durable = DurableState.openBound(checkpoint, 'a'.repeat(64)); durable.writeTraversal(state); durable.close();
-  const result = projectV2Checkpoint({ checkpoint });
-  assert.deepEqual(result.status, status({ checkpoint }));
-  assert.equal(result.status.discoveryGaps[0].id, gapId);
-  assert.equal(result.status.detailGaps[0].workId, work.id);
-}));
-
 test('ordering follows code units independently of checkpoint order', () => fixture(({ checkpoint, state }) => {
   state.candidates.reverse();
   const durable = DurableState.openBound(checkpoint, 'a'.repeat(64)); durable.writeTraversal(state); durable.close();
@@ -145,21 +106,6 @@ test('ordering follows code units independently of checkpoint order', () => fixt
   assert.deepEqual(result.verifiedPlaces[1].observations.map(o => o.occurrence), [1, 2]);
   assert.deepEqual(result.unverifiedObservations.map(o => o.occurrence), [3, 4]);
   assert.deepEqual(projectV2Checkpoint({ checkpoint }), result);
-}));
-
-test('duplicate unverified candidate IDs use their own observation work status', () => fixture(({ checkpoint, state }) => {
-  const [first, second] = state.candidates.slice(2, 4);
-  assert.equal(first.id, second.id);
-  assert.notEqual(first.observationId, second.observationId);
-  const work = state.detailWork.find(item => item.observationIds.includes(second.observationId));
-  work.status = 'completed';
-  work.attempts = [{ id: `${work.id}:attempt:1`, status: 'completed', knownId: 'synthetic-detail' }];
-  state.submissions++; state.limits.submissions++;
-  const durable = DurableState.openBound(checkpoint, 'a'.repeat(64)); durable.writeTraversal(state); durable.close();
-  assert.deepEqual(projectV2Checkpoint({ checkpoint }).unverifiedObservations.map(({ observationId, detailState }) => ({ observationId, detailState })), [
-    { observationId: first.observationId, detailState: 'not_attempted' },
-    { observationId: second.observationId, detailState: 'completed' },
-  ]);
 }));
 
 test('both observation collections use lexical IDs rather than numeric ordinals', () => fixture(({ checkpoint, state }) => {
@@ -176,23 +122,13 @@ test('both observation collections use lexical IDs rather than numeric ordinals'
 
 
 test('public export preserves representative internal projection and fails closed', () => fixture(({ checkpoint, state }) => {
-  const work = state.detailWork[0];
-  work.status = 'completed';
-  work.attempts = [{ id: `${work.id}:attempt:1`, status: 'completed', knownId: 'synthetic-detail' }];
-  state.submissions++; state.limits.submissions++;
-  let durable = DurableState.openBound(checkpoint, 'a'.repeat(64)); durable.writeTraversal(state); durable.close();
   const before = readFileSync(checkpoint);
   const result = exportResults({ checkpoint });
   assert.deepEqual(result, projectV2Checkpoint({ checkpoint }));
   assert.deepEqual(exportResults({ checkpoint, format: 'json' }), result);
-  assert.equal(result.verifiedPlaces.find(group => group.canonicalKey === 'place:a').observations[0].detailState, 'completed');
-  assert.equal(result.unverifiedObservations[0].detailState, 'not_attempted');
   assert.deepEqual(readFileSync(checkpoint), before);
-  delete state.detailWork; state.submissions--;
-  durable = DurableState.openBound(checkpoint, 'a'.repeat(64)); durable.writeTraversal(state); durable.close();
-  assert.equal(exportResults({ checkpoint }).unverifiedObservations[0].detailState, 'unknown');
   const corrupt = structuredClone(state);
-  corrupt.detailWork = [];
+  corrupt.submissions = 999;
   const db = new DatabaseSync(checkpoint);
   db.prepare('UPDATE traversal SET payload = ? WHERE id = 1').run(JSON.stringify(corrupt)); db.close();
   const damaged = readFileSync(checkpoint);
@@ -454,15 +390,6 @@ test('hasPartialOrUnresolvedGaps distinguishes unresolved, legacy null, and deta
   write({
     ...state,
     gaps: [{ cellKey: '0,0', cause: 'partial', scope: 'isolated' }],
-  });
-  assert.equal(projectV2Checkpoint({ checkpoint }).projection?.caveats?.hasPartialOrUnresolvedGaps, true);
-
-  // Unresolved detail gap with no discovery gaps -> true
-  const work = state.detailWork[0];
-  write({
-    ...state,
-    gaps: [],
-    detailGaps: [{ workId: work.id, identity: work.identity, observationIds: [...work.observationIds], status: 'unresolved' }],
   });
   assert.equal(projectV2Checkpoint({ checkpoint }).projection?.caveats?.hasPartialOrUnresolvedGaps, true);
 }));

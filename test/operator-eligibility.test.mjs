@@ -84,7 +84,7 @@ test('known-ID continuation across caps and attempt states characterizes existin
 
 test('global blockers take precedence over refused running attempts', () => {
   const reserved = { id: 'reserved', workId: 'work:0,0', cellKey: '0,0', status: 'reserved' };
-  const value = state({ queue: [], cells: { '0,0': { outcome: 'running' } }, attempts: [reserved], detailGaps: [{ workId: 'detail:known', identity: 'known', observationIds: [], status: 'unresolved' }] });
+  const value = state({ queue: [], cells: { '0,0': { outcome: 'running' } }, attempts: [reserved], gaps: [{ cellKey: '0,0', cause: 'failed', scope: 'global', status: 'unresolved' }] });
   const decision = operator.classifyOperatorEligibility(value);
   assert.equal(decision.kind, 'global-gap');
   assert.equal(decision.recoveryPending, false);

@@ -18,7 +18,6 @@ export type ExportSummary = {
     headline: string;
     conditions: string[];
     discoveryGapCount: number;
-    detailGapCount: number;
     discoveryExhausted: boolean;
   };
 };
@@ -31,7 +30,7 @@ export type FormattedExport = {
 
 type FlatObservationRow = OperatorOccurrence & { verifiedCanonicalKey: string | null };
 
-const NON_DEDUPED_CSV_HEADER = 'candidateId,name,latitude,longitude,classification,address,url,category,rating,reviewsCount,phoneNumber,website,detailState,sourceCell,workId,attemptId,observationId,occurrence,verifiedCanonicalKey';
+const NON_DEDUPED_CSV_HEADER = 'candidateId,name,latitude,longitude,classification,address,url,category,rating,reviewsCount,phoneNumber,website,sourceCell,workId,attemptId,observationId,occurrence,verifiedCanonicalKey';
 const DEDUPED_CSV_HEADER = 'grouping,verifiedIdentity,providerPlaceId,name,latitude,longitude,classification,address,url,category,rating,reviewsCount,phoneNumber,website,observationCount,sourceCells,observationIds';
 
 const lexical = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
@@ -54,7 +53,6 @@ function buildExportSummary(
   const discoveryGapCount = status.discoveryGaps.filter(
     gap => gap.status !== 'resolved' && gap.status !== 'skipped',
   ).length;
-  const detailGapCount = status.detailGaps.filter(gap => gap.status === 'unresolved').length;
   return {
     version: 2,
     type: 'export_summary',
@@ -65,7 +63,6 @@ function buildExportSummary(
       headline: status.headline,
       conditions: status.conditions,
       discoveryGapCount,
-      detailGapCount,
       discoveryExhausted: status.frontier.discoveryExhausted,
     },
   };
@@ -103,7 +100,6 @@ function formatNonDeduped(format: 'jsonl' | 'csv', exported: OperatorExport): Fo
         row.reviewsCount,
         row.phoneNumber,
         row.website,
-        row.detailState,
         row.sourceCell,
         row.workId,
         row.attemptId,

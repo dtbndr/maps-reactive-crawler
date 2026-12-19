@@ -46,12 +46,8 @@ const inspectDurable = (checkpoint, fixture) => {
   const db = DurableState.openBound(checkpoint, identity);
   try { return db.readTraversal(); } finally { db.close(); }
 };
-const assertPendingDetails = state => {
-  assert.ok(state.detailWork.length > 0);
-  assert.ok(state.detailWork.every(work => work.status === 'pending' && work.attempts.length === 0));
-};
 const assertNoCoverageClaim = status => {
-  assert.deepEqual(status.coverage, { cellCenterEligibility: true, returnedPlacesFiltered: false, exhaustive: false, detailComplete: false });
+  assert.deepEqual(status.coverage, { cellCenterEligibility: true, returnedPlacesFiltered: false, exhaustive: false });
 };
 
 test('separate public CLI processes resume durable seed work, preserve provenance, and export distinct neighbor results', () => {
@@ -64,13 +60,11 @@ test('separate public CLI processes resume durable seed work, preserve provenanc
     assert.equal(started.status.counters.submissions, 1);
     assert.equal(started.status.counters.admitted, 5);
     assert.deepEqual(started.status.frontier.queued, ['-1,0', '0,-1', '0,1', '1,0']);
-    assert.equal(started.status.pendingDetails.length, 2);
     assertNoCoverageClaim(started.status);
     const afterStart = inspectDurable(files.checkpoint, files.fixture);
     assert.equal(afterStart.attempts.length, 1);
     assert.equal(afterStart.attempts[0].cellKey, '0,0');
     assert.equal(afterStart.attempts[0].id, 'work:0,0:attempt:1');
-    assertPendingDetails(afterStart);
 
     const resumed = commandJson(run(['resume', '--checkpoint', files.checkpoint, '--fixture', files.fixture, '--submissions', '5']));
     assert.equal(resumed.command, 'resume');
@@ -78,13 +72,11 @@ test('separate public CLI processes resume durable seed work, preserve provenanc
     assert.ok(resumed.status.conditions.includes('cells'));
     assert.ok(resumed.status.conditions.includes('submissions'));
     assert.equal(resumed.status.limits.submissions, 5);
-    assert.equal(resumed.status.pendingDetails.length, 4);
     assertNoCoverageClaim(resumed.status);
     const afterResume = inspectDurable(files.checkpoint, files.fixture);
     assert.equal(afterResume.attempts.length, 5);
     assert.equal(afterResume.attempts.filter(attempt => attempt.cellKey === '0,0').length, 1);
     assert.deepEqual(afterResume.attempts.map(attempt => attempt.id), workIds.map((_, index) => `work:${['0,0','0,1','0,-1','1,0','-1,0'][index]}:attempt:1`));
-    assertPendingDetails(afterResume);
 
     const status = commandJson(run(['status', '--checkpoint', files.checkpoint]));
     const exported = commandJson(run(['export', '--checkpoint', files.checkpoint]));
@@ -103,7 +95,7 @@ test('separate public CLI processes resume durable seed work, preserve provenanc
     assertNoCoverageClaim(exported.status);
     const all = [...exported.verifiedPlaces.flatMap(place => place.observations), ...exported.unverifiedObservations];
     assert.equal(all.length, afterResume.candidates.length);
-    assert.ok(all.every(item => item.name === null && item.fieldStatus.name === 'not_present' && item.detailState === 'not_attempted'));
+    assert.ok(all.every(item => item.name === null && item.fieldStatus.name === 'not_present'));
     assert.ok(status.frontier.blocked.length > 0);
   } finally { rmSync(files.directory, { recursive: true, force: true }); }
 });
@@ -116,20 +108,16 @@ test('fresh B7 harness processes witness discovery ordering and replay separatel
     assert.equal(start.status, 0, start.stderr);
     const started = JSON.parse(start.stdout);
     assert.equal(started.status.counters.submissions, 1);
-    assert.equal(started.status.pendingDetails.length, 2);
     const afterStart = inspectDurable(files.checkpoint, files.fixture);
     assert.equal(afterStart.attempts.length, 1);
     assert.equal(afterStart.attempts[0].id, 'work:0,0:attempt:1');
-    assertPendingDetails(afterStart);
     const resume = spawnSync(process.execPath, ['test/operator-harness.mjs', 'resume', JSON.stringify({ checkpoint: files.checkpoint, fixture: files.fixture, limits: { submissions: 5 }, witness })], { encoding: 'utf8' });
     assert.equal(resume.status, 0, `${resume.stderr}${resume.stdout}`);
     const resumed = JSON.parse(resume.stdout);
     assert.equal(resumed.status.counters.submissions, 5);
-    assert.equal(resumed.status.pendingDetails.length, 4);
     const afterResume = inspectDurable(files.checkpoint, files.fixture);
     assert.equal(afterResume.attempts.length, 5);
     assert.equal(afterResume.attempts.filter(attempt => attempt.cellKey === '0,0').length, 1);
-    assertPendingDetails(afterResume);
     const harnessExport = commandJson(run(['export', '--checkpoint', files.checkpoint]));
     assert.equal(harnessExport.verifiedPlaces.some(place => place.canonicalKey === 'neighbor-identity' && place.observations.some(item => item.candidateId === 'neighbor-only' && item.sourceCell === '0,1')), true);
     assert.equal(harnessExport.unverifiedObservations.some(item => item.candidateId === 'unverified-neighbor'), true);
@@ -243,7 +231,6 @@ test('harness cancellation is a separate durable outcome with its own public res
     assert.equal(value.status.headline, 'cancelled');
     assert.ok(value.status.conditions.includes('cancelled'));
     assert.ok(value.status.conditions.includes('submissions'));
-    assert.equal(value.status.pendingDetails.length, 1);
     assertNoCoverageClaim(value.status);
   } finally { rmSync(files.directory, { recursive: true, force: true }); }
 });

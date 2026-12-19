@@ -145,21 +145,6 @@ test('canAutoRecoverKnownSnapshot allows stopped uncertain attempt alongside pri
   assert.equal(canAutoRecoverKnownSnapshot(state), true);
 });
 
-test('canAutoRecoverKnownSnapshot allows active detailWork when latest attempt has trimmed knownId', () => {
-  const state = makeObservingState({
-    detailWork: [
-      {
-        id: 'detail:observation:obs-1',
-        status: 'uncertain',
-        identity: 'observation:obs-1',
-        observationIds: ['obs-1'],
-        attempts: [{ id: 'd1', status: 'uncertain', knownId: '  detail-snap-1  ' }],
-      },
-    ],
-  });
-  assert.equal(canAutoRecoverKnownSnapshot(state), true);
-});
-
 // ============================================================================
 // Unit matrix: canAutoRecoverKnownSnapshot (negative cases)
 // ============================================================================
@@ -177,30 +162,6 @@ test('canAutoRecoverKnownSnapshot rejects unresolved submission blocks (invalid-
   const unsupported = makeObservingState();
   unsupported.attempts[0] = { ...unsupported.attempts[0], submissionBlockReason: 'other-reason' };
   assert.equal(canAutoRecoverKnownSnapshot(unsupported), false);
-});
-
-test('canAutoRecoverKnownSnapshot rejects unresolved detailGaps and detailWork without trimmed knownId on latest attempt', () => {
-  const withDetailGap = makeObservingState({
-    detailGaps: [{ workId: 'detail:observation:o1', identity: 'observation:o1', observationIds: ['o1'], status: 'unresolved' }],
-  });
-  assert.equal(canAutoRecoverKnownSnapshot(withDetailGap), false);
-
-  for (const status of ['reserved', 'dispatched', 'uncertain']) {
-    for (const knownId of [undefined, '', '   ']) {
-      const state = makeObservingState({
-        detailWork: [
-          {
-            id: 'detail:observation:o1',
-            status,
-            identity: 'observation:o1',
-            observationIds: ['o1'],
-            attempts: [{ id: 'd1', status, ...(knownId === undefined ? {} : { knownId }) }],
-          },
-        ],
-      });
-      assert.equal(canAutoRecoverKnownSnapshot(state), false, `detailWork status=${status} knownId=${JSON.stringify(knownId)}`);
-    }
-  }
 });
 
 test('canAutoRecoverKnownSnapshot rejects reserved, dispatched, unknown-ID uncertain, and non-stopped known-ID uncertain attempts', () => {
@@ -766,44 +727,6 @@ test('fail-closed crashed checkpoints return unavailable, preserve recoveryPendi
       name: 'cancelled',
       setup: async path => {
         DurableState.createBound(path, binding, makeObservingState({ recoveryPending: true, cancelled: true }));
-      },
-    },
-    {
-      name: 'unresolved detailGaps',
-      setup: async path => {
-        const { state: base } = makeSecondCellObservingWithPriorCapHit();
-        const work = base.detailWork[0];
-        const s = {
-          ...base,
-          submissions: base.submissions + 1,
-          recoveryPending: true,
-          detailWork: base.detailWork.map(w => ({
-            ...w,
-            status: 'uncertain',
-            attempts: [{ id: `${w.id}:attempt:1`, status: 'uncertain', knownId: 'detail-snap-1' }],
-          })),
-          detailGaps: [{ workId: work.id, identity: work.identity, observationIds: [...work.observationIds], status: 'unresolved' }],
-        };
-        DurableState.createBound(path, binding, s);
-      },
-    },
-    {
-      name: 'unknown-ID detailWork',
-      setup: async path => {
-        const { state: base } = makeSecondCellObservingWithPriorCapHit();
-        const obsId = base.candidates[0].observationId;
-        const s = {
-          ...base,
-          submissions: base.submissions + 1,
-          recoveryPending: true,
-          detailWork: base.detailWork.map(w => ({
-            ...w,
-            status: 'dispatched',
-            observationIds: [obsId],
-            attempts: [{ id: `${w.id}:attempt:1`, status: 'dispatched' }],
-          })),
-        };
-        DurableState.createBound(path, binding, s);
       },
     },
   ];

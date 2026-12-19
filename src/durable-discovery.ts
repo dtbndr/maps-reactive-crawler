@@ -109,16 +109,9 @@ function executeDurableDiscoveryImpl(
   if (current.paused || current.cancelled) {
     throw new Error(current.paused ? 'Traversal is paused' : 'Traversal is cancelled');
   }
-  const hasGlobalUncertainty =
-    current.gaps.some(
-      gap => gap.scope === 'global' && gap.status !== 'resolved' && gap.status !== 'skipped',
-    ) ||
-    current.detailGaps?.some(gap => gap.status === 'unresolved') ||
-    current.detailWork?.some(
-      work =>
-        ['reserved', 'dispatched', 'uncertain'].includes(work.status) &&
-        !work.attempts.at(-1)?.knownId,
-    );
+  const hasGlobalUncertainty = current.gaps.some(
+    gap => gap.scope === 'global' && gap.status !== 'resolved' && gap.status !== 'skipped',
+  );
   if (hasGlobalUncertainty) {
     throw new Error('Global uncertainty blocks new discovery work');
   }

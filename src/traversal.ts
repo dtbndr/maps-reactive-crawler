@@ -124,36 +124,7 @@ export type TraversalReport = {
   cells: TraversalState['cells'];
 };
 
-export type DetailAttempt = {
-  id: string;
-  status: 'reserved' | 'dispatched' | 'uncertain' | 'completed' | 'skipped';
-  knownId?: string;
-};
-
-export type DetailWork = {
-  id: string;
-  status: 'pending' | 'reserved' | 'dispatched' | 'uncertain' | 'completed' | 'skipped';
-  identity: string;
-  observationIds: string[];
-  attempts: DetailAttempt[];
-};
-
-export type DetailGap = {
-  workId: string;
-  identity: string;
-  observationIds: string[];
-  status: 'unresolved' | 'resolved' | 'skipped';
-};
-
 export type TraversalState = {
-  detailWork?: DetailWork[];
-  detailGaps?: DetailGap[];
-  detailOriginBlockers?: {
-    workId: string;
-    gapId: string;
-    cellKey: string;
-    status: 'unresolved' | 'resolved';
-  }[];
   timeUnit: 'milliseconds';
   geometry: Geometry;
   limits: TraversalLimits;
@@ -558,12 +529,6 @@ export function promoteCellsBlocked(state: TraversalState): TraversalState {
     state.activeTime >= state.limits.activeTime ||
     unresolvedSubmissionBlock(state) !== undefined ||
     state.gaps.some(g => g.scope === 'global' && g.status !== 'resolved' && g.status !== 'skipped') ||
-    state.detailGaps?.some(g => g.status === 'unresolved') ||
-    state.detailWork?.some(
-      w =>
-        ['reserved', 'dispatched', 'uncertain'].includes(w.status) &&
-        !(typeof w.attempts.at(-1)?.knownId === 'string' && w.attempts.at(-1)!.knownId!.trim().length > 0),
-    ) ||
     !state.cellsBlocked?.length ||
     state.admitted.length >= state.limits.cells
   ) {
@@ -724,41 +689,6 @@ export function applyDiscoveryResult(
 
   const cells = { ...state.cells };
   const candidates = [...state.candidates];
-  // Upgrade legacy snapshots atomically when a result is applied; observations
-  // without explicit verified identity remain independent work items.
-  const detailWork = state.detailWork
-    ? state.detailWork.map(work => ({ ...work, observationIds: [...work.observationIds] }))
-    : [];
-
-  if (state.detailWork === undefined) {
-    for (const candidate of state.candidates) {
-      const identity = candidate.verifiedCanonicalKey
-        ? `verified:${candidate.verifiedCanonicalKey}`
-        : `observation:${candidate.observationId}`;
-      let work = detailWork.find(item => item.identity === identity);
-      if (!work) {
-        work = {
-          id: `detail:${identity}`,
-          status: 'pending',
-          identity,
-          observationIds: [],
-          attempts: [],
-        };
-        detailWork.push(work);
-      }
-      work.observationIds.push(candidate.observationId);
-    }
-  }
-
-  const byVerifiedIdentity = new Map<string, string>();
-  for (const work of detailWork) {
-    if (work.identity.startsWith('verified:')) {
-      if (work.id !== `detail:${work.identity}` || byVerifiedIdentity.has(work.identity)) {
-        throw new Error('Invalid detail work identity');
-      }
-      byVerifiedIdentity.set(work.identity, work.id);
-    }
-  }
 
   const gaps = [...state.gaps];
   const queue = [...state.queue];
@@ -787,26 +717,6 @@ export function applyDiscoveryResult(
         attemptId: latestAttempt.id,
         occurrence: occurrence + 1,
       });
-      const identity = candidate.verifiedCanonicalKey
-        ? `verified:${candidate.verifiedCanonicalKey}`
-        : `observation:${observationId}`;
-      let work = detailWork.find(item => item.identity === identity);
-      if (work && work.id !== `detail:${identity}`) {
-        throw new Error('Invalid detail work identity');
-      }
-      if (!work) {
-        work = {
-          id: `detail:${identity}`,
-          status: 'pending',
-          identity,
-          observationIds: [],
-          attempts: [],
-        };
-        detailWork.push(work);
-      }
-      if (!work.observationIds.includes(observationId)) {
-        work.observationIds.push(observationId);
-      }
     }
     const [column, row] = key.split(',').map(Number);
     const shouldExpand = result.status === 'success' || result.expand === true;
@@ -869,5 +779,5 @@ export function applyDiscoveryResult(
     }
   }
 
-  return { ...state, queue, admitted, cells, candidates, detailWork, gaps, blocked, cellsBlocked, paused };
+  return { ...state, queue, admitted, cells, candidates, gaps, blocked, cellsBlocked, paused };
 }

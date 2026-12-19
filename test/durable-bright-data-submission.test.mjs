@@ -88,7 +88,7 @@ for (const [label, body, outcome] of [
     if (outcome === 'nonempty' || label === 'capped') assert.ok(s.queue.length > 0);
     else assert.deepEqual(s.queue, []);
     if (outcome !== 'nonempty' && outcome !== 'empty') assert.ok(s.gaps.some(g => g.status === 'unresolved' && (label !== 'capped' || g.scope === 'isolated') && (label !== 'mixed' || g.scope === 'global')));
-    for (const c of s.candidates) { assert.equal(c.sourceCell, '0,0'); assert.equal(c.attemptId, s.attempts[0].id); assert.ok(s.detailWork.some(w => w.observationIds.includes(c.observationId))); }
+    for (const c of s.candidates) { assert.equal(c.sourceCell, '0,0'); assert.equal(c.attemptId, s.attempts[0].id); }
     if (label === 'duplicate occurrences') {
       assert.deepEqual(s.candidates.map(c => [c.id, c.name, c.occurrence]), [['same', 'Repeated', 1], ['same', 'Repeated', 2]]);
       assert.notEqual(s.candidates[0].observationId, s.candidates[1].observationId);
@@ -266,14 +266,13 @@ test('durably retains clean cap-hit candidates, records isolated partial gap, ex
       assert.equal(c.sourceCell, '0,0');
       assert.equal(c.attemptId, s.attempts[0].id);
       assert.equal(c.observationId, `${s.attempts[0].id}:observation:${index + 1}`);
-      assert.ok(s.detailWork.some(w => w.status === 'pending' && w.observationIds.includes(c.observationId)));
     }
     state.close(); state = undefined;
     const inspected = status({ checkpoint: path });
     assert.ok(inspected.discoveryGaps.some(gap => gap.cause === 'partial' && gap.scope === 'isolated'));
     const exported = exportResults({ checkpoint: path });
     assert.deepEqual(exported.status, inspected);
-    assert.deepEqual(exported.unverifiedObservations.map(item => [item.candidateId, item.name, item.sourceCell, item.attemptId, item.observationId, item.occurrence, item.detailState]), s.candidates.map(item => [item.id, item.name, item.sourceCell, item.attemptId, item.observationId, item.occurrence, 'not_attempted']));
+    assert.deepEqual(exported.unverifiedObservations.map(item => [item.candidateId, item.name, item.sourceCell, item.attemptId, item.observationId, item.occurrence]), s.candidates.map(item => [item.id, item.name, item.sourceCell, item.attemptId, item.observationId, item.occurrence]));
     const submitted = [];
     const resumed = await resumeSynthetic(path, capBinding, { submissions: 3 }, { ...bounds(), maxObservations: 1, observationDeadline: Date.now() + 5000 }, {
       submit: async request => { submitted.push(request.body.input[0]); return { status: 202, body: { snapshot_id: `id-n-${submitted.length}` } }; },

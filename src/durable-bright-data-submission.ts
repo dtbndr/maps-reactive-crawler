@@ -11,14 +11,6 @@ const hasTrimmedKnownId = (knownId: string | undefined): boolean =>
 export function canAutoRecoverKnownSnapshot(state: TraversalState): boolean {
   if (state.paused || state.cancelled) return false;
   if (unresolvedSubmissionBlock(state) !== undefined) return false;
-  if (state.detailGaps?.some(g => g.status === 'unresolved')) return false;
-  if (
-    state.detailWork?.some(
-      w => ['reserved', 'dispatched', 'uncertain'].includes(w.status) && !hasTrimmedKnownId(w.attempts.at(-1)?.knownId),
-    )
-  ) {
-    return false;
-  }
   const openAttempts = state.attempts.filter(a => ['reserved', 'dispatched', 'uncertain', 'observing'].includes(a.status));
   if (openAttempts.length !== 1) return false;
   const attempt = openAttempts[0]!;
@@ -140,7 +132,6 @@ export async function runSyntheticBrightData(state: DurableState, transport: Syn
       state.transitionTraversal(s => ({ ...s, recoveryPending: false }));
       current = state.readTraversal();
     }
-    if (current.detailGaps?.some(g => g.status === 'unresolved') || current.detailWork?.some(w => ['reserved', 'dispatched', 'uncertain'].includes(w.status) && !w.attempts.at(-1)?.knownId)) return { reason: 'gap' };
     // A crash can leave a durable dispatch without an acknowledgement. Never resend it.
     const interrupted = current.attempts.filter(a => a.status === 'dispatched' && !a.knownId);
     if (interrupted.length === 1 && current.cells[interrupted[0]!.cellKey]?.outcome === 'running' && current.attempts.findLast(a => a.cellKey === interrupted[0]!.cellKey)?.id === interrupted[0]!.id) {
@@ -260,7 +251,7 @@ export async function submitDurableBrightData(state: DurableState, transport: Pi
   let current = state.readTraversal();
   if (unresolvedSubmissionBlock(current)) throw new Error('Submission is blocked');
   if (current.recoveryPending || current.paused || current.cancelled || current.activeInterval) throw new Error('Traversal is not available for submission');
-  if (current.gaps.some(g => g.scope === 'global' && g.status !== 'resolved' && g.status !== 'skipped') || current.detailGaps?.some(g => g.status === 'unresolved') || current.detailWork?.some(w => ['reserved', 'dispatched', 'uncertain'].includes(w.status) && !w.attempts.at(-1)?.knownId)) throw new Error('Global uncertainty blocks submission');
+  if (current.gaps.some(g => g.scope === 'global' && g.status !== 'resolved' && g.status !== 'skipped')) throw new Error('Global uncertainty blocks submission');
   const started = clock.monotonicNow();
   if (!Number.isFinite(started)) throw new Error('Invalid monotonic clock sample');
   state.transitionTraversal(s => ({ ...s, activeInterval: true }));

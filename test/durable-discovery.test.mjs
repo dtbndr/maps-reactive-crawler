@@ -353,7 +353,7 @@ test('fresh-process crash matrix records independent sends and durable transitio
         assert.equal(recovered.activeTime, 1);
         assert.deepEqual(Object.keys(JSON.parse(readFileSync(ledgerPath, 'utf8'))), ['work:0,0']);
       } else {
-        const recoveryScript = `import * as fs from 'node:fs'; import {DurableState} from ${JSON.stringify(durableUrl)}; import {executeDurableDiscovery} from ${JSON.stringify(executorUrl)}; const d=DurableState.open(${JSON.stringify(path)}); if(!d.readTraversal().recoveryPending) throw Error('missing recovery accounting'); const beforeTime=d.readTraversal().activeTime; d.transitionTraversal(v=>({...v,activeTime:v.activeTime+1,recoveryPending:false,activeInterval:false,cleanPauseEvidence:undefined,recoveryDebitEvidence:{elapsed:1,evidence:'synthetic bounded interruption'}})); if(d.readTraversal().recoveryPending||d.readTraversal().activeTime!==beforeTime+1) throw Error('debit not persisted'); const ledgerPath=${JSON.stringify(ledgerPath)}; const before=d.readTraversal(); executeDurableDiscovery(d,w=>{const l=JSON.parse(fs.readFileSync(ledgerPath)); if(l[w]) throw new Error('duplicate work send'); l[w]=1; fs.writeFileSync(ledgerPath,JSON.stringify(l)); return {id:'id:'+w}},id=>({elapsed:1,result:{status:'empty'}}),'global',undefined,{monotonicNow:()=>0}); const s=d.readTraversal(); const ids=[s.attempts[0].id+':observation:1',s.attempts[0].id+':observation:2']; if(s.cells['0,0'].outcome!=='nonempty'||JSON.stringify(s.candidates.map(x=>x.observationId))!==JSON.stringify(ids)||JSON.stringify(s.detailWork.map(x=>[x.id,x.observationIds]))!==JSON.stringify([['detail:verified:fixture-place',ids]])||s.submissions!==2||s.activeTime!==1||s.cells['0,1'].outcome!=='empty'||s.attempts.length!==before.attempts.length+1) process.exit(43); d.close();`;
+        const recoveryScript = `import * as fs from 'node:fs'; import {DurableState} from ${JSON.stringify(durableUrl)}; import {executeDurableDiscovery} from ${JSON.stringify(executorUrl)}; const d=DurableState.open(${JSON.stringify(path)}); if(!d.readTraversal().recoveryPending) throw Error('missing recovery accounting'); const beforeTime=d.readTraversal().activeTime; d.transitionTraversal(v=>({...v,activeTime:v.activeTime+1,recoveryPending:false,activeInterval:false,cleanPauseEvidence:undefined,recoveryDebitEvidence:{elapsed:1,evidence:'synthetic bounded interruption'}})); if(d.readTraversal().recoveryPending||d.readTraversal().activeTime!==beforeTime+1) throw Error('debit not persisted'); const ledgerPath=${JSON.stringify(ledgerPath)}; const before=d.readTraversal(); executeDurableDiscovery(d,w=>{const l=JSON.parse(fs.readFileSync(ledgerPath)); if(l[w]) throw new Error('duplicate work send'); l[w]=1; fs.writeFileSync(ledgerPath,JSON.stringify(l)); return {id:'id:'+w}},id=>({elapsed:1,result:{status:'empty'}}),'global',undefined,{monotonicNow:()=>0}); const s=d.readTraversal(); const ids=[s.attempts[0].id+':observation:1',s.attempts[0].id+':observation:2']; if(s.cells['0,0'].outcome!=='nonempty'||JSON.stringify(s.candidates.map(x=>x.observationId))!==JSON.stringify(ids)||s.submissions!==2||s.activeTime!==1||s.cells['0,1'].outcome!=='empty'||s.attempts.length!==before.attempts.length+1) process.exit(43); d.close();`;
         const recoveredChild = spawnSync(process.execPath, ['--input-type=module', '-e', recoveryScript], { encoding: 'utf8' });
         assert.equal(recoveredChild.status, 0, recoveredChild.stderr);
         const afterChild = DurableState.open(path);
@@ -362,7 +362,6 @@ test('fresh-process crash matrix records independent sends and durable transitio
         const occurrenceIds = [`${committed.attempts[0].id}:observation:1`, `${committed.attempts[0].id}:observation:2`];
         for (const snapshot of [committedPayload, committed]) {
           assert.deepEqual(snapshot.candidates.map(item => item.observationId), occurrenceIds);
-          assert.deepEqual(snapshot.detailWork.map(item => [item.id, item.observationIds]), [['detail:verified:fixture-place', occurrenceIds]]);
         }
         assert.deepEqual(committed.gaps, []);
         assert.deepEqual(committed.queue, ['0,-1', '1,0', '-1,0']);
@@ -396,7 +395,6 @@ test('fresh process death after application UPDATE but before COMMIT rolls back 
     rawAfterCrash.close();
     assert.equal(payloadAfterCrash.attempts[0].status, 'observing');
     assert.deepEqual(payloadAfterCrash.candidates, []);
-    assert.ok(payloadAfterCrash.detailWork === undefined || payloadAfterCrash.detailWork.length === 0);
     const reopened = DurableState.open(path);
     const state = reopened.readTraversal();
     assert.equal(state.submissions, 1);
@@ -405,7 +403,6 @@ test('fresh process death after application UPDATE but before COMMIT rolls back 
     assert.equal(state.attempts[0].knownId, 'ledger-id');
     assert.equal(state.attempts[0].status, 'observing');
     assert.deepEqual(state.candidates, []);
-    assert.ok(state.detailWork === undefined || state.detailWork.length === 0);
     assert.deepEqual(state.gaps, []);
     assert.deepEqual(state.queue, []);
     reopened.close();
@@ -415,7 +412,6 @@ test('fresh process death after application UPDATE but before COMMIT rolls back 
     const verified = DurableState.open(path);
     const recovered = verified.readTraversal();
     assert.deepEqual(recovered.candidates.map(item => [item.id, item.sourceCell, item.observationId, item.occurrence]), [['raw', '0,0', 'work:0,0:attempt:1:observation:1', 1], ['raw', '0,0', 'work:0,0:attempt:1:observation:2', 2]]);
-    assert.deepEqual(recovered.detailWork.map(item => [item.id, item.observationIds]), [['detail:verified:fixture-place', ['work:0,0:attempt:1:observation:1', 'work:0,0:attempt:1:observation:2']]]);
     assert.deepEqual(recovered.gaps, []);
     assert.deepEqual(recovered.queue, ['0,1', '0,-1', '1,0', '-1,0']);
     assert.equal(recovered.activeTime, 1);
@@ -623,14 +619,13 @@ test('fresh-process known-ID recovery at exhausted active time commits detail fa
     assert.equal(durable.readTraversal().recoveryPending, true);
     assert.deepEqual(durable.readTraversal().attempts.map(a => [a.id, a.knownId, a.status]), [['work:0,0:attempt:1', 'known-place', 'observing']]);
     durable.close();
-    const recovery = `import * as fs from 'node:fs'; import {DurableState} from ${JSON.stringify(durableUrl)}; import {executeDurableDiscovery} from ${JSON.stringify(executorUrl)}; const d=DurableState.open(${JSON.stringify(path)}); const p=${JSON.stringify(ledgerPath)}; const append=e=>{const l=JSON.parse(fs.readFileSync(p));l.push(e);fs.writeFileSync(p,JSON.stringify(l))}; d.transitionTraversal(v=>({...v,activeTime:v.activeTime+5,recoveryPending:false,activeInterval:false,cleanPauseEvidence:undefined,recoveryDebitEvidence:{elapsed:5,evidence:'bounded child interruption'}})); const s=executeDurableDiscovery(d,w=>{append(['recovery-submit',w]);throw Error('resent')},id=>{append(['recovery-observe',id]);if(id!=='known-place') throw Error('wrong ID'); return {elapsed:0,result:{status:'success',candidates:[{id:'raw-place',verifiedCanonicalKey:'place:fixture',coordinate:{latitude:0,longitude:0}}]}}},'isolated',undefined,{monotonicNow:()=>0}); const x=d.readTraversal(); if(s.activeTime!==5||s.limits.activeTime!==5||s.cells['0,0'].outcome!=='nonempty'||JSON.stringify(s.candidates)!==JSON.stringify([{id:'raw-place',verifiedCanonicalKey:'place:fixture',coordinate:{latitude:0,longitude:0},classification:'inside',sourceCell:'0,0',observationId:'work:0,0:attempt:1:observation:1',attemptId:'work:0,0:attempt:1',occurrence:1}])||JSON.stringify(s.detailWork.map(w=>[w.id,w.observationIds,w.status]))!==JSON.stringify([['detail:verified:place:fixture',['work:0,0:attempt:1:observation:1'],'pending']])||JSON.stringify(s.queue)!=='[]'||JSON.stringify(s.blocked)!==JSON.stringify(['0,1','0,-1','1,0','-1,0'])||s.submissions!==1||s.attempts.length!==1||s.attempts[0].knownId!=='known-place'||s.attempts[0].status!=='observed'||x.recoveryPending) throw Error('incorrect recovered state '+JSON.stringify(s)); d.close();`;
+    const recovery = `import * as fs from 'node:fs'; import {DurableState} from ${JSON.stringify(durableUrl)}; import {executeDurableDiscovery} from ${JSON.stringify(executorUrl)}; const d=DurableState.open(${JSON.stringify(path)}); const p=${JSON.stringify(ledgerPath)}; const append=e=>{const l=JSON.parse(fs.readFileSync(p));l.push(e);fs.writeFileSync(p,JSON.stringify(l))}; d.transitionTraversal(v=>({...v,activeTime:v.activeTime+5,recoveryPending:false,activeInterval:false,cleanPauseEvidence:undefined,recoveryDebitEvidence:{elapsed:5,evidence:'bounded child interruption'}})); const s=executeDurableDiscovery(d,w=>{append(['recovery-submit',w]);throw Error('resent')},id=>{append(['recovery-observe',id]);if(id!=='known-place') throw Error('wrong ID'); return {elapsed:0,result:{status:'success',candidates:[{id:'raw-place',verifiedCanonicalKey:'place:fixture',coordinate:{latitude:0,longitude:0}}]}}},'isolated',undefined,{monotonicNow:()=>0}); const x=d.readTraversal(); if(s.activeTime!==5||s.limits.activeTime!==5||s.cells['0,0'].outcome!=='nonempty'||JSON.stringify(s.candidates)!==JSON.stringify([{id:'raw-place',verifiedCanonicalKey:'place:fixture',coordinate:{latitude:0,longitude:0},classification:'inside',sourceCell:'0,0',observationId:'work:0,0:attempt:1:observation:1',attemptId:'work:0,0:attempt:1',occurrence:1}])||JSON.stringify(s.queue)!=='[]'||JSON.stringify(s.blocked)!==JSON.stringify(['0,1','0,-1','1,0','-1,0'])||s.submissions!==1||s.attempts.length!==1||s.attempts[0].knownId!=='known-place'||s.attempts[0].status!=='observed'||x.recoveryPending) throw Error('incorrect recovered state '+JSON.stringify(s)); d.close();`;
     const recovered = spawnSync(process.execPath, ['--input-type=module', '-e', recovery], { encoding: 'utf8' });
     assert.equal(recovered.status, 0, recovered.stderr);
     assert.deepEqual(JSON.parse(readFileSync(ledgerPath, 'utf8')), [['crash-submit', 'work:0,0'], ['recovery-observe', 'known-place']]);
     durable = DurableState.open(path);
     const pending = durable.readTraversal();
     assert.equal(pending.activeTime, pending.limits.activeTime);
-    assert.deepEqual(pending.detailWork.map(w => [w.id, w.observationIds, w.status]), [['detail:verified:place:fixture', ['work:0,0:attempt:1:observation:1'], 'pending']]);
     assert.deepEqual(pending.blocked, ['0,1', '0,-1', '1,0', '-1,0']);
     durable.close();
   } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -886,53 +881,10 @@ test('discovery preserves each occurrence, explicit verified identity, and expan
   assert.ok(state.candidates.every(item => item.attemptId === attemptId && item.sourceCell === key));
   assert.notEqual(state.candidates[0].observationId, state.candidates[1].observationId);
   assert.deepEqual(state.candidates.map(item => item.classification), ['inside', 'inside', 'unverified']);
-  assert.equal(state.detailWork.length, 2);
-  assert.deepEqual(state.detailWork.map(item => item.observationIds), [[`${attemptId}:observation:1`, `${attemptId}:observation:2`], [`${attemptId}:observation:3`]]);
-  assert.ok(state.detailWork.every(item => item.status === 'pending'));
   assert.ok(state.queue.length > 0, 'duplicate-only nonempty discovery still expands');
   const beforeReplay = structuredClone(state);
   assert.throws(() => applyDiscoveryResult(state, key, { status: 'success', candidates: [] }), /Cell is not awaiting a result/);
   assert.deepEqual(state, beforeReplay);
-});
-
-test('applying results migrates legacy observations to deterministic detail fanout without mutating input', () => {
-  const { state: current } = discoveredCandidates([{ id: 'next' }]);
-  const prior = structuredClone(current);
-  const legacy = { ...current, detailWork: undefined, candidates: [
-    { ...current.candidates[0], observationId: 'legacy:1', attemptId: current.attempts[0].id, verifiedCanonicalKey: 'place:legacy' },
-    { ...current.candidates[0], observationId: 'legacy:2', attemptId: current.attempts[0].id, verifiedCanonicalKey: 'place:legacy' },
-    { ...current.candidates[0], observationId: 'legacy:3', attemptId: current.attempts[0].id },
-  ], limits: { ...current.limits, submissions: 2 } };
-  const newKey = legacy.queue[0];
-  let pending = reserveSubmission(admitNextCell(legacy), newKey);
-  const newAttemptId = pending.attempts.at(-1).id;
-  pending = { ...pending, attempts: pending.attempts.map(attempt => attempt.id === newAttemptId ? { ...attempt, status: 'dispatched', knownId: 'new-results' } : attempt) };
-  pending = observeKnownId(pending, newKey, 'new-results', 0);
-  const original = structuredClone(pending);
-  const empty = applyDiscoveryResult(pending, newKey, { status: 'empty' });
-  assert.deepEqual(pending, original);
-  assert.deepEqual(empty.detailWork.map(work => [work.id, work.observationIds]), [
-    ['detail:verified:place:legacy', ['legacy:1', 'legacy:2']], ['detail:observation:legacy:3', ['legacy:3']],
-  ]);
-  const nonemptyInput = pending;
-  const nonemptyBefore = structuredClone(nonemptyInput);
-  const nonempty = applyDiscoveryResult(nonemptyInput, newKey, { status: 'success', candidates: [{ id: 'new' }] });
-  assert.deepEqual(nonemptyInput, nonemptyBefore);
-  assert.equal(nonempty.detailWork.length, 3);
-  assert.deepEqual(nonempty.detailWork.map(work => [work.id, work.observationIds]), [
-    ['detail:verified:place:legacy', ['legacy:1', 'legacy:2']],
-    ['detail:observation:legacy:3', ['legacy:3']],
-    [`detail:observation:${newAttemptId}:observation:1`, [`${newAttemptId}:observation:1`]],
-  ]);
-  assert.equal(nonempty.candidates.at(-1).sourceCell, newKey);
-  const dir = mkdtempSync(join(tmpdir(), 'durable-identity-'));
-  try {
-    const durable = DurableState.open(join(dir, 'state.db'));
-    durable.writeTraversal(nonempty);
-    assert.deepEqual(durable.readTraversal(), nonempty);
-    durable.close();
-  } finally { rmSync(dir, { recursive: true, force: true }); }
-  assert.deepEqual(current, prior);
 });
 
 test('durable checkpoint rejects observation links to unknown attempts or source cells', () => {
@@ -946,32 +898,6 @@ test('durable checkpoint rejects observation links to unknown attempts or source
     state = { ...state, attempts: [{ ...attempt, status: 'observed', knownId: 'raw' }], candidates: [{ id: 'raw', classification: 'unverified', sourceCell: key, observationId: `${attempt.id}:observation:1`, attemptId: attempt.id, occurrence: 1 }] };
     assert.throws(() => durable.writeTraversal({ ...state, candidates: [{ ...state.candidates[0], attemptId: 'missing' }] }), /Corrupt traversal checkpoint/);
     assert.throws(() => durable.writeTraversal({ ...state, candidates: [{ ...state.candidates[0], sourceCell: '9,9' }] }), /Corrupt traversal checkpoint/);
-    const valid = discoveredCandidates([{ id: 'one', verifiedCanonicalKey: 'canonical:one' }, { id: 'two' }]).state;
-    const corruptions = [
-      { ...valid, detailWork: [{ ...valid.detailWork[0], observationIds: ['missing'] }, valid.detailWork[1]] },
-      { ...valid, detailWork: [{ ...valid.detailWork[0], observationIds: [valid.detailWork[0].observationIds[0], valid.detailWork[0].observationIds[0]] }, valid.detailWork[1]] },
-      { ...valid, detailWork: [valid.detailWork[0], { ...valid.detailWork[1], id: valid.detailWork[0].id }] },
-      { ...valid, detailWork: [valid.detailWork[0], { ...valid.detailWork[1], identity: valid.detailWork[0].identity }] },
-      { ...valid, detailWork: [{ ...valid.detailWork[0], observationIds: [...valid.detailWork[0].observationIds, valid.detailWork[1].observationIds[0]] }, valid.detailWork[1]] },
-      { ...valid, detailWork: [{ ...valid.detailWork[0], identity: 'observation:wrong' }, valid.detailWork[1]] },
-    ];
-    const verified = discoveredCandidates([
-      { id: 'one', verifiedCanonicalKey: 'canonical:shared' },
-      { id: 'two', verifiedCanonicalKey: 'canonical:shared' },
-    ]).state;
-    const [firstObservation, secondObservation] = verified.detailWork[0].observationIds;
-    const forgedMultipleRows = {
-      ...verified,
-      detailWork: [
-        { ...verified.detailWork[0], observationIds: [firstObservation] },
-        { ...verified.detailWork[0], id: 'detail:forged-second', observationIds: [secondObservation] },
-      ],
-    };
-    const malformedId = {
-      ...verified,
-      detailWork: [{ ...verified.detailWork[0], id: 'not-the-deterministic-id' }],
-    };
-    for (const corrupted of [...corruptions, forgedMultipleRows, malformedId]) assert.throws(() => durable.writeTraversal(corrupted), /Corrupt traversal checkpoint/);
     durable.close();
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

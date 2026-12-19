@@ -20,8 +20,8 @@ const expectedStatus = overrides => ({
   version: 1, state: 'idle', headline: 'ready', conditions: [], geometry, limits,
   counters: { admitted: 1, submissions: 0, activeTime: 0 },
   frontier: { queued: ['0,0'], running: [], parked: [], blocked: [], discoveryExhausted: false },
-  discoveryGaps: [], detailGaps: [], pendingDetails: [],
-  coverage: { cellCenterEligibility: true, returnedPlacesFiltered: false, exhaustive: false, detailComplete: false },
+  discoveryGaps: [],
+  coverage: { cellCenterEligibility: true, returnedPlacesFiltered: false, exhaustive: false },
   ...overrides,
 });
 const expectedResult = (command, status) => ({ version: 1, command, status });
@@ -112,16 +112,12 @@ test('all current unresolved attempts and terminal attempt statuses project with
   }
 });
 
-test('status preserves discovery gaps separately from pending detail work and detail gaps', () => {
+test('status preserves discovery gaps and coverage flags', () => {
   const state = createTraversal(geometry, limits);
   state.gaps = [{ cellKey: '0,0', cause: 'failed', scope: 'isolated' }];
-  state.detailWork = [{ id: 'detail:observation:1', identity: 'observation:1', observationIds: ['observation:1'], status: 'pending', attempts: [] }];
-  state.detailGaps = [{ workId: 'detail:observation:1', identity: 'observation:1', observationIds: ['observation:1'], status: 'unresolved' }];
   const status = operator.projectOperatorStatus(state);
   assert.deepEqual(status.discoveryGaps, [{ id: null, cellKey: '0,0', cause: 'failed', scope: 'isolated', status: null }]);
-  assert.deepEqual(status.detailGaps, [{ workId: 'detail:observation:1', identity: 'observation:1', observationIds: ['observation:1'], status: 'unresolved' }]);
-  assert.deepEqual(status.pendingDetails, [{ id: 'detail:observation:1', identity: 'observation:1', observationIds: ['observation:1'], status: 'pending' }]);
-  assert.deepEqual(status.coverage, { cellCenterEligibility: true, returnedPlacesFiltered: false, exhaustive: false, detailComplete: false });
+  assert.deepEqual(status.coverage, { cellCenterEligibility: true, returnedPlacesFiltered: false, exhaustive: false });
 });
 
 test('latest successors retain uncertain history without false blocker or exhaustion', () => {
@@ -323,21 +319,13 @@ test('snapshot failure is returned as error after owner release', () => {
   } finally { rmSync(files.directory, { recursive: true, force: true }); }
 });
 
-test('status v1 projection selects exact nested fields and sorts detail gaps by observation IDs', () => {
+test('status v1 projection selects exact nested fields', () => {
   const state = createTraversal(geometry, limits);
   state.geometry = structuredClone(state.geometry); state.limits = { ...state.limits };
   state.geometry.extra = 'must-not-project'; state.limits.extra = 99;
-  state.detailGaps = [
-    { workId: 'same', identity: 'same', observationIds: ['z'], status: 'unresolved', extra: 'must-not-project' },
-    { workId: 'same', identity: 'same', observationIds: ['a'], status: 'unresolved' },
-  ];
   const status = operator.projectOperatorStatus(state);
   assert.deepEqual(status.geometry, geometry);
   assert.deepEqual(status.limits, limits);
-  assert.deepEqual(status.detailGaps, [
-    { workId: 'same', identity: 'same', observationIds: ['a'], status: 'unresolved' },
-    { workId: 'same', identity: 'same', observationIds: ['z'], status: 'unresolved' },
-  ]);
 });
 
 test('real CLI blocked resume and successful cancel emit independent complete v1 documents', () => {

@@ -521,20 +521,6 @@ test('promoteCellsBlocked is a no-op under every stop, recovery, and gap gate (w
       ...base,
       gaps: [{ cellKey: '0,0', cause: 'failed', scope: 'global', status: 'unresolved' }],
     }],
-    ['unresolved detailGaps', {
-      ...base,
-      detailGaps: [{ workId: 'detail:observation:1', identity: 'observation:1', observationIds: ['work:0,0:attempt:1:observation:1'], status: 'unresolved' }],
-    }],
-    ['unknown-ID detailWork (dispatched without knownId)', {
-      ...base,
-      detailWork: [{
-        id: 'detail:observation:work:0,0:attempt:1:observation:1',
-        status: 'dispatched',
-        identity: 'observation:work:0,0:attempt:1:observation:1',
-        observationIds: ['work:0,0:attempt:1:observation:1'],
-        attempts: [{ id: 'detail:observation:work:0,0:attempt:1:observation:1:attempt:1', status: 'dispatched' }],
-      }],
-    }],
   ];
 
   for (const [label, gated] of gatedCases) {

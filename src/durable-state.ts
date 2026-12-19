@@ -215,8 +215,6 @@ const ATTEMPT_STATUSES = [
   'skipped',
   'confirmed_no_send',
 ];
-const DETAIL_WORK_STATUSES = ['pending', 'reserved', 'dispatched', 'uncertain', 'completed', 'skipped'];
-const DETAIL_ATTEMPT_STATUSES = ['reserved', 'dispatched', 'uncertain', 'completed', 'skipped'];
 const CELL_OUTCOMES = [
   'queued',
   'running',
@@ -281,15 +279,9 @@ function validateTopLevelFields(s: any): void {
 }
 
 function validateAttempts(s: any): void {
-  const detailAttemptCount = Array.isArray(s.detailWork)
-    ? s.detailWork.reduce(
-        (sum: number, work: any) => sum + (Array.isArray(work?.attempts) ? work.attempts.length : 0),
-        0,
-      )
-    : 0;
   if (
     !Number.isSafeInteger(s.submissions) ||
-    s.submissions !== s.attempts.length + detailAttemptCount ||
+    s.submissions !== s.attempts.length ||
     new Set(s.attempts.map((a: any) => a?.id)).size !== s.attempts.length
   ) {
     corruptCheckpoint();
@@ -469,209 +461,6 @@ function validateResendAccounting(s: any): void {
   }
 }
 
-function validateDetailWork(s: any): void {
-  if (s.detailWork === undefined) return;
-  if (!Array.isArray(s.detailWork)) corruptCheckpoint();
-
-  const observationById = new Map(s.candidates.map((c: any) => [c.observationId, c]));
-  const workIds = new Set<string>();
-  const linkedObservations = new Set<string>();
-
-  for (const work of s.detailWork) {
-    const validHeader =
-      Boolean(work) &&
-      typeof work.id === 'string' &&
-      work.id.length > 0 &&
-      !workIds.has(work.id) &&
-      DETAIL_WORK_STATUSES.includes(work.status) &&
-      Array.isArray(work.attempts) &&
-      work.attempts.every(
-        (attempt: any) =>
-          Boolean(attempt) &&
-          typeof attempt.id === 'string' &&
-          DETAIL_ATTEMPT_STATUSES.includes(attempt.status) &&
-          (attempt.knownId === undefined || isNonEmptyTrimmedString(attempt.knownId)),
-      ) &&
-      typeof work.identity === 'string' &&
-      work.identity.length > 0 &&
-      Array.isArray(work.observationIds) &&
-      work.observationIds.length > 0;
-    if (!validHeader) corruptCheckpoint();
-
-    workIds.add(work.id);
-    const verified = work.identity.startsWith('verified:');
-    const identityKey = verified ? work.identity.slice('verified:'.length) : undefined;
-    if ((verified && !identityKey) || work.id !== `detail:${work.identity}`) {
-      corruptCheckpoint();
-    }
-
-    const local = new Set<string>();
-    for (const id of work.observationIds) {
-      const candidate = observationById.get(id) as any;
-      if (typeof id !== 'string' || !candidate || local.has(id) || linkedObservations.has(id)) {
-        corruptCheckpoint();
-      }
-      local.add(id);
-      linkedObservations.add(id);
-      const matchesIdentity = verified
-        ? candidate.verifiedCanonicalKey === identityKey
-        : work.identity === `observation:${id}` && candidate.verifiedCanonicalKey === undefined;
-      if (!matchesIdentity) corruptCheckpoint();
-    }
-
-    if (
-      verified &&
-      new Set(
-        work.observationIds.map((id: string) => (observationById.get(id) as any)?.verifiedCanonicalKey),
-      ).size !== 1
-    ) {
-      corruptCheckpoint();
-    }
-  }
-
-  if (linkedObservations.size !== observationById.size) corruptCheckpoint();
-
-  const attemptIds = new Set(s.attempts.map((attempt: any) => attempt.id));
-  for (const work of s.detailWork) {
-    if (
-      (work.status === 'pending' && work.attempts.length !== 0) ||
-      (work.status !== 'pending' && work.attempts.length === 0)
-    ) {
-      corruptCheckpoint();
-    }
-    for (const [index, attempt] of work.attempts.entries()) {
-      if (attempt.id !== `${work.id}:attempt:${index + 1}` || attemptIds.has(attempt.id)) {
-        corruptCheckpoint();
-      }
-      attemptIds.add(attempt.id);
-    }
-    const last = work.attempts.at(-1)?.status;
-    const hasOpenPriorAttempt = work.attempts
-      .slice(0, -1)
-      .some((attempt: any) => attempt.status === 'reserved' || attempt.status === 'dispatched');
-    const statusMismatch =
-      (work.status === 'reserved' && last !== 'reserved') ||
-      (work.status === 'dispatched' && last !== 'dispatched') ||
-      (work.status === 'uncertain' && last !== 'uncertain') ||
-      (work.status === 'completed' && (last !== 'completed' || !work.attempts.at(-1)?.knownId)) ||
-      (work.status === 'skipped' && last !== 'skipped');
-    if (hasOpenPriorAttempt || statusMismatch) corruptCheckpoint();
-  }
-}
-
-function validateDetailOriginBlockers(s: any): void {
-  const originBlockers = s.detailOriginBlockers;
-  const hasTaggedOriginGap = s.gaps.some(
-    (gap: any) => typeof gap?.id === 'string' && gap.id.startsWith('detail-origin:'),
-  );
-  if (originBlockers === null || (originBlockers === undefined && hasTaggedOriginGap)) {
-    corruptCheckpoint();
-  }
-
-  const effectiveOriginBlockers = originBlockers ?? [];
-  if (
-    !Array.isArray(effectiveOriginBlockers) ||
-    !effectiveOriginBlockers.every(
-      (blocker: any) =>
-        blocker &&
-        typeof blocker.workId === 'string' &&
-        typeof blocker.cellKey === 'string' &&
-        ['unresolved', 'resolved'].includes(blocker.status),
-    )
-  ) {
-    corruptCheckpoint();
-  }
-
-  const originKeys = new Set<string>();
-  const originWorkIds = new Set<string>();
-  const originGapIds = new Set<string>();
-
-  for (const blocker of effectiveOriginBlockers) {
-    const key = `${blocker.workId}\\0${blocker.gapId}`;
-    const work = s.detailWork?.find((item: any) => item.id === blocker.workId);
-    const cellGaps = s.gaps.filter(
-      (gap: any) => gap.cellKey === blocker.cellKey && gap.cause === 'uncertain' && gap.scope === 'global',
-    );
-    const expectedStatus = blocker.status === 'resolved' ? 'resolved' : 'unresolved';
-    const matchingCellGaps = cellGaps.filter((gap: any) => gap.id === blocker.gapId);
-    const hasSourceCandidate = work?.observationIds.some((id: string) =>
-      s.candidates.some((candidate: any) => candidate.observationId === id && candidate.sourceCell === blocker.cellKey),
-    );
-    const hasMatchingDetailGap = s.detailGaps?.some(
-      (gap: any) => gap.workId === blocker.workId && gap.status === expectedStatus,
-    );
-
-    if (
-      blocker.gapId !== `detail-origin:${blocker.workId}` ||
-      originKeys.has(key) ||
-      originWorkIds.has(blocker.workId) ||
-      originGapIds.has(blocker.gapId) ||
-      matchingCellGaps.length !== 1 ||
-      matchingCellGaps[0]?.status !== expectedStatus ||
-      !work ||
-      !['uncertain', 'completed'].includes(work.status) ||
-      !hasSourceCandidate ||
-      !hasMatchingDetailGap
-    ) {
-      corruptCheckpoint();
-    }
-    originKeys.add(key);
-    originWorkIds.add(blocker.workId);
-    originGapIds.add(blocker.gapId);
-  }
-
-  if (
-    s.gaps.some((gap: any) => gap && typeof gap === 'object' && Object.hasOwn(gap, 'detailOriginWorkId')) ||
-    s.gaps.some(
-      (gap: any) =>
-        typeof gap?.id === 'string' &&
-        gap.id.startsWith('detail-origin:') &&
-        effectiveOriginBlockers.filter(
-          (blocker: any) =>
-            blocker?.gapId === gap.id && blocker.cellKey === gap.cellKey && blocker.status === gap.status,
-        ).length !== 1,
-    )
-  ) {
-    corruptCheckpoint();
-  }
-}
-
-function validateDetailGaps(s: any): void {
-  if (s.detailGaps === undefined) return;
-  if (!Array.isArray(s.detailGaps)) corruptCheckpoint();
-
-  const detailGapWorkIds = new Set<string>();
-  for (const gap of s.detailGaps) {
-    if (typeof gap?.workId !== 'string' || detailGapWorkIds.has(gap.workId)) corruptCheckpoint();
-    detailGapWorkIds.add(gap.workId);
-    const work = s.detailWork?.find((item: any) => item.id === gap.workId);
-    const validGap =
-      Boolean(work) &&
-      gap.identity === work.identity &&
-      Array.isArray(gap.observationIds) &&
-      gap.observationIds.length > 0 &&
-      new Set(gap.observationIds).size === gap.observationIds.length &&
-      gap.observationIds.every((id: string) => work.observationIds.includes(id)) &&
-      ['unresolved', 'resolved', 'skipped'].includes(gap.status);
-    if (!validGap) corruptCheckpoint();
-
-    if (gap.status === 'resolved') {
-      const key = work.identity.startsWith('verified:') ? work.identity.slice('verified:'.length) : '';
-      const validResolved =
-        Boolean(key) &&
-        gap.observationIds.every((id: string) =>
-          s.candidates.some(
-            (candidate: any) => candidate.observationId === id && candidate.verifiedCanonicalKey === key,
-          ),
-        ) &&
-        work.attempts.some(
-          (attempt: any) => attempt.status === 'completed' && isNonEmptyTrimmedString(attempt.knownId),
-        );
-      if (!validResolved) corruptCheckpoint();
-    }
-  }
-}
-
 function validateCandidatesAndGraph(s: any): void {
   if (
     !s.gaps.every((g: any) => g && typeof g.cellKey === 'string' && Object.hasOwn(s.cells, g.cellKey)) ||
@@ -771,9 +560,6 @@ function validateTraversal(value: unknown): asserts value is TraversalState {
   validateAttempts(s);
   validateResendAccounting(s);
   validateCandidatesAndGraph(s);
-  validateDetailWork(s);
-  validateDetailOriginBlockers(s);
-  validateDetailGaps(s);
 }
 
 /** Durable checkpoint foundation; this does not implement restartable discovery. */

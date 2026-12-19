@@ -112,8 +112,6 @@ test('start validates and preflights before serial fixture-backed discovery, lea
       const state = db.readTraversal();
       assert.equal(state.submissions, 1);
       assert.equal(state.attempts.length, 1);
-      assert.equal(state.detailWork[0].status, 'pending');
-      assert.equal(state.detailWork[0].attempts.length, 0);
       assert.equal(state.activeTime < 9999, true);
     } finally { db.close(); }
   } finally {

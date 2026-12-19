@@ -16,7 +16,7 @@ import {
 } from '../dist/index.js';
 import { DurableState } from '../dist/durable-state.js';
 
-const NON_DEDUPED_CSV_HEADER = 'candidateId,name,latitude,longitude,classification,address,url,category,rating,reviewsCount,phoneNumber,website,detailState,sourceCell,workId,attemptId,observationId,occurrence,verifiedCanonicalKey';
+const NON_DEDUPED_CSV_HEADER = 'candidateId,name,latitude,longitude,classification,address,url,category,rating,reviewsCount,phoneNumber,website,sourceCell,workId,attemptId,observationId,occurrence,verifiedCanonicalKey';
 const DEDUPED_CSV_HEADER = 'grouping,verifiedIdentity,providerPlaceId,name,latitude,longitude,classification,address,url,category,rating,reviewsCount,phoneNumber,website,observationCount,sourceCells,observationIds';
 
 function withCheckpoint(fn, cellCandidates = [
@@ -117,7 +117,6 @@ test('jsonl non-deduped emits compact flat rows merging verified and unverified 
   assert.ok(firstUnverified);
   assert.equal(firstVerified.candidateId, 'same');
   assert.deepEqual(firstVerified.fieldStatus, { name: 'present', coordinate: 'present' });
-  assert.equal(firstVerified.detailState, 'not_attempted');
   assert.equal(firstUnverified.verifiedCanonicalKey, null);
   assert.equal(typeof firstUnverified.workId, 'string');
   assert.equal(typeof firstUnverified.attemptId, 'string');
@@ -158,19 +157,19 @@ test('jsonl deduped emits flat ProviderPlaceIdGroup rows omitting nested observa
   ],
 ]));
 
-test('csv non-deduped emits exact 19-column header and flat rows sorted by observationId without comment lines', () => withCheckpoint(({ checkpoint, state }) => {
+test('csv non-deduped emits exact 18-column header and flat rows sorted by observationId without comment lines', () => withCheckpoint(({ checkpoint, state }) => {
   const result = exportResults({ checkpoint, format: 'csv' });
   assert.equal(result.format, 'csv');
   assert.equal(result.content.startsWith('#'), false);
   assert.equal(result.content.endsWith('\n'), true);
   const rows = parseCsv(result.content);
   assert.equal(rows[0].join(','), NON_DEDUPED_CSV_HEADER);
-  assert.equal(rows[0].length, 19);
+  assert.equal(rows[0].length, 18);
   assert.equal(rows.length, 4);
 
   const expectedOrder = [...state.candidates]
     .sort((a, b) => (a.observationId < b.observationId ? -1 : a.observationId > b.observationId ? 1 : 0));
-  assert.deepEqual(rows.slice(1).map(r => r[16]), expectedOrder.map(c => c.observationId));
+  assert.deepEqual(rows.slice(1).map(r => r[15]), expectedOrder.map(c => c.observationId));
 
   // Verify columns for first row (place:a at 0,0 with vk:a)
   const alphaRow = rows.slice(1).find(r => r[0] === 'place:a');
@@ -179,14 +178,13 @@ test('csv non-deduped emits exact 19-column header and flat rows sorted by obser
   assert.equal(alphaRow[2], '0');
   assert.equal(alphaRow[3], '0');
   assert.equal(alphaRow[4], 'inside');
-  assert.equal(alphaRow[12], 'not_attempted');
-  assert.equal(alphaRow[13], '0,0');
-  assert.equal(alphaRow[18], 'vk:a');
+  assert.equal(alphaRow[12], '0,0');
+  assert.equal(alphaRow[17], 'vk:a');
 
   // Unverified row has empty verifiedCanonicalKey
   const betaRow = rows.slice(1).find(r => r[0] === 'place:b');
   assert.ok(betaRow);
-  assert.equal(betaRow[18], '');
+  assert.equal(betaRow[17], '');
 }));
 
 test('csv deduped emits exact 17-column header with semicolon-joined provenance and omits verifiedCanonicalKeys', () => withCheckpoint(({ checkpoint }) => {
@@ -331,7 +329,7 @@ test('csv applies RFC 4180 quoting with LF endings and no spreadsheet formula ap
   assert.equal(row[3], '-1.087298');
   assert.equal(row[5], 'Line 1\nLine 2\rLine 3');
   assert.equal(row[10], '+1 555-0199');
-  assert.equal(row[13], '0,0');
+  assert.equal(row[12], '0,0');
 }, [[
   {
     id: 'p-quote',
@@ -342,16 +340,12 @@ test('csv applies RFC 4180 quoting with LF endings and no spreadsheet formula ap
   },
 ]]));
 
-test('ExportSummary matches exact shape including discoveryGapCount, detailGapCount, and discoveryExhausted', () => withCheckpoint(({ checkpoint, state }) => {
-  const work = state.detailWork[0];
+test('ExportSummary matches exact shape including discoveryGapCount and discoveryExhausted', () => withCheckpoint(({ checkpoint, state }) => {
   state.gaps = [
     { id: 'g-resolved', cellKey: '0,0', cause: 'failed', scope: 'isolated', status: 'resolved' },
     { id: 'g-skipped', cellKey: '0,1', cause: 'failed', scope: 'isolated', status: 'skipped' },
     { id: 'g-unresolved', cellKey: '1,0', cause: 'failed', scope: 'isolated', status: 'unresolved' },
     { cellKey: '-1,0', cause: 'partial', scope: 'isolated' },
-  ];
-  state.detailGaps = [
-    { workId: work.id, identity: work.identity, observationIds: [...work.observationIds], status: 'unresolved' },
   ];
   const durable = DurableState.openBound(checkpoint, 'a'.repeat(64));
   durable.writeTraversal(state);
@@ -385,7 +379,6 @@ test('ExportSummary matches exact shape including discoveryGapCount, detailGapCo
         headline: expectedStatus.headline,
         conditions: expectedStatus.conditions,
         discoveryGapCount: 2,
-        detailGapCount: 1,
         discoveryExhausted: expectedStatus.frontier.discoveryExhausted,
       },
     });
@@ -401,7 +394,7 @@ test('formatted exports preserve read-only checkpoint invariant and fail closed 
   assert.deepEqual(readFileSync(checkpoint), before);
 
   const corrupt = structuredClone(state);
-  corrupt.detailWork = [];
+  corrupt.submissions = 999;
   const db = new DatabaseSync(checkpoint);
   db.prepare('UPDATE traversal SET payload = ? WHERE id = 1').run(JSON.stringify(corrupt));
   db.close();

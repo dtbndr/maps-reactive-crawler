@@ -63,8 +63,8 @@ test('read-only status reports the exact document for a stale owner with genuine
       limits: { cells: 1, submissions: 2, activeTime: 100 },
       counters: { admitted: 1, submissions: 0, activeTime: 0 },
       frontier: { queued: ['0,0'], running: [], parked: [], blocked: [], discoveryExhausted: false },
-      discoveryGaps: [], detailGaps: [], pendingDetails: [],
-      coverage: { cellCenterEligibility: true, returnedPlacesFiltered: false, exhaustive: false, detailComplete: false },
+      discoveryGaps: [],
+      coverage: { cellCenterEligibility: true, returnedPlacesFiltered: false, exhaustive: false },
     });
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
@@ -81,8 +81,8 @@ test('CLI emits successful status and export documents for an existing checkpoin
       limits: { cells: 1, submissions: 2, activeTime: 100 },
       counters: { admitted: 1, submissions: 0, activeTime: 0 },
       frontier: { queued: ['0,0'], running: [], parked: [], blocked: [], discoveryExhausted: false },
-      discoveryGaps: [], detailGaps: [], pendingDetails: [],
-      coverage: { cellCenterEligibility: true, returnedPlacesFiltered: false, exhaustive: false, detailComplete: false },
+      discoveryGaps: [],
+      coverage: { cellCenterEligibility: true, returnedPlacesFiltered: false, exhaustive: false },
     };
     const expectedExport = {
       version: 2,
@@ -217,8 +217,7 @@ test('status reports every simultaneous v1 condition with the required headline 
       counters: { admitted: 1, submissions: 0, activeTime: 0 },
       frontier: { queued: ['0,0'], running: [], parked: [], blocked: ['1,0'], discoveryExhausted: false },
       discoveryGaps: [{ id: null, cellKey: '0,0', cause: 'uncertain', scope: 'global', status: 'unresolved' }],
-      detailGaps: [], pendingDetails: [],
-      coverage: { cellCenterEligibility: true, returnedPlacesFiltered: false, exhaustive: false, detailComplete: false },
+      coverage: { cellCenterEligibility: true, returnedPlacesFiltered: false, exhaustive: false },
     });
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
@@ -236,8 +235,8 @@ test('export retains exact bbox-boundary and outside occurrences without filteri
     await operator.start({ checkpoint, fixture: fixturePath, geometry: bbox, limits: { cells: 1, submissions: 1, activeTime: 100 }, onPreflight() {} });
     const document = operator.exportResults({ checkpoint });
     assert.deepEqual(document.verifiedPlaces, [
-      { canonicalKey: 'boundary-key', observations: [{ candidateId: 'boundary', name: null, coordinate: { latitude: 1, longitude: 1 }, address: null, url: null, category: null, rating: null, reviewsCount: null, phoneNumber: null, website: null, classification: 'inside', fieldStatus: { name: 'not_present', coordinate: 'present' }, detailState: 'not_attempted', sourceCell: '0,0', workId: 'work:0,0', attemptId: 'work:0,0:attempt:1', observationId: 'work:0,0:attempt:1:observation:1', occurrence: 1 }] },
-      { canonicalKey: 'outside-key', observations: [{ candidateId: 'outside', name: null, coordinate: { latitude: 1.000001, longitude: 1 }, address: null, url: null, category: null, rating: null, reviewsCount: null, phoneNumber: null, website: null, classification: 'outside', fieldStatus: { name: 'not_present', coordinate: 'present' }, detailState: 'not_attempted', sourceCell: '0,0', workId: 'work:0,0', attemptId: 'work:0,0:attempt:1', observationId: 'work:0,0:attempt:1:observation:2', occurrence: 2 }] },
+      { canonicalKey: 'boundary-key', observations: [{ candidateId: 'boundary', name: null, coordinate: { latitude: 1, longitude: 1 }, address: null, url: null, category: null, rating: null, reviewsCount: null, phoneNumber: null, website: null, classification: 'inside', fieldStatus: { name: 'not_present', coordinate: 'present' }, sourceCell: '0,0', workId: 'work:0,0', attemptId: 'work:0,0:attempt:1', observationId: 'work:0,0:attempt:1:observation:1', occurrence: 1 }] },
+      { canonicalKey: 'outside-key', observations: [{ candidateId: 'outside', name: null, coordinate: { latitude: 1.000001, longitude: 1 }, address: null, url: null, category: null, rating: null, reviewsCount: null, phoneNumber: null, website: null, classification: 'outside', fieldStatus: { name: 'not_present', coordinate: 'present' }, sourceCell: '0,0', workId: 'work:0,0', attemptId: 'work:0,0:attempt:1', observationId: 'work:0,0:attempt:1:observation:2', occurrence: 2 }] },
     ]);
     assert.equal(document.status.geometry.area.type, 'bbox');
     assert.equal(document.status.coverage.returnedPlacesFiltered, false);
@@ -263,8 +262,8 @@ test('status reports an exact live-owner interrupted snapshot without recovery m
       geometry: { seed: { latitude: 0, longitude: 0 }, spacing: 100, area: { type: 'radius', radius: 200 } },
       limits: { cells: 1, submissions: 2, activeTime: 100 }, counters: { admitted: 1, submissions: 0, activeTime: 0 },
       frontier: { queued: ['0,0'], running: [], parked: [], blocked: [], discoveryExhausted: false },
-      discoveryGaps: [], detailGaps: [], pendingDetails: [],
-      coverage: { cellCenterEligibility: true, returnedPlacesFiltered: false, exhaustive: false, detailComplete: false },
+      discoveryGaps: [],
+      coverage: { cellCenterEligibility: true, returnedPlacesFiltered: false, exhaustive: false },
     });
     const readback = new DatabaseSync(checkpoint, { readOnly: true });
     try {
@@ -274,7 +273,7 @@ test('status reports an exact live-owner interrupted snapshot without recovery m
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
 
-test('read-only export rejects duplicate observation IDs without detail work', async () => {
+test('read-only export rejects duplicate observation IDs', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'inspection-duplicate-observation-'));
   const checkpoint = join(directory, 'state.db');
   const fixturePath = join(directory, 'fixture.json');
@@ -286,8 +285,6 @@ test('read-only export rejects duplicate observation IDs without detail work', a
     await operator.start({ checkpoint, fixture: fixturePath, geometry, limits: { cells: 1, submissions: 1, activeTime: 100 }, onPreflight() {} });
     const db = new DatabaseSync(checkpoint);
     const state = JSON.parse(db.prepare('SELECT payload FROM traversal WHERE id=1').get().payload);
-    delete state.detailWork;
-    delete state.detailGaps;
     state.candidates[1].observationId = state.candidates[0].observationId;
     db.prepare('UPDATE traversal SET payload=? WHERE id=1').run(JSON.stringify(state));
     db.close();
@@ -319,15 +316,15 @@ test('read-only export preserves occurrence provenance and classifies a live-app
     const document = operator.exportResults({ checkpoint });
     assert.deepEqual(document.verifiedPlaces, [
       { canonicalKey: 'canonical', observations: [
-        { candidateId: 'inside-one', name: null, coordinate: { latitude: 0, longitude: 0 }, address: null, url: null, category: null, rating: null, reviewsCount: null, phoneNumber: null, website: null, classification: 'inside', fieldStatus: { name: 'not_present', coordinate: 'present' }, detailState: 'not_attempted', sourceCell: '0,0', workId: 'work:0,0', attemptId: 'work:0,0:attempt:1', observationId: 'work:0,0:attempt:1:observation:2', occurrence: 2 },
-        { candidateId: 'outside', name: null, coordinate: { latitude: 5, longitude: 6 }, address: null, url: null, category: null, rating: null, reviewsCount: null, phoneNumber: null, website: null, classification: 'outside', fieldStatus: { name: 'not_present', coordinate: 'present' }, detailState: 'not_attempted', sourceCell: '0,0', workId: 'work:0,0', attemptId: 'work:0,0:attempt:1', observationId: 'work:0,0:attempt:1:observation:3', occurrence: 3 },
-        { candidateId: 'inside-two', name: null, coordinate: { latitude: 0.0001, longitude: 0.0001 }, address: null, url: null, category: null, rating: null, reviewsCount: null, phoneNumber: null, website: null, classification: 'inside', fieldStatus: { name: 'not_present', coordinate: 'present' }, detailState: 'not_attempted', sourceCell: '0,0', workId: 'work:0,0', attemptId: 'work:0,0:attempt:1', observationId: 'work:0,0:attempt:1:observation:4', occurrence: 4 },
+        { candidateId: 'inside-one', name: null, coordinate: { latitude: 0, longitude: 0 }, address: null, url: null, category: null, rating: null, reviewsCount: null, phoneNumber: null, website: null, classification: 'inside', fieldStatus: { name: 'not_present', coordinate: 'present' }, sourceCell: '0,0', workId: 'work:0,0', attemptId: 'work:0,0:attempt:1', observationId: 'work:0,0:attempt:1:observation:2', occurrence: 2 },
+        { candidateId: 'outside', name: null, coordinate: { latitude: 5, longitude: 6 }, address: null, url: null, category: null, rating: null, reviewsCount: null, phoneNumber: null, website: null, classification: 'outside', fieldStatus: { name: 'not_present', coordinate: 'present' }, sourceCell: '0,0', workId: 'work:0,0', attemptId: 'work:0,0:attempt:1', observationId: 'work:0,0:attempt:1:observation:3', occurrence: 3 },
+        { candidateId: 'inside-two', name: null, coordinate: { latitude: 0.0001, longitude: 0.0001 }, address: null, url: null, category: null, rating: null, reviewsCount: null, phoneNumber: null, website: null, classification: 'inside', fieldStatus: { name: 'not_present', coordinate: 'present' }, sourceCell: '0,0', workId: 'work:0,0', attemptId: 'work:0,0:attempt:1', observationId: 'work:0,0:attempt:1:observation:4', occurrence: 4 },
       ] },
       { canonicalKey: 'other-key', observations: [
-        { candidateId: 'other', name: null, coordinate: { latitude: 0, longitude: 0 }, address: null, url: null, category: null, rating: null, reviewsCount: null, phoneNumber: null, website: null, classification: 'inside', fieldStatus: { name: 'not_present', coordinate: 'present' }, detailState: 'not_attempted', sourceCell: '0,0', workId: 'work:0,0', attemptId: 'work:0,0:attempt:1', observationId: 'work:0,0:attempt:1:observation:5', occurrence: 5 },
+        { candidateId: 'other', name: null, coordinate: { latitude: 0, longitude: 0 }, address: null, url: null, category: null, rating: null, reviewsCount: null, phoneNumber: null, website: null, classification: 'inside', fieldStatus: { name: 'not_present', coordinate: 'present' }, sourceCell: '0,0', workId: 'work:0,0', attemptId: 'work:0,0:attempt:1', observationId: 'work:0,0:attempt:1:observation:5', occurrence: 5 },
       ] },
     ]);
-    assert.deepEqual(document.unverifiedObservations, [{ candidateId: 'unverified', name: null, coordinate: null, address: null, url: null, category: null, rating: null, reviewsCount: null, phoneNumber: null, website: null, classification: 'unverified', fieldStatus: { name: 'not_present', coordinate: 'not_present' }, detailState: 'not_attempted', sourceCell: '0,0', workId: 'work:0,0', attemptId: 'work:0,0:attempt:1', observationId: 'work:0,0:attempt:1:observation:1', occurrence: 1 }]);
+    assert.deepEqual(document.unverifiedObservations, [{ candidateId: 'unverified', name: null, coordinate: null, address: null, url: null, category: null, rating: null, reviewsCount: null, phoneNumber: null, website: null, classification: 'unverified', fieldStatus: { name: 'not_present', coordinate: 'not_present' }, sourceCell: '0,0', workId: 'work:0,0', attemptId: 'work:0,0:attempt:1', observationId: 'work:0,0:attempt:1:observation:1', occurrence: 1 }]);
     assert.equal(document.status.state, 'potentially_interrupted');
     assert.deepEqual(document.status.conditions, ['cells', 'recovery_pending', 'submissions']);
     const after = new DatabaseSync(checkpoint, { readOnly: true });
@@ -539,7 +536,6 @@ test('CLI export --format jsonl --inside-only --dedupe emits parseable JSONL on 
     uniqueProviderPlaceIds: 2,
   });
   assert.equal(summary.status.discoveryGapCount, 1);
-  assert.equal(summary.status.detailGapCount, 0);
 }));
 
 test('CLI export --format csv --inside-only --dedupe emits RFC 4180 CSV on stdout and export_summary on stderr', () => withMulticellPartialCheckpoint(checkpoint => {

@@ -84,7 +84,7 @@ test('confirmed resolver seed connects to bounded provider start and fresh-proce
     assert.ok(stopped.gaps.some(g => g.status === 'unresolved'));
     const startStatus = JSON.parse(started.stdout.split(/\r?\n/).find(line => line.startsWith('{"version":1,"command":"start"')));
     assert.ok(startStatus.status.conditions.includes('submissions'));
-    assert.deepEqual(startStatus.status.coverage, { cellCenterEligibility: true, returnedPlacesFiltered: false, exhaustive: false, detailComplete: false });
+    assert.deepEqual(startStatus.status.coverage, { cellCenterEligibility: true, returnedPlacesFiltered: false, exhaustive: false });
         const resumed = run(['resume', ...common, '--active-ms', '10000'], 'resume'); assert.equal(resumed.status, 0, resumed.stderr + resumed.stdout);
     assert.match(resumed.stdout, /synthetic-id/);
     const final = snapshot(checkpoint); assert.deepEqual(final.geometry, invocation.geometry);
@@ -97,7 +97,7 @@ test('confirmed resolver seed connects to bounded provider start and fresh-proce
     const exported = spawnSync(process.execPath, ['dist/cli.js', 'export', '--checkpoint', checkpoint], { encoding: 'utf8' });
     assert.equal(exported.status, 0, exported.stderr);
     const exportResult = JSON.parse(exported.stdout);
-    assert.deepEqual(exportResult.status.coverage, { cellCenterEligibility: true, returnedPlacesFiltered: false, exhaustive: false, detailComplete: false });
+    assert.deepEqual(exportResult.status.coverage, { cellCenterEligibility: true, returnedPlacesFiltered: false, exhaustive: false });
     for (const retained of [JSON.stringify(final), exported.stdout]) assert.doesNotMatch(retained, /PRIVATE FIRST CANDIDATE|PRIVATE SELECTED CANDIDATE/);
   } finally { await new Promise(resolve => server.close(resolve)); rmSync(dir, { recursive: true, force: true }); }
 });
