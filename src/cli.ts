@@ -26,6 +26,12 @@ import {
   type EnrichCheckpointResult,
   type PreviewEnrichOptions,
 } from './enrichment.js';
+import {
+  createBrightDataSerpClient,
+  validateSerpZone,
+  type BrightDataSerpClientOptions,
+  type SerpSearchClient,
+} from './serp-search.js';
 import { cancelCheckpoint, exportResults, projectOperatorStatus, resume, start, status, validateOperatorConfig, type ExportFormat, type FormattedExport, type OperatorResumeOptions, type OperatorStartOptions } from './operator.js';
 
 // The documented synchronous scrape acknowledgement can take one minute.
@@ -62,6 +68,8 @@ export type CliLibrary = {
   exportResults: (options: { checkpoint: string; format?: ExportFormat; insideOnly?: boolean; dedupe?: boolean }) => unknown;
   previewEnrich?: (options: PreviewEnrichOptions) => unknown;
   enrichCheckpoint?: (options: EnrichCheckpointOptions) => Promise<EnrichCheckpointResult>;
+  createSerpClient?: (options: BrightDataSerpClientOptions) => SerpSearchClient;
+  terminalPrompt?: (preview: string) => Promise<boolean>;
 };
 
 type StartLocationInput = {
@@ -80,7 +88,18 @@ type ParsedCommand =
   | { command: 'cancel'; checkpoint: string }
   | { command: 'status'; checkpoint: string }
   | { command: 'export'; checkpoint: string; format?: ExportFormat; insideOnly?: boolean; dedupe?: boolean }
-  | { command: 'enrich'; checkpoint: string; verifyHttp: true; preview?: boolean; insideOnly?: boolean; maxPlaces?: number; activeMs?: number };
+  | {
+      command: 'enrich';
+      checkpoint: string;
+      verifyHttp: boolean;
+      webSearch: boolean;
+      serpZone?: string;
+      preview?: boolean;
+      confirm?: boolean;
+      insideOnly?: boolean;
+      maxPlaces?: number;
+      activeMs?: number;
+    };
 
 const startOptions = new Set([
   'checkpoint', 'fixture', 'provider', 'lat', 'lon', 'spacing-m', 'radius-m', 'bbox', 'cells', 'submissions', 'active-ms',
@@ -156,12 +175,12 @@ function parseArgs(args: string[], options: { providerMode?: boolean } = {}): Pa
       : command === 'export'
         ? new Set(['checkpoint', 'format'])
         : command === 'enrich'
-          ? new Set(['checkpoint', 'max-places', 'active-ms'])
+          ? new Set(['checkpoint', 'max-places', 'active-ms', 'serp-zone'])
           : new Set(['checkpoint']);
   const commandBooleans = command === 'export'
     ? new Set(['inside-only', 'dedupe'])
     : command === 'enrich'
-      ? new Set(['verify-http', 'preview', 'inside-only'])
+      ? new Set(['verify-http', 'web-search', 'preview', 'confirm', 'inside-only'])
       : new Set<string>();
   const values = new Map<string, string>();
   const booleans = new Set<string>();
@@ -169,10 +188,6 @@ function parseArgs(args: string[], options: { providerMode?: boolean } = {}): Pa
     const token = tokens[index]!;
     if (!token.startsWith('--') || token.length === 2) throw new Error(`Unexpected argument: ${token}`);
     const name = token.slice(2);
-    if (command === 'enrich') {
-      if (name === 'web-search' || name === 'serp-zone') throw new Error(`Option --${name} is not implemented in this version`);
-      if (name === 'confirm') throw new Error('Option --confirm is not supported for local --verify-http enrichment');
-    }
     if (commandBooleans.has(name)) {
       if (booleans.has(name)) throw new Error(`Duplicate option: ${token}`);
       const next = tokens[index + 1];
@@ -199,7 +214,23 @@ function parseArgs(args: string[], options: { providerMode?: boolean } = {}): Pa
   const requiredNumber = (name: string): number => strictNumber(required(name), name);
   const checkpoint = required('checkpoint');
   if (command === 'enrich') {
-    if (!booleans.has('verify-http')) throw new Error('Missing required stage flag: --verify-http');
+    const verifyHttp = booleans.has('verify-http');
+    const webSearch = booleans.has('web-search');
+    const preview = booleans.has('preview');
+    const confirm = booleans.has('confirm');
+    if (!verifyHttp && !webSearch) {
+      throw new Error('Missing required stage flag: --verify-http or --web-search');
+    }
+    if (preview && confirm) {
+      throw new Error('--preview and --confirm are mutually exclusive');
+    }
+    if (values.has('serp-zone') && !webSearch) {
+      throw new Error('Option --serp-zone requires --web-search');
+    }
+    if (confirm && !webSearch) {
+      throw new Error('Option --confirm is not supported for local --verify-http enrichment');
+    }
+    const serpZone = values.has('serp-zone') ? validateSerpZone(values.get('serp-zone')!) : undefined;
     let maxPlaces: number | undefined;
     if (values.has('max-places')) {
       const raw = values.get('max-places')!;
@@ -216,8 +247,11 @@ function parseArgs(args: string[], options: { providerMode?: boolean } = {}): Pa
     return {
       command,
       checkpoint,
-      verifyHttp: true,
-      ...(booleans.has('preview') ? { preview: true } : {}),
+      verifyHttp,
+      webSearch,
+      ...(serpZone !== undefined ? { serpZone } : {}),
+      ...(preview ? { preview: true } : {}),
+      ...(confirm ? { confirm: true } : {}),
       ...(booleans.has('inside-only') ? { insideOnly: true } : {}),
       ...(maxPlaces !== undefined ? { maxPlaces } : {}),
       ...(activeMs !== undefined ? { activeMs } : {}),
@@ -493,23 +527,90 @@ export async function runCli(args: string[], library: CliLibrary, io: CliIo, loc
     else if (parsed.command === 'cancel') result = library.cancelCheckpoint({ checkpoint: parsed.checkpoint });
     else if (parsed.command === 'status') result = library.status({ checkpoint: parsed.checkpoint });
     else if (parsed.command === 'enrich') {
-      const enrichOptions = {
-        checkpoint: parsed.checkpoint,
-        verifyHttp: true as const,
-        ...(parsed.insideOnly ? { insideOnly: true } : {}),
-        ...(parsed.maxPlaces !== undefined ? { maxPlaces: parsed.maxPlaces } : {}),
-        ...(parsed.activeMs !== undefined ? { activeMs: parsed.activeMs } : {}),
-      };
-      if (parsed.preview) {
-        result = (library.previewEnrich ?? previewEnrich)(enrichOptions);
-      } else {
-        const enriched = await (library.enrichCheckpoint ?? enrichCheckpoint)(enrichOptions);
-        result = {
-          version: 1,
-          command: 'enrich',
-          summary: enriched.summary,
-          status: enriched.status,
+      if (!parsed.webSearch) {
+        const enrichOptions = {
+          checkpoint: parsed.checkpoint,
+          verifyHttp: true as const,
+          ...(parsed.insideOnly ? { insideOnly: true } : {}),
+          ...(parsed.maxPlaces !== undefined ? { maxPlaces: parsed.maxPlaces } : {}),
+          ...(parsed.activeMs !== undefined ? { activeMs: parsed.activeMs } : {}),
         };
+        if (parsed.preview) {
+          result = (library.previewEnrich ?? previewEnrich)(enrichOptions);
+        } else {
+          const enriched = await (library.enrichCheckpoint ?? enrichCheckpoint)(enrichOptions);
+          result = {
+            version: 1,
+            command: 'enrich',
+            summary: enriched.summary,
+            status: enriched.status,
+          };
+        }
+      } else {
+        const previewOptions: PreviewEnrichOptions = {
+          checkpoint: parsed.checkpoint,
+          ...(parsed.verifyHttp ? { verifyHttp: true } : {}),
+          webSearch: true,
+          ...(parsed.serpZone !== undefined ? { serpZone: parsed.serpZone } : {}),
+          ...(parsed.insideOnly ? { insideOnly: true } : {}),
+          ...(parsed.maxPlaces !== undefined ? { maxPlaces: parsed.maxPlaces } : {}),
+          ...(parsed.activeMs !== undefined ? { activeMs: parsed.activeMs } : {}),
+        };
+        const preview = (library.previewEnrich ?? previewEnrich)(previewOptions);
+        if (parsed.preview) {
+          result = preview;
+        } else {
+          if (!parsed.confirm) {
+            const display = JSON.stringify(preview, null, 2);
+            const confirmError = 'Confirmation requires fresh affirmative terminal input; declined or unavailable. Use --preview to inspect and --confirm to run without a terminal. No checkpoint changed or provider called.';
+            if (library.terminalPrompt !== undefined) {
+              if (!await library.terminalPrompt(display)) {
+                throw new Error(confirmError);
+              }
+            } else {
+              const interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY);
+              if (!interactive || !await terminalPrompt(display)) {
+                throw new Error(confirmError);
+              }
+            }
+          }
+          const rawApiKey = process.env.BRIGHT_DATA_API_KEY;
+          const apiKey = typeof rawApiKey === 'string' ? rawApiKey.trim() : '';
+          if (!apiKey) throw new Error('Missing BRIGHT_DATA_API_KEY');
+          const rawZone = parsed.serpZone ?? process.env.BRIGHT_DATA_SERP_ZONE;
+          if (typeof rawZone !== 'string' || rawZone.trim().length === 0) {
+            throw new Error('Missing Bright Data SERP zone: pass --serp-zone or set BRIGHT_DATA_SERP_ZONE');
+          }
+          const zone = validateSerpZone(rawZone);
+          const serpClient = (library.createSerpClient ?? createBrightDataSerpClient)({ apiKey, zone });
+          const enriched = await (library.enrichCheckpoint ?? enrichCheckpoint)({
+            checkpoint: parsed.checkpoint,
+            ...(parsed.verifyHttp ? { verifyHttp: true } : {}),
+            webSearch: true,
+            serpZone: zone,
+            serpClient,
+            ...(parsed.insideOnly ? { insideOnly: true } : {}),
+            ...(parsed.maxPlaces !== undefined ? { maxPlaces: parsed.maxPlaces } : {}),
+            ...(parsed.activeMs !== undefined ? { activeMs: parsed.activeMs } : {}),
+          });
+          const payload = {
+            version: 1,
+            command: 'enrich',
+            summary: enriched.summary,
+            status: enriched.status,
+          };
+          if (enriched.summary.stoppedByLimit === 'provider_error') {
+            io.stdout(`${JSON.stringify(payload)}\n`);
+            const err = enriched.summary.providerError;
+            const rawDetail = err
+              ? `${err.code}${err.httpStatus !== null ? ` (HTTP ${err.httpStatus})` : ''}: ${err.message}`
+              : 'provider_error';
+            const safeDetail = rawDetail.split(apiKey).join('[REDACTED]');
+            io.stderr(`Enrichment stopped due to SERP provider error (${safeDetail}). Partial progress was saved.\n`);
+            return 1;
+          }
+          result = payload;
+        }
       }
     } else {
       result = library.exportResults({

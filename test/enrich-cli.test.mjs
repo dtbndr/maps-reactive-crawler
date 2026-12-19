@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -17,11 +17,12 @@ import {
   previewEnrich,
   reserveSubmission,
   resume,
+  SerpProviderError,
   start,
   status,
   validateGeometry,
 } from '../dist/index.js';
-import { DurableState } from '../dist/durable-state.js';
+import { DurableState, readOnlyCheckpointSnapshot } from '../dist/durable-state.js';
 import { runCli } from '../dist/cli.js';
 
 const CLI_PATH = new URL('../dist/cli.js', import.meta.url).pathname;
@@ -207,7 +208,7 @@ test('CLI enrich --verify-http executes with injected offline verifier and print
   }
 });
 
-test('CLI enrich fails closed on missing --checkpoint, missing stage flag, W2 flags, and invalid/duplicate options', async () => {
+test('CLI enrich fails closed on missing --checkpoint, missing stage flag, and invalid/duplicate options', async () => {
   const { checkpoint, cleanup } = createCheckpointFixture([[
     { id: 'p-1', name: 'One', coordinate: { latitude: 0, longitude: 0 }, website: 'https://one.example' },
   ]]);
@@ -215,9 +216,7 @@ test('CLI enrich fails closed on missing --checkpoint, missing stage flag, W2 fl
     const cases = [
       { name: 'missing --checkpoint', args: ['enrich', '--verify-http'], pattern: /Missing required option --checkpoint/i },
       { name: 'missing stage flag', args: ['enrich', '--checkpoint', checkpoint], pattern: /--verify-http/i },
-      { name: 'unimplemented --web-search', args: ['enrich', '--checkpoint', checkpoint, '--verify-http', '--web-search'], pattern: /--web-search/i },
-      { name: 'unimplemented --serp-zone', args: ['enrich', '--checkpoint', checkpoint, '--verify-http', '--serp-zone', 'serp1'], pattern: /--serp-zone/i },
-      { name: 'unsupported --confirm', args: ['enrich', '--checkpoint', checkpoint, '--verify-http', '--confirm'], pattern: /--confirm/i },
+      { name: 'unsupported --confirm', args: ['enrich', '--checkpoint', checkpoint, '--verify-http', '--confirm'], pattern: /Option --confirm is not supported for local --verify-http enrichment/ },
       { name: 'duplicate --verify-http', args: ['enrich', '--checkpoint', checkpoint, '--verify-http', '--verify-http'], pattern: /Duplicate option: --verify-http/i },
       { name: 'duplicate --checkpoint', args: ['enrich', '--checkpoint', checkpoint, '--checkpoint', checkpoint, '--verify-http'], pattern: /Duplicate option: --checkpoint/i },
       { name: 'boolean option with value', args: ['enrich', '--checkpoint', checkpoint, '--verify-http', 'true'], pattern: /Boolean option --verify-http does not take a value/i },
@@ -429,4 +428,489 @@ test('start -> enrich --verify-http -> resume and cancel report identical Operat
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+function withEnv(vars, fn) {
+  const previous = new Map();
+  for (const [key, value] of Object.entries(vars)) {
+    previous.set(key, Object.hasOwn(process.env, key) ? process.env[key] : undefined);
+    if (value === undefined) {
+      delete process.env[key];
+    } else {
+      process.env[key] = value;
+    }
+  }
+  return Promise.resolve()
+    .then(fn)
+    .finally(() => {
+      for (const [key, value] of previous.entries()) {
+        if (value === undefined) {
+          delete process.env[key];
+        } else {
+          process.env[key] = value;
+        }
+      }
+    });
+}
+
+test('CLI enrich rejects --preview with --confirm before env read, SQLite open, prompt, or network', async () => {
+  const { checkpoint, cleanup } = createCheckpointFixture([[
+    { id: 'p-1', name: 'One', coordinate: { latitude: 0, longitude: 0 } },
+  ]]);
+  try {
+    let previewCalled = false;
+    let promptCalled = false;
+    let clientCalled = false;
+    let enrichCalled = false;
+    const captured = createIo();
+    const code = await runCli(
+      ['enrich', '--checkpoint', checkpoint, '--web-search', '--preview', '--confirm'],
+      createBaseLibrary({
+        previewEnrich: () => { previewCalled = true; throw new Error('should not preview'); },
+        terminalPrompt: async () => { promptCalled = true; return true; },
+        createSerpClient: () => { clientCalled = true; throw new Error('should not create client'); },
+        enrichCheckpoint: async () => { enrichCalled = true; throw new Error('should not enrich'); },
+      }),
+      captured.io,
+    );
+    assert.equal(code, 1);
+    assert.equal(captured.stdout, '');
+    assert.match(captured.stderr, /--preview and --confirm are mutually exclusive/i);
+    assert.equal(previewCalled, false);
+    assert.equal(promptCalled, false);
+    assert.equal(clientCalled, false);
+    assert.equal(enrichCalled, false);
+  } finally {
+    cleanup();
+  }
+});
+
+test('CLI enrich rejects --serp-zone without --web-search before env read, SQLite open, prompt, or network', async () => {
+  const { checkpoint, cleanup } = createCheckpointFixture([[
+    { id: 'p-1', name: 'One', coordinate: { latitude: 0, longitude: 0 }, website: 'https://one.example' },
+  ]]);
+  try {
+    let previewCalled = false;
+    let enrichCalled = false;
+    const captured = createIo();
+    const code = await runCli(
+      ['enrich', '--checkpoint', checkpoint, '--verify-http', '--serp-zone', 'serp1'],
+      createBaseLibrary({
+        previewEnrich: () => { previewCalled = true; throw new Error('should not preview'); },
+        enrichCheckpoint: async () => { enrichCalled = true; throw new Error('should not enrich'); },
+      }),
+      captured.io,
+    );
+    assert.equal(code, 1);
+    assert.equal(captured.stdout, '');
+    assert.match(captured.stderr, /--serp-zone requires --web-search/i);
+    assert.equal(previewCalled, false);
+    assert.equal(enrichCalled, false);
+  } finally {
+    cleanup();
+  }
+});
+
+test('CLI enrich --web-search --preview prints $1.50/CPM preview JSON with zero env vars and leaves SQLite untouched', () => {
+  const { checkpoint, cleanup } = createCheckpointFixture([[
+    { id: 'p-none', name: 'Bakery', address: '1 High St', coordinate: { latitude: 0, longitude: 0 } },
+    { id: 'p-social', name: 'Cafe', address: '2 High St', coordinate: { latitude: 0, longitude: 0 }, website: 'https://instagram.com/cafe' },
+    { id: 'p-outside', name: 'Outside', coordinate: { latitude: 5, longitude: 5 } },
+  ]]);
+  try {
+    const beforeBytes = readFileSync(checkpoint);
+    const beforeMtimeMs = statSync(checkpoint).mtimeMs;
+    const proc = spawnSync(
+      process.execPath,
+      [
+        CLI_PATH,
+        'enrich',
+        '--checkpoint', checkpoint,
+        '--web-search',
+        '--serp-zone', 'serp_preview_zone',
+        '--preview',
+        '--inside-only',
+        '--max-places', '2',
+        '--active-ms', '5000',
+      ],
+      { encoding: 'utf8', env: { PATH: process.env.PATH ?? '' } },
+    );
+    assert.equal(proc.status, 0, proc.stderr);
+    assert.equal(proc.stderr, '');
+    const actual = JSON.parse(proc.stdout);
+    const expected = previewEnrich({
+      checkpoint,
+      webSearch: true,
+      serpZone: 'serp_preview_zone',
+      insideOnly: true,
+      maxPlaces: 2,
+      activeMs: 5000,
+    });
+    assert.deepEqual(actual, expected);
+    assert.equal(actual.authorization, 'not-authorized');
+    assert.equal(actual.estimate.ratePerThousandRequests, 1.5);
+    assert.deepEqual(readFileSync(checkpoint), beforeBytes);
+    assert.equal(statSync(checkpoint).mtimeMs, beforeMtimeMs);
+    assert.equal(readOnlyCheckpointSnapshot(checkpoint).ownerPid, null);
+  } finally {
+    cleanup();
+  }
+});
+
+test('CLI enrich --web-search in non-TTY without --confirm fails closed before env read, network, or SQLite writes', () => {
+  const { checkpoint, cleanup } = createCheckpointFixture([[
+    { id: 'p-none', name: 'Bakery', address: '1 High St', coordinate: { latitude: 0, longitude: 0 } },
+  ]]);
+  try {
+    const beforeBytes = readFileSync(checkpoint);
+    const proc = spawnSync(
+      process.execPath,
+      [CLI_PATH, 'enrich', '--checkpoint', checkpoint, '--web-search'],
+      { encoding: 'utf8', env: { PATH: process.env.PATH ?? '' } },
+    );
+    assert.equal(proc.status, 1);
+    assert.equal(proc.stdout, '');
+    assert.match(proc.stderr, /Confirmation requires fresh affirmative terminal input/i);
+    assert.deepEqual(readFileSync(checkpoint), beforeBytes);
+    assert.equal(readOnlyCheckpointSnapshot(checkpoint).ownerPid, null);
+  } finally {
+    cleanup();
+  }
+});
+
+test('CLI enrich --web-search with injected terminalPrompt receives preview JSON and aborts on false without reading credentials or writing SQLite', async () => {
+  const { checkpoint, cleanup } = createCheckpointFixture([[
+    { id: 'p-none', name: 'Bakery', address: '1 High St', coordinate: { latitude: 0, longitude: 0 } },
+  ]]);
+  try {
+    const beforeBytes = readFileSync(checkpoint);
+    const promptsReceived = [];
+    let clientCalled = false;
+    let enrichCalled = false;
+
+    await withEnv({ BRIGHT_DATA_API_KEY: undefined, BRIGHT_DATA_SERP_ZONE: undefined }, async () => {
+      const captured = createIo();
+      const code = await runCli(
+        ['enrich', '--checkpoint', checkpoint, '--web-search'],
+        createBaseLibrary({
+          terminalPrompt: async (previewText) => {
+            promptsReceived.push(previewText);
+            return false;
+          },
+          createSerpClient: () => {
+            clientCalled = true;
+            throw new Error('should not instantiate client');
+          },
+          enrichCheckpoint: async () => {
+            enrichCalled = true;
+            throw new Error('should not enrich');
+          },
+        }),
+        captured.io,
+      );
+      assert.equal(code, 1);
+      assert.equal(captured.stdout, '');
+      assert.match(captured.stderr, /Confirmation requires fresh affirmative terminal input/i);
+    });
+
+    const expectedPreview = previewEnrich({ checkpoint, webSearch: true });
+    assert.deepEqual(promptsReceived, [JSON.stringify(expectedPreview, null, 2)]);
+    assert.equal(clientCalled, false);
+    assert.equal(enrichCalled, false);
+    assert.deepEqual(readFileSync(checkpoint), beforeBytes);
+  } finally {
+    cleanup();
+  }
+});
+
+test('CLI enrich --web-search with injected terminalPrompt returning true proceeds after confirmation', async () => {
+  const { checkpoint, cleanup } = createCheckpointFixture([[
+    { id: 'p-none', name: 'Alpha Bakery', address: '10 High St, London', coordinate: { latitude: 0, longitude: 0 } },
+  ]]);
+  try {
+    const promptsReceived = [];
+    const clientConfigs = [];
+    const fakeSerpClient = {
+      search: async () => ({
+        general: { original_empty: false },
+        organic: [
+          {
+            title: 'Alpha Bakery Official',
+            link: 'https://alphabakery.example/',
+            description: 'Visit Alpha Bakery at 10 High St, London',
+          },
+        ],
+      }),
+    };
+    const verifier = async (url) => ({
+      websiteStatus: 'own_website',
+      websiteEvidenceSource: 'http_verify',
+      verifiedWebsite: url,
+      httpStatus: 200,
+      httpReason: 'ok',
+      pageTitle: 'Alpha Bakery',
+    });
+
+    await withEnv({ BRIGHT_DATA_API_KEY: 'test-api-key', BRIGHT_DATA_SERP_ZONE: 'env_serp_zone' }, async () => {
+      const captured = createIo();
+      const code = await runCli(
+        ['enrich', '--checkpoint', checkpoint, '--web-search'],
+        createBaseLibrary({
+          terminalPrompt: async (previewText) => {
+            promptsReceived.push(previewText);
+            return true;
+          },
+          createSerpClient: (opts) => {
+            clientConfigs.push(opts);
+            return fakeSerpClient;
+          },
+          enrichCheckpoint: (opts) =>
+            enrichCheckpoint({ ...opts, verifier, now: () => Date.parse('2026-12-19T12:00:00.000Z') }),
+        }),
+        captured.io,
+      );
+      assert.equal(code, 0, captured.stderr);
+      assert.equal(captured.stderr, '');
+      const output = JSON.parse(captured.stdout);
+      assert.equal(output.version, 1);
+      assert.equal(output.command, 'enrich');
+      assert.equal(output.summary.processed, 1);
+      assert.equal(output.summary.countsByStatus.own_website, 1);
+      assert.deepEqual(output.status, status({ checkpoint }));
+    });
+
+    assert.equal(promptsReceived.length, 1);
+    assert.deepEqual(clientConfigs, [{ apiKey: 'test-api-key', zone: 'env_serp_zone' }]);
+  } finally {
+    cleanup();
+  }
+});
+
+test('CLI enrich --web-search --confirm fails closed on missing/blank API key or missing/blank/invalid zone with zero SQLite writes', async () => {
+  const { checkpoint, cleanup } = createCheckpointFixture([[
+    { id: 'p-none', name: 'Bakery', address: '1 High St', coordinate: { latitude: 0, longitude: 0 } },
+  ]]);
+  try {
+    const beforeBytes = readFileSync(checkpoint);
+    const cases = [
+      {
+        name: 'missing BRIGHT_DATA_API_KEY',
+        args: ['enrich', '--checkpoint', checkpoint, '--web-search', '--confirm'],
+        env: { BRIGHT_DATA_API_KEY: undefined, BRIGHT_DATA_SERP_ZONE: 'serp1' },
+        pattern: /BRIGHT_DATA_API_KEY/i,
+      },
+      {
+        name: 'blank BRIGHT_DATA_API_KEY',
+        args: ['enrich', '--checkpoint', checkpoint, '--web-search', '--confirm'],
+        env: { BRIGHT_DATA_API_KEY: '   ', BRIGHT_DATA_SERP_ZONE: 'serp1' },
+        pattern: /BRIGHT_DATA_API_KEY/i,
+      },
+      {
+        name: 'missing zone (no --serp-zone and no BRIGHT_DATA_SERP_ZONE)',
+        args: ['enrich', '--checkpoint', checkpoint, '--web-search', '--confirm'],
+        env: { BRIGHT_DATA_API_KEY: 'key-1', BRIGHT_DATA_SERP_ZONE: undefined },
+        pattern: /SERP zone/i,
+      },
+      {
+        name: 'blank BRIGHT_DATA_SERP_ZONE',
+        args: ['enrich', '--checkpoint', checkpoint, '--web-search', '--confirm'],
+        env: { BRIGHT_DATA_API_KEY: 'key-1', BRIGHT_DATA_SERP_ZONE: '   ' },
+        pattern: /SERP zone/i,
+      },
+      {
+        name: 'invalid BRIGHT_DATA_SERP_ZONE with whitespace even when createSerpClient is mocked',
+        args: ['enrich', '--checkpoint', checkpoint, '--web-search', '--confirm'],
+        env: { BRIGHT_DATA_API_KEY: 'key-1', BRIGHT_DATA_SERP_ZONE: 'bad zone' },
+        pattern: /Invalid Bright Data SERP zone/i,
+      },
+    ];
+
+    for (const item of cases) {
+      let clientCalled = false;
+      let enrichCalled = false;
+      await withEnv(item.env, async () => {
+        const captured = createIo();
+        const code = await runCli(
+          item.args,
+          createBaseLibrary({
+            createSerpClient: () => {
+              clientCalled = true;
+              return { search: async () => ({}) };
+            },
+            enrichCheckpoint: async () => {
+              enrichCalled = true;
+              throw new Error('should not enrich');
+            },
+          }),
+          captured.io,
+        );
+        assert.equal(code, 1, `${item.name}: expected exit 1`);
+        assert.equal(captured.stdout, '', `${item.name}: expected empty stdout`);
+        assert.match(captured.stderr, item.pattern, `${item.name}: stderr mismatch`);
+      });
+      assert.equal(clientCalled, false, `${item.name}: createSerpClient should not be called`);
+      assert.equal(enrichCalled, false, `${item.name}: enrichCheckpoint should not be called`);
+      assert.deepEqual(readFileSync(checkpoint), beforeBytes, `${item.name}: checkpoint should be unchanged`);
+    }
+  } finally {
+    cleanup();
+  }
+});
+
+test('CLI enrich --web-search --confirm resolves --serp-zone overriding BRIGHT_DATA_SERP_ZONE and passes { apiKey, zone } to createSerpClient', async () => {
+  const { checkpoint, cleanup } = createCheckpointFixture([[
+    { id: 'p-none', name: 'Alpha Bakery', address: '10 High St', coordinate: { latitude: 0, longitude: 0 } },
+  ]]);
+  try {
+    const clientConfigs = [];
+    const fakeSerpClient = {
+      search: async () => ({
+        general: { original_empty: false },
+        organic: [],
+      }),
+    };
+
+    await withEnv({ BRIGHT_DATA_API_KEY: 'test-key-override', BRIGHT_DATA_SERP_ZONE: 'env_zone' }, async () => {
+      const captured = createIo();
+      const code = await runCli(
+        ['enrich', '--checkpoint', checkpoint, '--web-search', '--serp-zone', 'cli_zone', '--confirm'],
+        createBaseLibrary({
+          createSerpClient: (opts) => {
+            clientConfigs.push(opts);
+            return fakeSerpClient;
+          },
+          enrichCheckpoint: (opts) =>
+            enrichCheckpoint({ ...opts, now: () => Date.parse('2026-12-19T12:00:00.000Z') }),
+        }),
+        captured.io,
+      );
+      assert.equal(code, 0, captured.stderr);
+      assert.equal(captured.stderr, '');
+      const output = JSON.parse(captured.stdout);
+      assert.equal(output.version, 1);
+      assert.equal(output.command, 'enrich');
+      assert.equal(output.summary.processed, 1);
+      assert.equal(output.summary.countsByStatus.no_website_found, 1);
+    });
+
+    assert.deepEqual(clientConfigs, [{ apiKey: 'test-key-override', zone: 'cli_zone' }]);
+  } finally {
+    cleanup();
+  }
+});
+
+test('CLI enrich --verify-http --web-search --confirm runs combined two-stage flow and exits 0 with empty stderr', async () => {
+  const { checkpoint, cleanup } = createCheckpointFixture([[
+    { id: 'p-own', name: 'Own Cafe', coordinate: { latitude: 0, longitude: 0 }, website: 'https://owncafe.example' },
+    { id: 'p-none', name: 'Hidden Bakery', address: '22 Baker St, London', coordinate: { latitude: 0, longitude: 0 } },
+  ]]);
+  try {
+    const verifier = async (url) => ({
+      websiteStatus: 'own_website',
+      websiteEvidenceSource: 'http_verify',
+      verifiedWebsite: url.endsWith('/') ? url : `${url}/`,
+      httpStatus: 200,
+      httpReason: 'ok',
+      pageTitle: 'Verified Site',
+    });
+    const fakeSerpClient = {
+      search: async () => ({
+        general: { original_empty: false },
+        organic: [
+          {
+            title: 'Hidden Bakery',
+            link: 'https://hiddenbakery.example/',
+            description: 'Hidden Bakery at 22 Baker St, London',
+          },
+        ],
+      }),
+    };
+
+    await withEnv({ BRIGHT_DATA_API_KEY: 'combined-key', BRIGHT_DATA_SERP_ZONE: 'combined_zone' }, async () => {
+      const captured = createIo();
+      const code = await runCli(
+        ['enrich', '--checkpoint', checkpoint, '--verify-http', '--web-search', '--confirm'],
+        createBaseLibrary({
+          createSerpClient: () => fakeSerpClient,
+          enrichCheckpoint: (opts) =>
+            enrichCheckpoint({ ...opts, verifier, now: () => Date.parse('2026-12-19T12:00:00.000Z') }),
+        }),
+        captured.io,
+      );
+      assert.equal(code, 0, captured.stderr);
+      assert.equal(captured.stderr, '');
+      const output = JSON.parse(captured.stdout);
+      assert.equal(output.version, 1);
+      assert.equal(output.command, 'enrich');
+      assert.equal(output.summary.stoppedByLimit, 'none');
+      assert.equal(output.summary.processed, 2);
+      assert.equal(output.summary.serpRequests, 1);
+      assert.equal(output.summary.countsByStatus.own_website, 2);
+      assert.deepEqual(output.status, status({ checkpoint }));
+    });
+  } finally {
+    cleanup();
+  }
+});
+
+test('CLI enrich --web-search --confirm emits durable partial JSON to stdout, secret-free diagnostic to stderr, and exits 1 on provider_error', async () => {
+  const { checkpoint, cleanup } = createCheckpointFixture([[
+    { id: 'p-1', name: 'First Bakery', address: '1 High St', coordinate: { latitude: 0, longitude: 0 } },
+    { id: 'p-2', name: 'Second Bakery', address: '2 High St', coordinate: { latitude: 0, longitude: 0 } },
+  ]]);
+  try {
+    const secretKey = 'super-secret-api-key-987654';
+    let calls = 0;
+    const fakeSerpClient = {
+      search: async () => {
+        calls += 1;
+        if (calls === 1) {
+          return { general: { original_empty: false }, organic: [] };
+        }
+        throw new SerpProviderError(
+          'serp_rate_limited',
+          'Bright Data SERP request rate limited (HTTP 429)',
+          429,
+        );
+      },
+    };
+
+    await withEnv({ BRIGHT_DATA_API_KEY: secretKey, BRIGHT_DATA_SERP_ZONE: 'serp_zone' }, async () => {
+      const captured = createIo();
+      const code = await runCli(
+        ['enrich', '--checkpoint', checkpoint, '--web-search', '--confirm'],
+        createBaseLibrary({
+          createSerpClient: () => fakeSerpClient,
+          enrichCheckpoint: (opts) =>
+            enrichCheckpoint({ ...opts, now: () => Date.parse('2026-12-19T12:00:00.000Z') }),
+        }),
+        captured.io,
+      );
+      assert.equal(code, 1);
+      assert.notEqual(captured.stderr.trim(), '');
+      assert.match(captured.stderr, /serp_rate_limited/i);
+      assert.equal(captured.stderr.includes(secretKey), false);
+      assert.equal(captured.stdout.includes(secretKey), false);
+
+      const output = JSON.parse(captured.stdout);
+      assert.equal(output.version, 1);
+      assert.equal(output.command, 'enrich');
+      assert.equal(output.summary.stoppedByLimit, 'provider_error');
+      assert.equal(output.summary.processed, 1);
+      assert.deepEqual(output.summary.providerError, {
+        code: 'serp_rate_limited',
+        httpStatus: 429,
+        message: 'Bright Data SERP request rate limited (HTTP 429)',
+      });
+      assert.deepEqual(output.status, status({ checkpoint }));
+    });
+  } finally {
+    cleanup();
+  }
+});
+
+test('.env.example includes optional BRIGHT_DATA_SERP_ZONE placeholder for enrich --web-search', () => {
+  const envExample = readFileSync(new URL('../.env.example', import.meta.url), 'utf8');
+  assert.match(envExample, /# Optional: Bright Data SERP zone for opt-in enrich --web-search/);
+  assert.match(envExample, /^BRIGHT_DATA_SERP_ZONE=$/m);
 });
