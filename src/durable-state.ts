@@ -139,14 +139,72 @@ const isNonEmptyTrimmedString = (value: unknown): boolean =>
 const isNonNegativeSafeInt = (value: unknown): value is number =>
   Number.isSafeInteger(value) && (value as number) >= 0;
 
+const PROTOTYPE_POLLUTING_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const WEB_RESULT_KEYS = new Set(['title', 'preview', 'link', 'domain']);
+
+const isPlainObject = (value: unknown): value is Record<string, unknown> => {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+};
+
+function isJsonSafe(value: unknown, seen = new Set<unknown>()): boolean {
+  if (value === null || typeof value === 'boolean' || typeof value === 'string') return true;
+  if (typeof value === 'number') return Number.isFinite(value);
+  if (Array.isArray(value)) {
+    if (seen.has(value)) return false;
+    seen.add(value);
+    for (let i = 0; i < value.length; i++) {
+      if (!(i in value) || !isJsonSafe(value[i], seen)) {
+        seen.delete(value);
+        return false;
+      }
+    }
+    seen.delete(value);
+    return true;
+  }
+  if (!isPlainObject(value) || seen.has(value) || Object.getOwnPropertySymbols(value).length > 0) return false;
+  seen.add(value);
+  for (const key of Object.getOwnPropertyNames(value)) {
+    if (PROTOTYPE_POLLUTING_KEYS.has(key) || !isJsonSafe(value[key], seen)) {
+      seen.delete(value);
+      return false;
+    }
+  }
+  seen.delete(value);
+  return true;
+}
+
+const isValidWebResults = (value: unknown): boolean =>
+  Array.isArray(value) &&
+  value.length > 0 &&
+  value.every(item => {
+    if (!isPlainObject(item) || Object.getOwnPropertySymbols(item).length > 0) return false;
+    const keys = Object.getOwnPropertyNames(item);
+    return keys.length > 0 && keys.every(key => WEB_RESULT_KEYS.has(key) && isNonEmptyTrimmedString(item[key]));
+  });
+
 const isValidOptionalCandidateMetadata = (c: any): boolean =>
-  ['address', 'url', 'category', 'phoneNumber', 'website'].every(
+  ['address', 'url', 'category', 'phoneNumber', 'website', 'cid', 'reservationLink', 'description'].every(
     key => c[key] === undefined || isNonEmptyTrimmedString(c[key]),
+  ) &&
+  ['permanentlyClosed', 'temporarilyClosed', 'isClaimed'].every(
+    key => c[key] === undefined || typeof c[key] === 'boolean',
   ) &&
   (c.rating === undefined ||
     (typeof c.rating === 'number' && Number.isFinite(c.rating) && c.rating >= 0 && c.rating <= 5)) &&
   (c.reviewsCount === undefined ||
-    (typeof c.reviewsCount === 'number' && Number.isSafeInteger(c.reviewsCount) && c.reviewsCount >= 0));
+    (typeof c.reviewsCount === 'number' && Number.isSafeInteger(c.reviewsCount) && c.reviewsCount >= 0)) &&
+  (c.openHours === undefined || (isPlainObject(c.openHours) && Object.keys(c.openHours).length > 0 && isJsonSafe(c.openHours))) &&
+  (c.allCategories === undefined ||
+    (Array.isArray(c.allCategories) && c.allCategories.length > 0 && c.allCategories.every(isNonEmptyTrimmedString))) &&
+  (c.webResults === undefined || isValidWebResults(c.webResults)) &&
+  (c.about === undefined || (Array.isArray(c.about) && c.about.length > 0 && isJsonSafe(c.about))) &&
+  (c.servicesProvided === undefined ||
+    (Array.isArray(c.servicesProvided) &&
+      c.servicesProvided.length > 0 &&
+      isJsonSafe(c.servicesProvided) &&
+      c.servicesProvided.every((item: unknown) => typeof item !== 'string' || isNonEmptyTrimmedString(item))));
 
 const ATTEMPT_STATUSES = [
   'reserved',
@@ -812,6 +870,7 @@ export class DurableState {
     traversal: TraversalState,
   ): void {
     const operatorBinding = requestedBinding(fixtureIdentity);
+    validateTraversal(traversal);
     const serializedTraversal = JSON.stringify(traversal);
     validateTraversal(JSON.parse(serializedTraversal));
     if (traversal.timeUnit !== 'milliseconds') {
@@ -1217,6 +1276,7 @@ export class DurableState {
   }
 
   writeTraversal(state: TraversalState): void {
+    validateTraversal(state);
     const payload = JSON.stringify(state);
     const serialized = JSON.parse(payload);
     validateTraversal(serialized);
@@ -1284,6 +1344,7 @@ export class DurableState {
       const wasActive = previous.activeInterval === true;
       const wasCancelled = previous.cancelled;
       const next = change(previous);
+      validateTraversal(next);
       const payload = JSON.stringify(next);
       const serialized = JSON.parse(payload);
       validateTraversal(serialized);

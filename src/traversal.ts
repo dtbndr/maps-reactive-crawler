@@ -17,6 +17,13 @@ export type CellOutcome =
   | 'failed'
   | 'unrecognized';
 
+export type WebResult = {
+  title?: string;
+  preview?: string;
+  link?: string;
+  domain?: string;
+};
+
 export type CandidateObservation = {
   id: string;
   name?: string;
@@ -28,6 +35,17 @@ export type CandidateObservation = {
   reviewsCount?: number;
   phoneNumber?: string;
   website?: string;
+  openHours?: Record<string, unknown>;
+  permanentlyClosed?: boolean;
+  temporarilyClosed?: boolean;
+  isClaimed?: boolean;
+  allCategories?: string[];
+  cid?: string;
+  reservationLink?: string;
+  webResults?: WebResult[];
+  description?: string;
+  about?: unknown[];
+  servicesProvided?: unknown[];
   classification: CandidateClass;
   sourceCell: string;
   observationId: string;
@@ -179,6 +197,17 @@ export type DiscoveryResult =
         reviewsCount?: number;
         phoneNumber?: string;
         website?: string;
+        openHours?: Record<string, unknown>;
+        permanentlyClosed?: boolean;
+        temporarilyClosed?: boolean;
+        isClaimed?: boolean;
+        allCategories?: string[];
+        cid?: string;
+        reservationLink?: string;
+        webResults?: WebResult[];
+        description?: string;
+        about?: unknown[];
+        servicesProvided?: unknown[];
         verifiedCanonicalKey?: string;
       }[];
       expand?: boolean;

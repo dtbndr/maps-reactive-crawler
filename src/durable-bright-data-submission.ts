@@ -105,6 +105,17 @@ function toDiscoveryCandidate(candidate: Candidate) {
     ...(candidate.reviewsCount !== undefined ? { reviewsCount: candidate.reviewsCount } : {}),
     ...(candidate.phoneNumber !== undefined ? { phoneNumber: candidate.phoneNumber } : {}),
     ...(candidate.website !== undefined ? { website: candidate.website } : {}),
+    ...(candidate.openHours !== undefined ? { openHours: candidate.openHours } : {}),
+    ...(candidate.permanentlyClosed !== undefined ? { permanentlyClosed: candidate.permanentlyClosed } : {}),
+    ...(candidate.temporarilyClosed !== undefined ? { temporarilyClosed: candidate.temporarilyClosed } : {}),
+    ...(candidate.isClaimed !== undefined ? { isClaimed: candidate.isClaimed } : {}),
+    ...(candidate.allCategories !== undefined ? { allCategories: candidate.allCategories } : {}),
+    ...(candidate.cid !== undefined ? { cid: candidate.cid } : {}),
+    ...(candidate.reservationLink !== undefined ? { reservationLink: candidate.reservationLink } : {}),
+    ...(candidate.webResults !== undefined ? { webResults: candidate.webResults } : {}),
+    ...(candidate.description !== undefined ? { description: candidate.description } : {}),
+    ...(candidate.about !== undefined ? { about: candidate.about } : {}),
+    ...(candidate.servicesProvided !== undefined ? { servicesProvided: candidate.servicesProvided } : {}),
   };
 }
 
