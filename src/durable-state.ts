@@ -22,7 +22,7 @@ export type ProviderBinding = {
   limitPerInput: number;
 };
 
-type OperatorBinding = { version: 1; fixtureIdentity: string } | ProviderBinding;
+export type OperatorBinding = { version: 1; fixtureIdentity: string } | ProviderBinding;
 
 function parseBinding(value: unknown): OperatorBinding {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
@@ -1513,6 +1513,20 @@ export class EnrichmentAcquisition {
       }
       this.#db.exec('COMMIT');
       return state;
+    } catch (error) {
+      this.#db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  readBinding(): OperatorBinding {
+    this.#db.exec('BEGIN');
+    try {
+      const row = this.#db.prepare('SELECT payload FROM operator_binding WHERE id=1').get();
+      if (!row) throw new Error('Corrupt state: missing operator binding');
+      const binding = storedBinding(row.payload);
+      this.#db.exec('COMMIT');
+      return binding;
     } catch (error) {
       this.#db.exec('ROLLBACK');
       throw error;

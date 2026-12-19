@@ -7,6 +7,8 @@ import {
   DurableState,
   readOnlyCheckpointSnapshot,
 } from '../dist/durable-state.js';
+import * as indexExports from '../dist/index.js';
+import { SerpProviderError } from '../dist/serp-search.js';
 import {
   admitNextCell,
   applyDiscoveryResult,
@@ -974,6 +976,931 @@ test('recordWebsiteEvidence persists no_website_found and unverified verdicts wi
     assert.equal(snap.ownerPid, null);
     assert.deepEqual(snap.placeEnrichment['place-1'], result.records[0]);
     assert.deepEqual(snap.placeEnrichment['place-2'], result.records[1]);
+  } finally {
+    cleanup();
+  }
+});
+
+// ============================================================================
+// Slice B: Two-Stage Enrichment Preview, Runner, and Candidate-List Alignment
+// ============================================================================
+
+const PROVIDER_BINDING_GB = {
+  version: 2,
+  mode: 'bright-data',
+  keyword: 'cafe',
+  country: 'GB',
+  zoom: 15,
+  limitPerInput: 20,
+};
+
+function createBoundCheckpointWithPlaces(candidates, binding, persistedEnrichment = []) {
+  const dir = mkdtempSync(join(tmpdir(), 'crawler-enrich-b-'));
+  const checkpoint = join(dir, 'state.db');
+
+  let state = createTraversal(GEOMETRY, { cells: 1, submissions: 1, activeTime: 10_000 });
+  state = admitNextCell(state);
+  state = reserveSubmission(state, '0,0');
+  state = dispatchSubmission(state, '0,0');
+  state = observeKnownId(state, '0,0', 'snap-1', 100);
+  state = applyDiscoveryResult(state, '0,0', {
+    status: 'success',
+    candidates,
+  });
+
+  DurableState.createBound(checkpoint, binding, state);
+
+  if (persistedEnrichment.length > 0) {
+    const handle = DurableState.openForEnrichment(checkpoint);
+    try {
+      for (const record of persistedEnrichment) {
+        handle.upsertPlaceEnrichment(record);
+      }
+      handle.releaseOwner();
+    } finally {
+      handle.close();
+    }
+  }
+
+  return {
+    dir,
+    checkpoint,
+    cleanup: () => rmSync(dir, { recursive: true, force: true }),
+  };
+}
+
+test('Slice B validation: rejects no stage (/verifyHttp/i), serpZone without webSearch, unsafe serpZone, and missing serpClient upfront before locking', async () => {
+  const { checkpoint, cleanup } = createCheckpointWithPlaces([
+    { id: 'place-1', name: 'One', coordinate: INSIDE_COORD, website: 'https://one.example' },
+  ]);
+
+  try {
+    // Neither stage enabled
+    assert.throws(() => previewEnrich({ checkpoint, verifyHttp: false, webSearch: false }), /verifyHttp/i);
+    await assert.rejects(
+      () => enrichCheckpoint({ checkpoint, verifyHttp: false, webSearch: false }),
+      /verifyHttp/i,
+    );
+
+    // serpZone rejected when webSearch !== true
+    assert.throws(
+      () => previewEnrich({ checkpoint, verifyHttp: true, serpZone: 'my_serp_zone' }),
+      /serpZone|webSearch/i,
+    );
+    await assert.rejects(
+      () => enrichCheckpoint({ checkpoint, verifyHttp: true, serpZone: 'my_serp_zone' }),
+      /serpZone|webSearch/i,
+    );
+
+    // Unsafe / blank serpZone rejected when webSearch === true
+    assert.throws(
+      () => previewEnrich({ checkpoint, webSearch: true, serpZone: '   ' }),
+      /zone/i,
+    );
+    assert.throws(
+      () => previewEnrich({ checkpoint, webSearch: true, serpZone: 'bad zone\n' }),
+      /zone/i,
+    );
+    await assert.rejects(
+      () =>
+        enrichCheckpoint({
+          checkpoint,
+          webSearch: true,
+          serpZone: 'bad zone',
+          serpClient: { search: async () => ({}) },
+        }),
+      /zone/i,
+    );
+
+    // Missing serpClient rejected upfront BEFORE calling DurableState.openForEnrichment
+    // Verify with a nonexistent checkpoint path so openForEnrichment would fail with ENOENT if reached
+    await assert.rejects(
+      () =>
+        enrichCheckpoint({
+          checkpoint: join(tmpdir(), 'nonexistent-checkpoint-never-opened.db'),
+          webSearch: true,
+        }),
+      /serpClient/i,
+    );
+    const snap = readOnlyCheckpointSnapshot(checkpoint);
+    assert.equal(snap.ownerPid, null);
+  } finally {
+    cleanup();
+  }
+});
+
+test('Slice B previewEnrich({ webSearch: true }): read-only $1.50/CPM estimate, zero env reads, optional serpZone, standalone recommendation, and exact W1 shape preservation', () => {
+  const { checkpoint, cleanup } = createCheckpointWithPlaces(
+    [
+      { id: 'place-unchecked-site', name: 'Unchecked', coordinate: INSIDE_COORD, website: 'https://unchecked.example' },
+      { id: 'place-no-site', name: 'No Site', coordinate: INSIDE_COORD },
+      { id: 'place-own', name: 'Own', coordinate: INSIDE_COORD, website: 'https://own.example' },
+      { id: 'place-none', name: 'None', coordinate: INSIDE_COORD },
+      { id: 'place-serp-done', name: 'Serp Done', coordinate: INSIDE_COORD },
+      { id: 'place-host-settled', name: 'Host Settled', coordinate: INSIDE_COORD },
+      { id: 'place-host-unv', name: 'Host Unv', coordinate: INSIDE_COORD },
+    ],
+    [
+      makeEnrichmentRecord({ providerPlaceId: 'place-own', websiteStatus: 'own_website' }),
+      makeEnrichmentRecord({
+        providerPlaceId: 'place-none',
+        websiteStatus: 'no_website_found',
+        websiteEvidenceSource: 'host_web_search',
+        candidateUrl: null,
+        verifiedWebsite: null,
+        httpStatus: null,
+        httpReason: null,
+        pageTitle: null,
+      }),
+      makeEnrichmentRecord({
+        providerPlaceId: 'place-serp-done',
+        websiteStatus: 'unverified',
+        websiteEvidenceSource: 'bright_data_serp',
+        candidateUrl: null,
+        verifiedWebsite: null,
+        httpStatus: null,
+        httpReason: 'serp_ambiguous',
+        pageTitle: null,
+      }),
+      makeEnrichmentRecord({
+        providerPlaceId: 'place-host-settled',
+        websiteStatus: 'social_or_directory',
+        websiteEvidenceSource: 'host_web_search',
+        candidateUrl: 'https://facebook.com/settled',
+        verifiedWebsite: null,
+        httpStatus: null,
+        httpReason: 'social_or_directory',
+        pageTitle: null,
+      }),
+      makeEnrichmentRecord({
+        providerPlaceId: 'place-host-unv',
+        websiteStatus: 'unverified',
+        websiteEvidenceSource: 'host_web_search',
+        candidateUrl: null,
+        verifiedWebsite: null,
+        httpStatus: null,
+        httpReason: null,
+        pageTitle: null,
+      }),
+    ],
+  );
+
+  try {
+    const beforeMtime = statSync(checkpoint).mtimeMs;
+
+    // 1. W1 backward-compatible verifyHttp-only preview omits all paid/SERP-only fields
+    //    and treats bright_data_serp as skippedAlreadyChecked
+    const w1Preview = previewEnrich({ checkpoint, verifyHttp: true });
+    assert.equal('authorization' in w1Preview, false);
+    assert.equal('notice' in w1Preview, false);
+    assert.equal('serpZone' in w1Preview, false);
+    assert.equal('ratePerThousandRequests' in w1Preview.estimate, false);
+    assert.equal('maxPaidRequests' in w1Preview.estimate, false);
+    assert.equal('assumptions' in w1Preview.estimate, false);
+    assert.equal('disclaimer' in w1Preview.estimate, false);
+    assert.deepEqual(w1Preview.stages, { verifyHttp: true, webSearch: false });
+    assert.deepEqual(w1Preview.targets, {
+      totalUniquePlaces: 7,
+      eligiblePlaces: 1, // place-unchecked-site
+      alreadyAscertained: 1, // place-own
+      skippedNoWebsite: 1, // place-no-site
+      skippedAlreadyChecked: 4, // place-none, place-serp-done, place-host-settled, place-host-unv
+      willProcess: 1,
+      skippedByLimit: 0,
+    });
+
+    // 2. Standalone webSearch preview (no serpZone passed -> serpZone omitted)
+    const standalone = previewEnrich({ checkpoint, webSearch: true, maxPlaces: 2 });
+    assert.equal(standalone.kind, 'enrich_preview');
+    assert.equal(standalone.authorization, 'not-authorized');
+    assert.equal(typeof standalone.notice, 'string');
+    assert.ok(standalone.notice.length > 0);
+    assert.equal('serpZone' in standalone, false);
+    assert.deepEqual(standalone.stages, { verifyHttp: false, webSearch: true });
+    assert.deepEqual(standalone.targets, {
+      totalUniquePlaces: 7,
+      eligiblePlaces: 3, // place-unchecked-site, place-no-site, place-host-unv
+      alreadyAscertained: 1, // place-own
+      skippedNoWebsite: 0,
+      skippedAlreadyChecked: 3, // place-none, place-serp-done, place-host-settled
+      willProcess: 2,
+      skippedByLimit: 1,
+    });
+    assert.equal(standalone.estimate.currency, 'USD');
+    assert.equal(standalone.estimate.ratePerThousandRequests, 1.5);
+    assert.equal(standalone.estimate.maxPaidRequests, 2);
+    assert.equal(standalone.estimate.estimatedMaxAmount, (2 * 1.5) / 1000);
+    assert.match(
+      `${standalone.estimate.assumptions} ${standalone.estimate.note}`,
+      /--verify-http --web-search/,
+    );
+    assert.equal(typeof standalone.estimate.disclaimer, 'string');
+    assert.ok(standalone.estimate.disclaimer.length > 0);
+
+    // 3. Combined verifyHttp + webSearch with explicit serpZone
+    const combined = previewEnrich({
+      checkpoint,
+      verifyHttp: true,
+      webSearch: true,
+      serpZone: 'serp_api1',
+    });
+    assert.equal(combined.serpZone, 'serp_api1');
+    assert.equal(combined.authorization, 'not-authorized');
+    assert.deepEqual(combined.stages, { verifyHttp: true, webSearch: true });
+    assert.equal(combined.targets.willProcess, 3);
+    assert.equal(combined.estimate.maxPaidRequests, 3);
+    assert.equal(combined.estimate.estimatedMaxAmount, (3 * 1.5) / 1000);
+
+    const afterMtime = statSync(checkpoint).mtimeMs;
+    assert.equal(afterMtime, beforeMtime);
+    assert.equal(readOnlyCheckpointSnapshot(checkpoint).ownerPid, null);
+  } finally {
+    cleanup();
+  }
+});
+
+test('Slice B combined verifyHttp + webSearch: Stage 1 own_website skips SERP, derives gl from provider binding, excludes only broken_or_parked URLs, and counts one final record per place', async () => {
+  const { checkpoint, cleanup } = createBoundCheckpointWithPlaces(
+    [
+      {
+        id: 'p1-own',
+        name: 'Own Bakery',
+        address: '10 High St, York YO1 8QP',
+        coordinate: INSIDE_COORD,
+        website: 'https://ownbakery.example',
+      },
+      {
+        id: 'p2-broken-stage1',
+        name: 'Broken Cafe',
+        address: '20 High St, York YO1 8QP',
+        cid: '222',
+        coordinate: INSIDE_COORD,
+        website: 'https://old-broken.example',
+      },
+      {
+        id: 'p3-waf-stage1',
+        name: 'Waf Bistro',
+        address: '30 High St, York YO1 8QP',
+        cid: '333',
+        coordinate: INSIDE_COORD,
+        website: 'https://waf-bistro.example',
+      },
+      {
+        id: 'p4-prior-broken',
+        name: 'Prior Broken Tea',
+        address: '40 High St, York YO1 8QP',
+        cid: '444',
+        coordinate: INSIDE_COORD,
+        website: 'https://prior-broken.example',
+      },
+    ],
+    PROVIDER_BINDING_GB,
+    [
+      makeEnrichmentRecord({
+        providerPlaceId: 'p4-prior-broken',
+        websiteStatus: 'broken_or_parked',
+        websiteEvidenceSource: 'http_verify',
+        candidateUrl: 'https://prior-broken.example',
+        verifiedWebsite: null,
+        httpStatus: 404,
+        httpReason: 'http_404',
+        pageTitle: null,
+      }),
+    ],
+  );
+
+  const serpCalls = [];
+  const verifiedUrls = [];
+  let clock = 10_000.4; // fractional clock to test integer timeout clamping
+
+  try {
+    const result = await enrichCheckpoint({
+      checkpoint,
+      verifyHttp: true,
+      webSearch: true,
+      activeMs: 5000.7,
+      now: () => {
+        clock += 100.3;
+        return clock;
+      },
+      verifier: async (url) => {
+        verifiedUrls.push(url);
+        if (url === 'https://ownbakery.example') {
+          return makeVerifyResult({
+            websiteStatus: 'own_website',
+            verifiedWebsite: 'https://ownbakery.example/',
+          });
+        }
+        if (url === 'https://old-broken.example') {
+          return makeVerifyResult({
+            websiteStatus: 'broken_or_parked',
+            verifiedWebsite: null,
+            httpStatus: 404,
+            httpReason: 'http_404',
+            pageTitle: null,
+          });
+        }
+        if (url === 'https://waf-bistro.example') {
+          return makeVerifyResult({
+            websiteStatus: 'unverified',
+            verifiedWebsite: null,
+            httpStatus: 403,
+            httpReason: 'waf_challenge',
+            pageTitle: null,
+          });
+        }
+        if (url === 'https://new-brokencafe.example') {
+          return makeVerifyResult({
+            websiteStatus: 'own_website',
+            verifiedWebsite: 'https://new-brokencafe.example/',
+            pageTitle: 'Broken Cafe Official',
+          });
+        }
+        return makeVerifyResult({ verifiedWebsite: `${url}/` });
+      },
+      serpClient: {
+        search: async (req) => {
+          serpCalls.push(req);
+          if (req.query.includes('Broken Cafe')) {
+            // Returns both the Stage-1-broken URL (must be excluded!) and the new URL
+            return {
+              snack_pack: [
+                { cid: '222', site: 'https://old-broken.example' },
+                { cid: '222', site: 'https://new-brokencafe.example' },
+              ],
+            };
+          }
+          if (req.query.includes('Waf Bistro')) {
+            // Returns the Stage-1-unverified URL (must NOT be excluded!)
+            return {
+              snack_pack: [{ cid: '333', site: 'https://waf-bistro.example' }],
+            };
+          }
+          if (req.query.includes('Prior Broken Tea')) {
+            // Returns ONLY the prior persisted broken_or_parked URL -> excluded -> no_match
+            return {
+              snack_pack: [{ cid: '444', site: 'https://prior-broken.example' }],
+            };
+          }
+          return {};
+        },
+      },
+    });
+
+    // p1-own skipped SERP; p2, p3, p4 called SERP
+    assert.equal(serpCalls.length, 3);
+    for (const call of serpCalls) {
+      assert.equal(call.country, 'GB');
+      assert.equal(Number.isSafeInteger(call.timeoutMs), true);
+      assert.ok(call.timeoutMs >= 1 && call.timeoutMs <= 5000);
+    }
+
+    // One final record per processed place (4 places -> 4 records)
+    assert.equal(result.records.length, 4);
+    assert.equal(result.summary.processed, 4);
+    assert.equal(result.summary.serpRequests, 3);
+    assert.equal(result.summary.stoppedByLimit, 'none');
+    assert.equal('providerError' in result.summary, false);
+
+    const byId = Object.fromEntries(result.records.map((r) => [r.providerPlaceId, r]));
+    // p1-own: Stage 1 own_website, 0 SERP calls
+    assert.equal(byId['p1-own'].websiteStatus, 'own_website');
+    assert.equal(byId['p1-own'].websiteEvidenceSource, 'http_verify');
+
+    // p2-broken-stage1: Stage 1 broken excluded -> SERP found new URL -> verified as own_website
+    assert.equal(byId['p2-broken-stage1'].websiteStatus, 'own_website');
+    assert.equal(byId['p2-broken-stage1'].websiteEvidenceSource, 'bright_data_serp');
+    assert.equal(byId['p2-broken-stage1'].candidateUrl, 'https://new-brokencafe.example');
+
+    // p3-waf-stage1: Stage 1 unverified NOT excluded -> SERP returned same URL -> verified
+    assert.equal(byId['p3-waf-stage1'].websiteStatus, 'unverified');
+    assert.equal(byId['p3-waf-stage1'].websiteEvidenceSource, 'bright_data_serp');
+    assert.equal(byId['p3-waf-stage1'].candidateUrl, 'https://waf-bistro.example');
+
+    // p4-prior-broken: prior broken URL excluded -> no_match -> preserves broken_or_parked
+    assert.equal(byId['p4-prior-broken'].websiteStatus, 'broken_or_parked');
+    assert.equal(byId['p4-prior-broken'].websiteEvidenceSource, 'bright_data_serp');
+    assert.equal(byId['p4-prior-broken'].candidateUrl, 'https://prior-broken.example');
+    assert.equal(byId['p4-prior-broken'].httpStatus, 404);
+    assert.equal(byId['p4-prior-broken'].httpReason, 'http_404');
+    assert.equal(byId['p4-prior-broken'].note, 'serp_no_own_website_found');
+
+    assert.deepEqual(result.summary.countsByStatus, {
+      own_website: 2,
+      social_or_directory: 0,
+      broken_or_parked: 1,
+      no_website_found: 0,
+      unverified: 1,
+    });
+  } finally {
+    cleanup();
+  }
+});
+
+test('Slice B fixture-bound checkpoint omits gl/country, and verifySerpCandidates: false skips local verifier', async () => {
+  const { checkpoint, cleanup } = createCheckpointWithPlaces([
+    {
+      id: 'p1',
+      name: 'Fixture Shop',
+      address: '1 Main St, York YO1 8QP',
+      cid: '101',
+      coordinate: INSIDE_COORD,
+    },
+  ]);
+
+  const serpCalls = [];
+  let verifierCalls = 0;
+
+  try {
+    const result = await enrichCheckpoint({
+      checkpoint,
+      webSearch: true,
+      verifySerpCandidates: false,
+      verifier: async () => {
+        verifierCalls += 1;
+        return makeVerifyResult();
+      },
+      serpClient: {
+        search: async (req) => {
+          serpCalls.push(req);
+          return { snack_pack: [{ cid: '101', site: 'https://fixtureshop.example' }] };
+        },
+      },
+    });
+
+    assert.equal(verifierCalls, 0);
+    assert.equal(serpCalls.length, 1);
+    assert.equal(serpCalls[0].country, undefined);
+    assert.equal(result.records.length, 1);
+    assert.equal(result.records[0].websiteStatus, 'unverified');
+    assert.equal(result.records[0].websiteEvidenceSource, 'bright_data_serp');
+    assert.equal(result.records[0].candidateUrl, 'https://fixtureshop.example');
+    assert.equal(result.records[0].verifiedWebsite, null);
+    assert.equal(result.records[0].httpReason, 'not_verified');
+  } finally {
+    cleanup();
+  }
+});
+
+test('Slice B SERP candidate activeMs re-check: skips HTTP GET when activeMs exhausted after SERP call and persists unverified', async () => {
+  const { checkpoint, cleanup } = createCheckpointWithPlaces([
+    {
+      id: 'p1',
+      name: 'Slow Serp Place',
+      address: '1 Main St, York YO1 8QP',
+      cid: '101',
+      coordinate: INSIDE_COORD,
+    },
+    {
+      id: 'p2',
+      name: 'Second Place',
+      address: '2 Main St, York YO1 8QP',
+      cid: '102',
+      coordinate: INSIDE_COORD,
+    },
+  ]);
+
+  let clock = 1000;
+  let verifierCalls = 0;
+
+  try {
+    const result = await enrichCheckpoint({
+      checkpoint,
+      webSearch: true,
+      activeMs: 500,
+      now: () => clock,
+      verifier: async () => {
+        verifierCalls += 1;
+        return makeVerifyResult();
+      },
+      serpClient: {
+        search: async () => {
+          clock += 600; // exhaust activeMs during SERP call
+          return { snack_pack: [{ cid: '101', site: 'https://slowserp.example' }] };
+        },
+      },
+    });
+
+    assert.equal(verifierCalls, 0);
+    assert.equal(result.summary.processed, 1);
+    assert.equal(result.summary.serpRequests, 1);
+    assert.equal(result.summary.stoppedByLimit, 'active_ms');
+    assert.equal(result.records[0].providerPlaceId, 'p1');
+    assert.equal(result.records[0].websiteStatus, 'unverified');
+    assert.equal(result.records[0].websiteEvidenceSource, 'bright_data_serp');
+    assert.equal(result.records[0].candidateUrl, 'https://slowserp.example');
+    assert.equal(result.records[0].verifiedWebsite, null);
+    assert.equal(result.records[0].httpStatus, null);
+    assert.equal(result.records[0].httpReason, 'not_verified');
+    assert.equal(result.records[0].pageTitle, null);
+    assert.equal(result.records[0].note, 'serp_active_ms_exceeded_before_http_verify');
+  } finally {
+    cleanup();
+  }
+});
+
+test('Slice B zero-match and abstention persistence across Maps baseline, Stage 1 unverified, and no-website places', async () => {
+  const { checkpoint, cleanup } = createCheckpointWithPlaces([
+    // 1. Standalone webSearch + no_match(original_empty) on Maps baseline social_or_directory
+    {
+      id: 'p1-social-baseline',
+      name: 'Social Place',
+      address: '1 Main St, York YO1 8QP',
+      coordinate: INSIDE_COORD,
+      website: 'https://facebook.com/socialplace',
+    },
+    // 2. Standalone webSearch + no_match(no_corroborated_candidate) on unchecked non-social Maps website -> preserve unverified!
+    {
+      id: 'p2-unverified-baseline',
+      name: 'Unchecked Site Place',
+      address: '2 Main St, York YO1 8QP',
+      coordinate: INSIDE_COORD,
+      website: 'https://unchecked-site.example',
+    },
+    // 3. No website + no_match(original_empty) -> no_website_found with note serp_original_empty
+    {
+      id: 'p3-no-site-empty',
+      name: 'Empty Place',
+      address: '3 Main St, York YO1 8QP',
+      coordinate: INSIDE_COORD,
+    },
+    // 4. No website + no_match(no_corroborated_candidate) -> no_website_found with note serp_no_match
+    {
+      id: 'p4-no-site-nomatch',
+      name: 'No Match Place',
+      address: '4 Main St, York YO1 8QP',
+      coordinate: INSIDE_COORD,
+    },
+    // 5. Ambiguous (conflicting_domains) on Maps baseline social_or_directory -> preserves social_or_directory
+    {
+      id: 'p5-social-ambig',
+      name: 'Blue Anchor Bakery',
+      address: '5 Main St, York YO1 8QP',
+      coordinate: INSIDE_COORD,
+      website: 'https://instagram.com/blueanchor',
+    },
+    // 6. Ambiguous (insufficient_metadata) on no-website place -> unverified / serp_ambiguous / null candidateUrl
+    {
+      id: 'p6-insufficient-nosite',
+      name: 'Cafe',
+      coordinate: INSIDE_COORD,
+    },
+    // 7. Ambiguous (insufficient_metadata) on unchecked non-social Maps website -> unverified / serp_ambiguous preserving candidateUrl
+    {
+      id: 'p7-insufficient-withsite',
+      name: 'Bistro',
+      coordinate: INSIDE_COORD,
+      website: 'https://bistro-candidate.example',
+    },
+  ]);
+
+  try {
+    const result = await enrichCheckpoint({
+      checkpoint,
+      webSearch: true,
+      serpClient: {
+        search: async (req) => {
+          if (req.query.includes('Social Place') || req.query.includes('Empty Place')) {
+            return { general: { original_empty: true } };
+          }
+          if (req.query.includes('Blue Anchor Bakery')) {
+            return {
+              organic: [
+                {
+                  link: 'https://blueanchor-one.example',
+                  title: 'Blue Anchor Bakery York',
+                  description: '5 Main St, York YO1 8QP',
+                },
+                {
+                  link: 'https://blueanchor-two.example',
+                  title: 'Blue Anchor Bakery York',
+                  description: '5 Main St, York YO1 8QP',
+                },
+              ],
+            };
+          }
+          return { organic: [] };
+        },
+      },
+    });
+
+    const byId = Object.fromEntries(result.records.map((r) => [r.providerPlaceId, r]));
+
+    // p1: preserves social_or_directory from Maps baseline
+    assert.equal(byId['p1-social-baseline'].websiteStatus, 'social_or_directory');
+    assert.equal(byId['p1-social-baseline'].websiteEvidenceSource, 'bright_data_serp');
+    assert.equal(byId['p1-social-baseline'].candidateUrl, 'https://facebook.com/socialplace');
+    assert.equal(byId['p1-social-baseline'].httpReason, 'social_or_directory');
+    assert.equal(byId['p1-social-baseline'].note, 'serp_original_empty_no_own_website');
+
+    // p2: preserves unverified + candidateUrl (never falsely downgraded to no_website_found)
+    assert.equal(byId['p2-unverified-baseline'].websiteStatus, 'unverified');
+    assert.equal(byId['p2-unverified-baseline'].websiteEvidenceSource, 'bright_data_serp');
+    assert.equal(byId['p2-unverified-baseline'].candidateUrl, 'https://unchecked-site.example');
+    assert.equal(byId['p2-unverified-baseline'].note, 'serp_no_own_website_found');
+
+    // p3: no_website_found / serp_original_empty
+    assert.equal(byId['p3-no-site-empty'].websiteStatus, 'no_website_found');
+    assert.equal(byId['p3-no-site-empty'].websiteEvidenceSource, 'bright_data_serp');
+    assert.equal(byId['p3-no-site-empty'].candidateUrl, null);
+    assert.equal(byId['p3-no-site-empty'].note, 'serp_original_empty');
+
+    // p4: no_website_found / serp_no_match
+    assert.equal(byId['p4-no-site-nomatch'].websiteStatus, 'no_website_found');
+    assert.equal(byId['p4-no-site-nomatch'].websiteEvidenceSource, 'bright_data_serp');
+    assert.equal(byId['p4-no-site-nomatch'].candidateUrl, null);
+    assert.equal(byId['p4-no-site-nomatch'].note, 'serp_no_match');
+
+    // p5: ambiguous preserves social_or_directory
+    assert.equal(byId['p5-social-ambig'].websiteStatus, 'social_or_directory');
+    assert.equal(byId['p5-social-ambig'].websiteEvidenceSource, 'bright_data_serp');
+    assert.equal(byId['p5-social-ambig'].candidateUrl, 'https://instagram.com/blueanchor');
+    assert.equal(byId['p5-social-ambig'].note, 'serp_ambiguous_conflicting_domains');
+
+    // p6: ambiguous with no prior candidate -> unverified / serp_ambiguous / null
+    assert.equal(byId['p6-insufficient-nosite'].websiteStatus, 'unverified');
+    assert.equal(byId['p6-insufficient-nosite'].websiteEvidenceSource, 'bright_data_serp');
+    assert.equal(byId['p6-insufficient-nosite'].candidateUrl, null);
+    assert.equal(byId['p6-insufficient-nosite'].httpReason, 'serp_ambiguous');
+    assert.equal(byId['p6-insufficient-nosite'].note, 'serp_ambiguous_insufficient_metadata');
+
+    // p7: ambiguous with prior unverified candidate -> preserves candidateUrl
+    assert.equal(byId['p7-insufficient-withsite'].websiteStatus, 'unverified');
+    assert.equal(byId['p7-insufficient-withsite'].websiteEvidenceSource, 'bright_data_serp');
+    assert.equal(byId['p7-insufficient-withsite'].candidateUrl, 'https://bistro-candidate.example');
+    assert.equal(byId['p7-insufficient-withsite'].httpReason, 'serp_ambiguous');
+    assert.equal(byId['p7-insufficient-withsite'].note, 'serp_ambiguous_insufficient_metadata');
+
+    // Repeat webSearch skips all 7 (all now have websiteEvidenceSource: 'bright_data_serp')
+    const repeatPreview = previewEnrich({ checkpoint, webSearch: true });
+    assert.equal(repeatPreview.targets.eligiblePlaces, 0);
+    assert.equal(repeatPreview.targets.skippedAlreadyChecked, 7);
+
+    // listWebsiteCandidates skips settled bright_data_serp (p1, p3, p4, p5)
+    // and keeps unverified bright_data_serp (p2, p6, p7)
+    const candidates = listWebsiteCandidates({ checkpoint });
+    assert.deepEqual(
+      candidates.candidates.map((c) => c.providerPlaceId),
+      ['p2-unverified-baseline', 'p6-insufficient-nosite', 'p7-insufficient-withsite'],
+    );
+  } finally {
+    cleanup();
+  }
+});
+
+test('Slice B SerpProviderError fail-closed: preserves Stage 1 record, leaves failed place untouched for retry, aborts immediately, and releases owner', async () => {
+  const { checkpoint, cleanup } = createCheckpointWithPlaces([
+    {
+      id: 'p1-ok',
+      name: 'First Place',
+      address: '1 Main St, York YO1 8QP',
+      cid: '111',
+      coordinate: INSIDE_COORD,
+    },
+    {
+      id: 'p2-stage1-then-fail',
+      name: 'Second Place',
+      address: '2 Main St, York YO1 8QP',
+      cid: '222',
+      coordinate: INSIDE_COORD,
+      website: 'https://broken-p2.example',
+    },
+    {
+      id: 'p3-never-reached',
+      name: 'Third Place',
+      address: '3 Main St, York YO1 8QP',
+      cid: '333',
+      coordinate: INSIDE_COORD,
+    },
+  ]);
+
+  let serpCallCount = 0;
+
+  try {
+    const firstRun = await enrichCheckpoint({
+      checkpoint,
+      verifyHttp: true,
+      webSearch: true,
+      verifier: async (url) => {
+        if (url === 'https://broken-p2.example') {
+          return makeVerifyResult({
+            websiteStatus: 'broken_or_parked',
+            verifiedWebsite: null,
+            httpStatus: 404,
+            httpReason: 'http_404',
+            pageTitle: null,
+          });
+        }
+        return makeVerifyResult({
+          websiteStatus: 'own_website',
+          verifiedWebsite: `${url}/`,
+        });
+      },
+      serpClient: {
+        search: async (req) => {
+          serpCallCount += 1;
+          if (req.query.includes('First Place')) {
+            return { snack_pack: [{ cid: '111', site: 'https://firstplace.example' }] };
+          }
+          throw new SerpProviderError(
+            'serp_rate_limited',
+            'Bright Data SERP request rate limited (HTTP 429)',
+            429,
+          );
+        },
+      },
+    });
+
+    assert.equal(serpCallCount, 2);
+    assert.equal(firstRun.summary.serpRequests, 2);
+    assert.equal(firstRun.summary.stoppedByLimit, 'provider_error');
+    assert.deepEqual(firstRun.summary.providerError, {
+      code: 'serp_rate_limited',
+      httpStatus: 429,
+      message: 'Bright Data SERP request rate limited (HTTP 429)',
+    });
+    // p1-ok (bright_data_serp) + p2-stage1-then-fail (retained Stage 1 http_verify record)
+    assert.equal(firstRun.summary.processed, 2);
+    assert.equal(firstRun.records.length, 2);
+    assert.equal(firstRun.records[0].providerPlaceId, 'p1-ok');
+    assert.equal(firstRun.records[0].websiteEvidenceSource, 'bright_data_serp');
+    assert.equal(firstRun.records[1].providerPlaceId, 'p2-stage1-then-fail');
+    assert.equal(firstRun.records[1].websiteStatus, 'broken_or_parked');
+    assert.equal(firstRun.records[1].websiteEvidenceSource, 'http_verify');
+
+    // SQLite owner released cleanly and p3 untouched
+    const snap = readOnlyCheckpointSnapshot(checkpoint);
+    assert.equal(snap.ownerPid, null);
+    assert.equal(snap.placeEnrichment['p1-ok'].websiteStatus, 'own_website');
+    assert.equal(snap.placeEnrichment['p2-stage1-then-fail'].websiteEvidenceSource, 'http_verify');
+    assert.equal(snap.placeEnrichment['p3-never-reached'], undefined);
+
+    // Retry cleanly picks up p2 and p3 (skipping already-ascertained p1)
+    const retryQueries = [];
+    const retryRun = await enrichCheckpoint({
+      checkpoint,
+      verifyHttp: true,
+      webSearch: true,
+      verifier: async (url) => makeVerifyResult({ verifiedWebsite: `${url}/` }),
+      serpClient: {
+        search: async (req) => {
+          retryQueries.push(req.query);
+          if (req.query.includes('Second Place')) {
+            return { snack_pack: [{ cid: '222', site: 'https://secondplace.example' }] };
+          }
+          return { snack_pack: [{ cid: '333', site: 'https://thirdplace.example' }] };
+        },
+      },
+    });
+
+    assert.equal(retryQueries.length, 2);
+    assert.equal(retryRun.summary.skippedAlreadyAscertained, 1);
+    assert.equal(retryRun.summary.processed, 2);
+    assert.equal(retryRun.summary.stoppedByLimit, 'none');
+    assert.equal('providerError' in retryRun.summary, false);
+  } finally {
+    cleanup();
+  }
+});
+
+test('Slice B listWebsiteCandidates excludes settled host_web_search and bright_data_serp while retaining unverified', () => {
+  const { checkpoint, cleanup } = createCheckpointWithPlaces(
+    [
+      { id: 'p-host-social', name: 'Host Social', coordinate: INSIDE_COORD },
+      { id: 'p-host-broken', name: 'Host Broken', coordinate: INSIDE_COORD },
+      { id: 'p-host-unv', name: 'Host Unv', coordinate: INSIDE_COORD },
+      { id: 'p-serp-social', name: 'Serp Social', coordinate: INSIDE_COORD },
+      { id: 'p-serp-unv', name: 'Serp Unv', coordinate: INSIDE_COORD },
+    ],
+    [
+      makeEnrichmentRecord({
+        providerPlaceId: 'p-host-social',
+        websiteStatus: 'social_or_directory',
+        websiteEvidenceSource: 'host_web_search',
+        verifiedWebsite: null,
+        httpStatus: null,
+        httpReason: 'social_or_directory',
+        pageTitle: null,
+      }),
+      makeEnrichmentRecord({
+        providerPlaceId: 'p-host-broken',
+        websiteStatus: 'broken_or_parked',
+        websiteEvidenceSource: 'host_web_search',
+        verifiedWebsite: null,
+        httpStatus: 404,
+        httpReason: 'http_404',
+        pageTitle: null,
+      }),
+      makeEnrichmentRecord({
+        providerPlaceId: 'p-host-unv',
+        websiteStatus: 'unverified',
+        websiteEvidenceSource: 'host_web_search',
+        verifiedWebsite: null,
+        httpStatus: null,
+        httpReason: 'not_verified',
+        pageTitle: null,
+      }),
+      makeEnrichmentRecord({
+        providerPlaceId: 'p-serp-social',
+        websiteStatus: 'social_or_directory',
+        websiteEvidenceSource: 'bright_data_serp',
+        verifiedWebsite: null,
+        httpStatus: null,
+        httpReason: 'social_or_directory',
+        pageTitle: null,
+      }),
+      makeEnrichmentRecord({
+        providerPlaceId: 'p-serp-unv',
+        websiteStatus: 'unverified',
+        websiteEvidenceSource: 'bright_data_serp',
+        candidateUrl: null,
+        verifiedWebsite: null,
+        httpStatus: null,
+        httpReason: 'serp_ambiguous',
+        pageTitle: null,
+      }),
+    ],
+  );
+
+  try {
+    const result = listWebsiteCandidates({ checkpoint });
+    assert.deepEqual(
+      result.candidates.map((c) => c.providerPlaceId),
+      ['p-host-unv', 'p-serp-unv'],
+    );
+  } finally {
+    cleanup();
+  }
+});
+
+test('Slice B prototype-safe Object.hasOwn lookups for constructor (read-only) and toString (read+write)', async () => {
+  const { checkpoint: roCheckpoint, cleanup: roCleanup } = createCheckpointWithPlaces([
+    {
+      id: 'constructor',
+      name: 'Constructor Cafe',
+      coordinate: INSIDE_COORD,
+      website: 'https://constructor.example',
+    },
+  ]);
+
+  const { checkpoint: rwCheckpoint, cleanup: rwCleanup } = createCheckpointWithPlaces([
+    {
+      id: 'toString',
+      name: 'ToString Bakery',
+      address: '10 Main St, York YO1 8QP',
+      cid: '999',
+      coordinate: INSIDE_COORD,
+      website: 'https://tostring.example',
+    },
+  ]);
+
+  try {
+    const preview = previewEnrich({ checkpoint: roCheckpoint, verifyHttp: true });
+    assert.equal(preview.targets.eligiblePlaces, 1);
+
+    const candidates = listWebsiteCandidates({ checkpoint: roCheckpoint });
+    assert.equal(candidates.totalEligible, 1);
+    assert.equal(candidates.candidates[0].providerPlaceId, 'constructor');
+    assert.equal(candidates.candidates[0].websiteStatus, 'unverified');
+    assert.equal(candidates.candidates[0].websiteEvidenceSource, 'maps_discovery');
+
+    const enriched = await enrichCheckpoint({
+      checkpoint: rwCheckpoint,
+      verifyHttp: true,
+      verifier: async () =>
+        makeVerifyResult({
+          websiteStatus: 'own_website',
+          verifiedWebsite: 'https://tostring.example/',
+        }),
+    });
+    assert.equal(enriched.summary.processed, 1);
+    assert.equal(enriched.records[0].providerPlaceId, 'toString');
+    assert.equal(enriched.records[0].websiteStatus, 'own_website');
+  } finally {
+    roCleanup();
+    rwCleanup();
+  }
+});
+
+test('Slice B public index re-exports SERP search helpers and EnrichmentAcquisition exposes readBinding()', () => {
+  assert.equal(typeof indexExports.validateSerpZone, 'function');
+  assert.equal(typeof indexExports.buildSerpQuery, 'function');
+  assert.equal(typeof indexExports.createBrightDataSerpClient, 'function');
+  assert.equal(typeof indexExports.corroborateSerpResult, 'function');
+  assert.equal(typeof indexExports.SerpProviderError, 'function');
+
+  const { checkpoint, cleanup } = createBoundCheckpointWithPlaces(
+    [{ id: 'p1', name: 'P1', coordinate: INSIDE_COORD }],
+    PROVIDER_BINDING_GB,
+  );
+  try {
+    const handle = DurableState.openForEnrichment(checkpoint);
+    try {
+      assert.deepEqual(handle.readBinding(), PROVIDER_BINDING_GB);
+      handle.releaseOwner();
+    } finally {
+      handle.close();
+    }
   } finally {
     cleanup();
   }

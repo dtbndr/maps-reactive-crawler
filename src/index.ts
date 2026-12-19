@@ -80,8 +80,10 @@ export { previewEnrich, enrichCheckpoint, listWebsiteCandidates, recordWebsiteEv
 export type {
   WebsiteVerifier,
   PreviewEnrichOptions,
+  EnrichPreviewEstimate,
   EnrichPreview,
   EnrichStopReason,
+  EnrichProviderErrorSummary,
   EnrichCheckpointOptions,
   EnrichSummary,
   EnrichCheckpointResult,
@@ -92,7 +94,28 @@ export type {
   RecordWebsiteEvidenceOptions,
   RecordWebsiteEvidenceResult,
 } from './enrichment.js';
+export {
+  validateSerpZone,
+  buildSerpQuery,
+  createBrightDataSerpClient,
+  corroborateSerpResult,
+  SerpProviderError,
+} from './serp-search.js';
 export type {
+  SerpProviderErrorCode,
+  SerpPlaceInput,
+  SerpSnackPackItem,
+  SerpOrganicItem,
+  SerpParsedPayload,
+  SerpSearchRequest,
+  BrightDataSerpClientOptions,
+  SerpSearchClient,
+  SerpCorroborateOptions,
+  SerpCorroborationResult,
+} from './serp-search.js';
+export type {
+  OperatorBinding,
+  ProviderBinding,
   WebsiteStatus,
   WebsiteEvidenceSource,
   PlaceEnrichmentRecord,
