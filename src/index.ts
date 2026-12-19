@@ -76,3 +76,25 @@ export { validateOperatorConfig, parseSyntheticFixture, start, resume, status, e
 export type { OperatorConfig, SyntheticFixture, ParsedSyntheticFixture, OperatorRunResult, OperatorStartOptions, OperatorResumeOptions, OperatorStatus, OperatorExport, OperatorDedupedExport, OperatorOccurrence, ProviderPlaceIdGroup, ExportProjection, ExportCounts, ExportCaveats, ExportDedupeInfo, ExportFormat, FormattedExport, ExportSummary } from './operator.js';
 export { createTraversal, admitNextCell, applyDiscoveryResult, reserveSubmission, dispatchSubmission, debitActiveTime, markUncertain, observeKnownId, cancelTraversal, reportTraversal, skipAttempt, authorizeResend, retryKnownIdObservation, pauseTraversal, resumeTraversal, updateTraversalLimits, promoteCellsBlocked } from './traversal.js';
 export type { TraversalState, DiscoveryResult, CellOutcome, CandidateObservation, TraversalReport } from './traversal.js';
+export { previewEnrich, enrichCheckpoint, listWebsiteCandidates, recordWebsiteEvidence } from './enrichment.js';
+export type {
+  WebsiteVerifier,
+  PreviewEnrichOptions,
+  EnrichPreview,
+  EnrichStopReason,
+  EnrichCheckpointOptions,
+  EnrichSummary,
+  EnrichCheckpointResult,
+  ListWebsiteCandidatesOptions,
+  WebsiteCandidate,
+  WebsiteCandidatesResult,
+  WebsiteEvidenceInput,
+  RecordWebsiteEvidenceOptions,
+  RecordWebsiteEvidenceResult,
+} from './enrichment.js';
+export type {
+  WebsiteStatus,
+  WebsiteEvidenceSource,
+  PlaceEnrichmentRecord,
+  WebsiteStatusCounts,
+} from './durable-state.js';
