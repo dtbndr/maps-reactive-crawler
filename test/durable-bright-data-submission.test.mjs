@@ -151,6 +151,82 @@ test('inline 200 persists all 7 optional metadata fields including zero values a
   } finally { state?.close(); rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('preserves all 11 curated Maps detail fields through inline 200 and observed snapshot retrieval into durable state', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'curated-detail-fields-'));
+  const inlinePath = join(dir, 'inline.db');
+  const observedPath = join(dir, 'observed.db');
+  const detailBinding = { version: 2, mode: 'bright-data', keyword: 'coffee', country: 'GB', zoom: 14, limitPerInput: 10 };
+  const body = [
+    {
+      name: 'Detailed Place',
+      place_id: 'p-detail',
+      lat: 51,
+      lon: -1,
+      open_hours: { Monday: ['08:00-18:00'] },
+      permanently_closed: false,
+      temporarily_closed: true,
+      is_claimed: true,
+      all_categories: [' Cafe ', 'Bakery'],
+      cid: ' 987654321 ',
+      reservation_link: ' https://book.example.test/detail ',
+      web_results: [{ title: ' Home ', domain: 'detail.example.test' }],
+      description: ' Specialty roaster ',
+      about: [{ group: 'Amenities', items: ['Wi-Fi'] }],
+      services_provided: [' Dine-in ', '   ', { name: 'Takeout' }],
+    },
+    {
+      name: 'Minimal Place',
+      place_id: 'p-min',
+    },
+  ];
+  const verifyCandidates = candidates => {
+    const [detailed, minimal] = candidates;
+    assert.deepEqual(detailed.openHours, { Monday: ['08:00-18:00'] });
+    assert.equal(detailed.permanentlyClosed, false);
+    assert.equal(detailed.temporarilyClosed, true);
+    assert.equal(detailed.isClaimed, true);
+    assert.deepEqual(detailed.allCategories, ['Cafe', 'Bakery']);
+    assert.equal(detailed.cid, '987654321');
+    assert.equal(detailed.reservationLink, 'https://book.example.test/detail');
+    assert.deepEqual(detailed.webResults, [{ title: 'Home', domain: 'detail.example.test' }]);
+    assert.equal(detailed.description, 'Specialty roaster');
+    assert.deepEqual(detailed.about, [{ group: 'Amenities', items: ['Wi-Fi'] }]);
+    assert.deepEqual(detailed.servicesProvided, ['Dine-in', { name: 'Takeout' }]);
+    for (const field of [
+      'openHours', 'permanentlyClosed', 'temporarilyClosed', 'isClaimed',
+      'allCategories', 'cid', 'reservationLink', 'webResults',
+      'description', 'about', 'servicesProvided',
+    ]) {
+      assert.equal(Object.hasOwn(minimal, field), false, `expected absent ${field} to be omitted`);
+    }
+  };
+  let state;
+  try {
+    DurableState.createBound(inlinePath, detailBinding, createTraversal({ seed: { latitude: 51, longitude: -1 }, spacing: 1000, area: { type: 'radius', radius: 2000 } }, { cells: 5, submissions: 1, activeTime: 10000 }));
+    state = DurableState.openBound(inlinePath, detailBinding);
+    await runSyntheticBrightData(state, {
+      submit: async () => ({ status: 200, body }),
+      observe: async () => { throw Error('unexpected'); },
+      retrieve: async () => { throw Error('unexpected'); },
+    }, { requestMilliseconds: 1000, activeUntil: Date.now() + 10000, maxObservations: 1, observationDeadline: Date.now() + 10000 });
+    state.close();
+    state = DurableState.openBound(inlinePath, detailBinding);
+    verifyCandidates(state.readTraversal().candidates);
+    state.close();
+
+    DurableState.createBound(observedPath, detailBinding, createTraversal({ seed: { latitude: 51, longitude: -1 }, spacing: 1000, area: { type: 'radius', radius: 2000 } }, { cells: 5, submissions: 1, activeTime: 10000 }));
+    state = DurableState.openBound(observedPath, detailBinding);
+    await runSyntheticBrightData(state, {
+      submit: async () => ({ status: 202, body: { snapshot_id: 'snap-detail' } }),
+      observe: async () => ({ status: 200, body: { status: 'ready' } }),
+      retrieve: async () => ({ status: 200, body }),
+    }, { requestMilliseconds: 1000, activeUntil: Date.now() + 10000, maxObservations: 1, observationDeadline: Date.now() + 10000 });
+    state.close();
+    state = DurableState.openBound(observedPath, detailBinding);
+    verifyCandidates(state.readTraversal().candidates);
+  } finally { state?.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
 async function resumeSynthetic(checkpoint, targetBinding, limits, runBounds, transport) {
   const resumedState = DurableState.openBound(checkpoint, targetBinding);
   try {

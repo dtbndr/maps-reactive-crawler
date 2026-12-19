@@ -250,6 +250,112 @@ test('fails closed with Corrupt traversal checkpoint on malformed persisted opti
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('round-trips all 11 optional curated Maps detail fields in durable checkpoints', () => {
+  const { dir, path } = temp();
+  const identity = 'c'.repeat(64);
+  try {
+    const state = createTraversalWithCandidates([
+      {
+        id: 'p-detail',
+        name: 'Detailed Place',
+        openHours: { Monday: ['09:00-17:00'] },
+        permanentlyClosed: false,
+        temporarilyClosed: true,
+        isClaimed: false,
+        allCategories: ['Cafe', 'Bakery'],
+        cid: '123456',
+        reservationLink: 'https://reserve.example.test',
+        webResults: [{ title: 'Home', preview: 'Cafe', link: 'https://example.test', domain: 'example.test' }],
+        description: 'Great coffee',
+        about: [{ id: 'wifi', enabled: true }],
+        servicesProvided: ['Dine-in', { name: 'Takeout' }],
+      },
+    ]);
+    DurableState.createBound(path, identity, state);
+    const snapshot = readOnlyCheckpointSnapshot(path);
+    const c = snapshot.traversal.candidates[0];
+    assert.deepEqual(c.openHours, { Monday: ['09:00-17:00'] });
+    assert.equal(c.permanentlyClosed, false);
+    assert.equal(c.temporarilyClosed, true);
+    assert.equal(c.isClaimed, false);
+    assert.deepEqual(c.allCategories, ['Cafe', 'Bakery']);
+    assert.equal(c.cid, '123456');
+    assert.equal(c.reservationLink, 'https://reserve.example.test');
+    assert.deepEqual(c.webResults, [{ title: 'Home', preview: 'Cafe', link: 'https://example.test', domain: 'example.test' }]);
+    assert.equal(c.description, 'Great coffee');
+    assert.deepEqual(c.about, [{ id: 'wifi', enabled: true }]);
+    assert.deepEqual(c.servicesProvided, ['Dine-in', { name: 'Takeout' }]);
+    const reopened = DurableState.openBound(path, identity);
+    reopened.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('fails closed with Corrupt traversal checkpoint on malformed persisted values for the 11 curated Maps detail fields', () => {
+  const { dir, path } = temp();
+  const identity = 'd'.repeat(64);
+  try {
+    const baseState = createTraversalWithCandidates([{ id: 'p1', name: 'Place One' }]);
+    DurableState.createBound(path, identity, baseState);
+    const malformedCases = [
+      ['openHours empty object', { openHours: {} }],
+      ['openHours array', { openHours: ['Mon'] }],
+      ['openHours null', { openHours: null }],
+      ['openHours proto key', { openHours: JSON.parse('{"__proto__":{"a":1},"Mon":["9-5"]}') }],
+      ['openHours constructor key', { openHours: { constructor: 'bad' } }],
+      ['openHours prototype key', { openHours: { prototype: 'bad' } }],
+      ['permanentlyClosed string', { permanentlyClosed: 'false' }],
+      ['permanentlyClosed null', { permanentlyClosed: null }],
+      ['temporarilyClosed number', { temporarilyClosed: 1 }],
+      ['isClaimed null', { isClaimed: null }],
+      ['allCategories empty', { allCategories: [] }],
+      ['allCategories blank string', { allCategories: ['Cafe', '   '] }],
+      ['allCategories non-string', { allCategories: ['Cafe', 42] }],
+      ['cid blank', { cid: '   ' }],
+      ['cid number', { cid: 123 }],
+      ['reservationLink empty', { reservationLink: '' }],
+      ['reservationLink null', { reservationLink: null }],
+      ['webResults empty', { webResults: [] }],
+      ['webResults non-object item', { webResults: ['not-an-object'] }],
+      ['webResults empty object item', { webResults: [{}] }],
+      ['webResults blank field', { webResults: [{ title: '   ' }] }],
+      ['webResults unknown key', { webResults: [{ title: 'Ok', extra: 'bad' }] }],
+      ['description empty', { description: '' }],
+      ['description null', { description: null }],
+      ['about empty', { about: [] }],
+      ['about object', { about: { a: 1 } }],
+      ['about proto key', { about: [JSON.parse('{"__proto__":{"a":1}}')] }],
+      ['servicesProvided empty', { servicesProvided: [] }],
+      ['servicesProvided blank string', { servicesProvided: ['   '] }],
+      ['servicesProvided prototype key', { servicesProvided: [{ prototype: 'bad' }] }],
+    ];
+    const db = new DatabaseSync(path);
+    const update = db.prepare('UPDATE traversal SET payload = ? WHERE id = 1');
+    try {
+      for (const [label, patch] of malformedCases) {
+        const corrupt = structuredClone(baseState);
+        Object.assign(corrupt.candidates[0], patch);
+        update.run(JSON.stringify(corrupt));
+        assert.throws(() => readOnlyCheckpointSnapshot(path), /Corrupt traversal checkpoint/, `readOnlyCheckpointSnapshot should reject ${label}`);
+        assert.throws(() => DurableState.openBound(path, identity), /Corrupt traversal checkpoint/, `openBound should reject ${label}`);
+      }
+      update.run(JSON.stringify(baseState));
+    } finally { db.close(); }
+    const opened = DurableState.openBound(path, identity);
+    try {
+      for (const [label, patch] of [
+        ['openHours NaN', { openHours: { Monday: Number.NaN } }],
+        ['about Infinity', { about: [Number.POSITIVE_INFINITY] }],
+        ['servicesProvided function', { servicesProvided: [() => {}] }],
+        ['servicesProvided symbol', { servicesProvided: [Symbol('x')] }],
+      ]) {
+        const bad = structuredClone(baseState);
+        Object.assign(bad.candidates[0], patch);
+        assert.throws(() => opened.writeTraversal(bad), /Corrupt traversal checkpoint/, `writeTraversal should reject ${label}`);
+      }
+    } finally { opened.close(); }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 const activeIntervalGeometry = validateGeometry({ seed: { latitude: 0, longitude: 0 }, spacing: 10, area: { type: 'bbox', south: -1, north: 1, west: -1, east: 1 } });
 
 test('active interval settles once and end clears marker; invalid elapsed is rejected', () => {

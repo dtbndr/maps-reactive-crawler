@@ -92,6 +92,193 @@ test('omits out-of-range, non-finite, and wrong-type rating and reviews_count wi
     );
   }
 });
+test('maps all 11 curated Maps detail fields including false booleans', () => {
+  assert.deepEqual(
+    mapResultsResponse(200, [{
+      name: 'A',
+      place_id: 'p',
+      open_hours: { Monday: ['09:00-17:00'], Tuesday: ['09:00-17:00'] },
+      permanently_closed: false,
+      temporarily_closed: true,
+      is_claimed: false,
+      all_categories: [' Coffee shop ', 'Bakery'],
+      cid: ' 1234567890 ',
+      reservation_link: ' https://reserve.example.test/a ',
+      web_results: [
+        { title: ' Official Site ', preview: ' Best coffee ', link: ' https://example.test ', domain: ' example.test ', ignored: 'drop' },
+      ],
+      description: ' Cozy neighborhood cafe ',
+      about: [{ id: 'accessibility', name: 'Wheelchair accessible', enabled: true }],
+      services_provided: [' Dine-in ', { name: 'Takeout', available: true }],
+    }], 2),
+    {
+      kind: 'results',
+      candidates: [{
+        name: 'A',
+        placeId: 'p',
+        openHours: { Monday: ['09:00-17:00'], Tuesday: ['09:00-17:00'] },
+        permanentlyClosed: false,
+        temporarilyClosed: true,
+        isClaimed: false,
+        allCategories: ['Coffee shop', 'Bakery'],
+        cid: '1234567890',
+        reservationLink: 'https://reserve.example.test/a',
+        webResults: [
+          { title: 'Official Site', preview: 'Best coffee', link: 'https://example.test', domain: 'example.test' },
+        ],
+        description: 'Cozy neighborhood cafe',
+        about: [{ id: 'accessibility', name: 'Wheelchair accessible', enabled: true }],
+        servicesProvided: ['Dine-in', { name: 'Takeout', available: true }],
+      }],
+      gap: false,
+      expand: true,
+    },
+  );
+});
+test('omits null, blank, empty, and wrong-type values for the 11 curated Maps detail fields without marking incomplete', () => {
+  assert.deepEqual(
+    mapResultsResponse(200, [{
+      name: 'A',
+      place_id: 'p',
+      open_hours: {},
+      permanently_closed: 'false',
+      temporarily_closed: 0,
+      is_claimed: null,
+      all_categories: [],
+      cid: '   ',
+      reservation_link: null,
+      web_results: [],
+      description: '',
+      about: [],
+      services_provided: [],
+      category: 'Cafe',
+    }], 2),
+    { kind: 'results', candidates: [{ name: 'A', placeId: 'p', category: 'Cafe' }], gap: false, expand: true },
+  );
+  assert.deepEqual(
+    mapResultsResponse(200, [{
+      name: 'A',
+      place_id: 'p',
+      open_hours: ['Monday'],
+      all_categories: 'Cafe',
+      cid: 12345,
+      reservation_link: 42,
+      web_results: { title: 'Not an array' },
+      description: ['desc'],
+      about: { key: 'not-array' },
+      services_provided: 'Dine-in',
+    }], 2),
+    { kind: 'results', candidates: [{ name: 'A', placeId: 'p' }], gap: false, expand: true },
+  );
+});
+test('trims string items and drops blank strings in all_categories and services_provided', () => {
+  assert.deepEqual(
+    mapResultsResponse(200, [{
+      name: 'A',
+      place_id: 'p',
+      all_categories: ['  Cafe  ', '', '   ', '\tBakery\n'],
+      services_provided: ['  Delivery ', '   ', '', { name: 'Curbside' }],
+    }], 2),
+    {
+      kind: 'results',
+      candidates: [{
+        name: 'A',
+        placeId: 'p',
+        allCategories: ['Cafe', 'Bakery'],
+        servicesProvided: ['Delivery', { name: 'Curbside' }],
+      }],
+      gap: false,
+      expand: true,
+    },
+  );
+  assert.deepEqual(
+    mapResultsResponse(200, [{
+      name: 'A',
+      place_id: 'p',
+      all_categories: ['', '   '],
+      services_provided: ['', '\t\n'],
+    }], 2),
+    { kind: 'results', candidates: [{ name: 'A', placeId: 'p' }], gap: false, expand: true },
+  );
+});
+test('filters web_results to plain objects with at least one non-empty trimmed field and omits when empty', () => {
+  assert.deepEqual(
+    mapResultsResponse(200, [{
+      name: 'A',
+      place_id: 'p',
+      web_results: [
+        null,
+        'string',
+        ['array'],
+        {},
+        { title: '   ', link: null, preview: '', domain: 123 },
+        { title: '  Only Title  ', link: '   ', extra: 'dropped' },
+        { domain: ' example.test ' },
+      ],
+    }], 2),
+    {
+      kind: 'results',
+      candidates: [{
+        name: 'A',
+        placeId: 'p',
+        webResults: [
+          { title: 'Only Title' },
+          { domain: 'example.test' },
+        ],
+      }],
+      gap: false,
+      expand: true,
+    },
+  );
+  assert.deepEqual(
+    mapResultsResponse(200, [{
+      name: 'A',
+      place_id: 'p',
+      web_results: [null, {}, { title: '   ' }],
+    }], 2),
+    { kind: 'results', candidates: [{ name: 'A', placeId: 'p' }], gap: false, expand: true },
+  );
+});
+test('silently omits open_hours, about, and services_provided with non-JSON-safe values or prototype-polluting keys', () => {
+  const withProto = JSON.parse('{"__proto__":{"polluted":true},"Monday":["9-5"]}');
+  const withConstructor = { constructor: { bad: true }, Monday: ['9-5'] };
+  const withPrototype = { prototype: { bad: true }, Monday: ['9-5'] };
+  const circular = {};
+  circular.self = circular;
+  for (const badHours of [
+    { Monday: Number.NaN },
+    { Monday: Number.POSITIVE_INFINITY },
+    { Monday: () => {} },
+    { Monday: Symbol('x') },
+    { Monday: undefined },
+    new Date(),
+    withProto,
+    withConstructor,
+    withPrototype,
+    circular,
+  ]) {
+    assert.deepEqual(
+      mapResultsResponse(200, [{ name: 'A', place_id: 'p', open_hours: badHours }], 2),
+      { kind: 'results', candidates: [{ name: 'A', placeId: 'p' }], gap: false, expand: true },
+    );
+  }
+  for (const badArray of [
+    [Number.NaN],
+    [Number.POSITIVE_INFINITY],
+    [() => {}],
+    [Symbol('x')],
+    [undefined],
+    [withProto],
+    [{ nested: { constructor: 'bad' } }],
+    [{ nested: { prototype: 'bad' } }],
+    [circular],
+  ]) {
+    assert.deepEqual(
+      mapResultsResponse(200, [{ name: 'A', place_id: 'p', about: badArray, services_provided: badArray }], 2),
+      { kind: 'results', candidates: [{ name: 'A', placeId: 'p' }], gap: false, expand: true },
+    );
+  }
+});
 test('empty results are not expanded', () => { assert.deepEqual(mapResultsResponse(200, [], 2), { kind: 'results', candidates: [], gap: false, expand: false }); });
 test('clean cap-hit retains candidates, reports gap, and enables expansion', () => { assert.deepEqual(mapResultsResponse(200, [{ name: 'A', place_id: 'p' }], 1), { kind: 'results', candidates: [{ name: 'A', placeId: 'p' }], gap: true, expand: true }); });
 test('mixed error below cap retains candidate as incomplete without expansion', () => {
