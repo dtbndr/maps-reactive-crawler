@@ -548,6 +548,42 @@ describe('corroborateSerpResult', () => {
     });
   });
 
+  it('Step 3: requires all tokens of a multi-word locality segment to match (rejects partial unigram like "new" for "New York")', () => {
+    const place = {
+      name: 'Apex Coffee Roasters',
+      address: '123 Broadway, New York, NY 10001, USA',
+    };
+
+    const unrelated = corroborateSerpResult(place, {
+      organic: [
+        {
+          link: 'https://apexcoffeeroasters-seattle.example.com/',
+          title: 'Apex Coffee Roasters',
+          description: 'Try our new seasonal menu today.',
+        },
+      ],
+    });
+    assert.deepEqual(unrelated, {
+      outcome: 'no_match',
+      reason: 'no_corroborated_candidate',
+    });
+
+    const positiveControl = corroborateSerpResult(place, {
+      organic: [
+        {
+          link: 'https://apexcoffeeroasters-nyc.example.com/',
+          title: 'Apex Coffee Roasters',
+          description: 'Specialty espresso bar in New York.',
+        },
+      ],
+    });
+    assert.deepEqual(positiveControl, {
+      outcome: 'candidate',
+      url: 'https://apexcoffeeroasters-nyc.example.com/',
+      matchReason: 'name_and_corroboration',
+    });
+  });
+
   it('Step 3: generic-name guard blocks locality-only corroboration when < 2 distinctive non-locality tokens remain', () => {
     const insufficient = corroborateSerpResult(
       {

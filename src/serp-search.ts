@@ -427,6 +427,7 @@ type CorroborationSignals = {
   postcodes: readonly PostcodeSignal[];
   streets: readonly StreetSignal[];
   localityTokens: readonly string[];
+  localitySegments: readonly (readonly string[])[];
 };
 
 function extractPostcodes(address: string): {
@@ -516,14 +517,19 @@ function extractStreetSignals(address: string, postcodeTokens: ReadonlySet<strin
   return signals;
 }
 
-function extractLocalityTokens(address: string, postcodeTokens: ReadonlySet<string>): string[] {
+function extractLocalitySignals(
+  address: string,
+  postcodeTokens: ReadonlySet<string>,
+): { localityTokens: string[]; localitySegments: string[][] } {
   const segments = address
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean);
-  if (segments.length === 0) return [];
+  if (segments.length === 0) return { localityTokens: [], localitySegments: [] };
 
-  const collectFromSegment = (segment: string, out: string[], seen: Set<string>): void => {
+  const collectSegmentTokens = (segment: string): string[] => {
+    const segmentTokens: string[] = [];
+    const seenInSegment = new Set<string>();
     for (const tok of tokenizeText(segment)) {
       if (tok.length < 3 || !/^[a-z]+$/.test(tok)) continue;
       if (
@@ -534,29 +540,43 @@ function extractLocalityTokens(address: string, postcodeTokens: ReadonlySet<stri
       ) {
         continue;
       }
-      if (!seen.has(tok)) {
-        seen.add(tok);
-        out.push(tok);
+      if (!seenInSegment.has(tok)) {
+        seenInSegment.add(tok);
+        segmentTokens.push(tok);
+      }
+    }
+    return segmentTokens;
+  };
+
+  const localitySegments: string[][] = [];
+  const localityTokens: string[] = [];
+  const seenAll = new Set<string>();
+
+  const addSegment = (segment: string): void => {
+    const tokens = collectSegmentTokens(segment);
+    if (tokens.length === 0) return;
+    localitySegments.push(tokens);
+    for (const tok of tokens) {
+      if (!seenAll.has(tok)) {
+        seenAll.add(tok);
+        localityTokens.push(tok);
       }
     }
   };
 
-  const out: string[] = [];
-  const seen = new Set<string>();
-
   if (segments.length > 1) {
     for (let i = 1; i < segments.length; i += 1) {
-      collectFromSegment(segments[i], out, seen);
+      addSegment(segments[i]);
     }
   }
 
   // If no locality tokens found in later segments (e.g. "York, UK" or "York"),
   // check the first segment only if it does not begin with a street number.
-  if (out.length === 0 && !/^\d/.test(segments[0])) {
-    collectFromSegment(segments[0], out, seen);
+  if (localitySegments.length === 0 && !/^\d/.test(segments[0])) {
+    addSegment(segments[0]);
   }
 
-  return out;
+  return { localityTokens, localitySegments };
 }
 
 function extractCorroborationSignals(place: SerpPlaceInput): CorroborationSignals {
@@ -569,14 +589,17 @@ function extractCorroborationSignals(place: SerpPlaceInput): CorroborationSignal
   }
 
   if (typeof place.address !== 'string' || !place.address.trim()) {
-    return { phoneLast7, postcodes: [], streets: [], localityTokens: [] };
+    return { phoneLast7, postcodes: [], streets: [], localityTokens: [], localitySegments: [] };
   }
 
   const { signals: postcodes, postcodeTokens } = extractPostcodes(place.address);
   const streets = extractStreetSignals(place.address, postcodeTokens);
-  const localityTokens = extractLocalityTokens(place.address, postcodeTokens);
+  const { localityTokens, localitySegments } = extractLocalitySignals(
+    place.address,
+    postcodeTokens,
+  );
 
-  return { phoneLast7, postcodes, streets, localityTokens };
+  return { phoneLast7, postcodes, streets, localityTokens, localitySegments };
 }
 
 function matchesPhoneSignal(text: string, phoneLast7: string): boolean {
@@ -720,7 +743,7 @@ export function corroborateSerpResult(
     signals.phoneLast7 !== null ||
     signals.postcodes.length > 0 ||
     signals.streets.length > 0 ||
-    (allowLocality && signals.localityTokens.length > 0);
+    (allowLocality && signals.localitySegments.length > 0);
 
   if (!hasUsableSignal) {
     return {
@@ -755,7 +778,10 @@ export function corroborateSerpResult(
       (signals.phoneLast7 !== null && matchesPhoneSignal(combinedText, signals.phoneLast7)) ||
       matchesPostcodeSignal(normalizedText, textTokens, signals.postcodes) ||
       matchesStreetSignal(textTokenSet, signals.streets) ||
-      (allowLocality && signals.localityTokens.some((loc) => textTokenSet.has(loc)));
+      (allowLocality &&
+        signals.localitySegments.some((segmentTokens) =>
+          segmentTokens.every((loc) => textTokenSet.has(loc)),
+        ));
 
     if (!corroborated) return;
 
