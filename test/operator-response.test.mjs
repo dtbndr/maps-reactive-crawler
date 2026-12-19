@@ -22,6 +22,17 @@ const expectedStatus = overrides => ({
   frontier: { queued: ['0,0'], running: [], parked: [], blocked: [], discoveryExhausted: false },
   discoveryGaps: [],
   coverage: { cellCenterEligibility: true, returnedPlacesFiltered: false, exhaustive: false },
+  enrichment: {
+    totalUniquePlaces: 0,
+    ascertainedOwnWebsite: 0,
+    byStatus: {
+      own_website: 0,
+      social_or_directory: 0,
+      broken_or_parked: 0,
+      no_website_found: 0,
+      unverified: 0,
+    },
+  },
   ...overrides,
 });
 const expectedResult = (command, status) => ({ version: 1, command, status });

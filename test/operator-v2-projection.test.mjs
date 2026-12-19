@@ -63,6 +63,8 @@ test('v2 projects stored fields, identity, provenance and work association', () 
 function occurrence(c, state) {
   return { candidateId: c.id, name: c.name ?? null, coordinate: c.coordinate ?? null,
     address: c.address ?? null, url: c.url ?? null, category: c.category ?? null, rating: c.rating ?? null, reviewsCount: c.reviewsCount ?? null, phoneNumber: c.phoneNumber ?? null, website: c.website ?? null,
+    openHours: c.openHours ?? null, permanentlyClosed: c.permanentlyClosed ?? null, temporarilyClosed: c.temporarilyClosed ?? null, isClaimed: c.isClaimed ?? null, allCategories: c.allCategories ?? null, cid: c.cid ?? null, reservationLink: c.reservationLink ?? null, webResults: c.webResults ?? null, description: c.description ?? null, about: c.about ?? null, servicesProvided: c.servicesProvided ?? null,
+    websiteStatus: 'unverified', websiteEvidenceSource: 'none', verifiedWebsite: null, httpStatus: null, httpReason: null, websiteCheckedAt: null,
     classification: c.classification,
     fieldStatus: { name: c.name == null ? 'not_present' : 'present', coordinate: c.coordinate == null ? 'not_present' : 'present' },
     sourceCell: c.sourceCell, workId: state.attempts.find(a => a.id === c.attemptId).workId, attemptId: c.attemptId, observationId: c.observationId, occurrence: c.occurrence };
@@ -393,3 +395,107 @@ test('hasPartialOrUnresolvedGaps distinguishes unresolved, legacy null, and deta
   });
   assert.equal(projectV2Checkpoint({ checkpoint }).projection?.caveats?.hasPartialOrUnresolvedGaps, true);
 }));
+
+test('v2 projects 11 discovery detail fields and 6 website-ascertainment fields on both occurrences and deduped groups', () => multiCellFixture(({ checkpoint }) => {
+  const handle = DurableState.openForEnrichment(checkpoint);
+  try {
+    handle.upsertPlaceEnrichment({
+      providerPlaceId: 'p-enriched',
+      websiteStatus: 'own_website',
+      websiteEvidenceSource: 'http_verify',
+      candidateUrl: 'https://enriched.example',
+      verifiedWebsite: 'https://enriched.example/',
+      httpStatus: 200,
+      httpReason: 'ok',
+      pageTitle: 'Enriched',
+      note: null,
+      checkedAt: '2026-12-19T05:00:00.000Z',
+    });
+    handle.releaseOwner();
+  } finally {
+    handle.close();
+  }
+
+  const nonDeduped = projectV2Checkpoint({ checkpoint });
+  const enrichedObs = nonDeduped.unverifiedObservations.filter(o => o.candidateId === 'p-enriched');
+  assert.equal(enrichedObs.length, 2);
+  assert.equal(enrichedObs[0].permanentlyClosed, false);
+  assert.equal(enrichedObs[0].cid, null);
+  assert.equal(enrichedObs[1].cid, 'cid-999');
+  assert.deepEqual(enrichedObs[1].openHours, { Tue: '10-18' });
+  for (const obs of enrichedObs) {
+    assert.equal(obs.websiteStatus, 'own_website');
+    assert.equal(obs.websiteEvidenceSource, 'http_verify');
+    assert.equal(obs.verifiedWebsite, 'https://enriched.example/');
+    assert.equal(obs.httpStatus, 200);
+    assert.equal(obs.httpReason, 'ok');
+    assert.equal(obs.websiteCheckedAt, '2026-12-19T05:00:00.000Z');
+  }
+
+  const baselineSocial = nonDeduped.unverifiedObservations.find(o => o.candidateId === 'p-social');
+  assert.equal(baselineSocial.websiteStatus, 'social_or_directory');
+  assert.equal(baselineSocial.websiteEvidenceSource, 'maps_discovery');
+  assert.equal(baselineSocial.verifiedWebsite, null);
+  assert.equal(baselineSocial.httpStatus, null);
+  assert.equal(baselineSocial.httpReason, 'social_or_directory');
+  assert.equal(baselineSocial.websiteCheckedAt, null);
+
+  const deduped = projectV2Checkpoint({ checkpoint, dedupe: true });
+  const groupEnriched = deduped.providerPlaceIdGroups.find(g => g.providerPlaceId === 'p-enriched');
+  assert.equal(groupEnriched.permanentlyClosed, false);
+  assert.equal(groupEnriched.temporarilyClosed, false);
+  assert.equal(groupEnriched.isClaimed, true);
+  assert.deepEqual(groupEnriched.allCategories, ['Cafe', 'Roastery']);
+  assert.equal(groupEnriched.cid, 'cid-999');
+  assert.equal(groupEnriched.reservationLink, 'https://book.example');
+  assert.deepEqual(groupEnriched.openHours, { Tue: '10-18' });
+  assert.deepEqual(groupEnriched.webResults, [{ title: 'T', link: 'https://enriched.example' }]);
+  assert.equal(groupEnriched.description, 'Desc');
+  assert.deepEqual(groupEnriched.about, [{ id: 'a1' }]);
+  assert.deepEqual(groupEnriched.servicesProvided, ['Takeout']);
+  assert.equal(groupEnriched.websiteStatus, 'own_website');
+  assert.equal(groupEnriched.websiteEvidenceSource, 'http_verify');
+  assert.equal(groupEnriched.verifiedWebsite, 'https://enriched.example/');
+  assert.equal(groupEnriched.httpStatus, 200);
+  assert.equal(groupEnriched.httpReason, 'ok');
+  assert.equal(groupEnriched.websiteCheckedAt, '2026-12-19T05:00:00.000Z');
+
+  const groupSocial = deduped.providerPlaceIdGroups.find(g => g.providerPlaceId === 'p-social');
+  assert.equal(groupSocial.websiteStatus, 'social_or_directory');
+  assert.equal(groupSocial.websiteEvidenceSource, 'maps_discovery');
+  assert.equal(groupSocial.verifiedWebsite, null);
+  assert.equal(groupSocial.httpStatus, null);
+  assert.equal(groupSocial.httpReason, 'social_or_directory');
+  assert.equal(groupSocial.websiteCheckedAt, null);
+}, [
+  [
+    {
+      id: 'p-enriched',
+      coordinate: { latitude: 0, longitude: 0 },
+      website: 'https://enriched.example',
+      permanentlyClosed: false,
+      temporarilyClosed: false,
+      isClaimed: true,
+    },
+    {
+      id: 'p-social',
+      coordinate: { latitude: 0, longitude: 0 },
+      website: 'https://facebook.com/social',
+    },
+  ],
+  [
+    {
+      id: 'p-enriched',
+      coordinate: { latitude: 0, longitude: 0 },
+      permanentlyClosed: true,
+      openHours: { Tue: '10-18' },
+      allCategories: ['Cafe', 'Roastery'],
+      cid: 'cid-999',
+      reservationLink: 'https://book.example',
+      webResults: [{ title: 'T', link: 'https://enriched.example' }],
+      description: 'Desc',
+      about: [{ id: 'a1' }],
+      servicesProvided: ['Takeout'],
+    },
+  ],
+]));

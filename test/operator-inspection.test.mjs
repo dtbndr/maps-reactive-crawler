@@ -18,6 +18,36 @@ import {
 import * as operator from '../dist/operator.js';
 import { projectV2Checkpoint } from '../dist/operator-v2-projection-internal.js';
 
+const EMPTY_ENRICHMENT = {
+  totalUniquePlaces: 0,
+  ascertainedOwnWebsite: 0,
+  byStatus: {
+    own_website: 0,
+    social_or_directory: 0,
+    broken_or_parked: 0,
+    no_website_found: 0,
+    unverified: 0,
+  },
+};
+const NULL_DETAILS_AND_BASELINE_WEBSITE = {
+  openHours: null,
+  permanentlyClosed: null,
+  temporarilyClosed: null,
+  isClaimed: null,
+  allCategories: null,
+  cid: null,
+  reservationLink: null,
+  webResults: null,
+  description: null,
+  about: null,
+  servicesProvided: null,
+  websiteStatus: 'unverified',
+  websiteEvidenceSource: 'none',
+  verifiedWebsite: null,
+  httpStatus: null,
+  httpReason: null,
+  websiteCheckedAt: null,
+};
 const cli = new URL('../dist/cli.js', import.meta.url);
 const geometry = { seed: { latitude: 0, longitude: 0 }, spacing: 100, area: { type: 'radius', radius: 200 } };
 
@@ -65,6 +95,7 @@ test('read-only status reports the exact document for a stale owner with genuine
       frontier: { queued: ['0,0'], running: [], parked: [], blocked: [], discoveryExhausted: false },
       discoveryGaps: [],
       coverage: { cellCenterEligibility: true, returnedPlacesFiltered: false, exhaustive: false },
+      enrichment: EMPTY_ENRICHMENT,
     });
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
@@ -83,6 +114,7 @@ test('CLI emits successful status and export documents for an existing checkpoin
       frontier: { queued: ['0,0'], running: [], parked: [], blocked: [], discoveryExhausted: false },
       discoveryGaps: [],
       coverage: { cellCenterEligibility: true, returnedPlacesFiltered: false, exhaustive: false },
+      enrichment: EMPTY_ENRICHMENT,
     };
     const expectedExport = {
       version: 2,
@@ -218,6 +250,7 @@ test('status reports every simultaneous v1 condition with the required headline 
       frontier: { queued: ['0,0'], running: [], parked: [], blocked: ['1,0'], discoveryExhausted: false },
       discoveryGaps: [{ id: null, cellKey: '0,0', cause: 'uncertain', scope: 'global', status: 'unresolved' }],
       coverage: { cellCenterEligibility: true, returnedPlacesFiltered: false, exhaustive: false },
+      enrichment: EMPTY_ENRICHMENT,
     });
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
@@ -235,8 +268,8 @@ test('export retains exact bbox-boundary and outside occurrences without filteri
     await operator.start({ checkpoint, fixture: fixturePath, geometry: bbox, limits: { cells: 1, submissions: 1, activeTime: 100 }, onPreflight() {} });
     const document = operator.exportResults({ checkpoint });
     assert.deepEqual(document.verifiedPlaces, [
-      { canonicalKey: 'boundary-key', observations: [{ candidateId: 'boundary', name: null, coordinate: { latitude: 1, longitude: 1 }, address: null, url: null, category: null, rating: null, reviewsCount: null, phoneNumber: null, website: null, classification: 'inside', fieldStatus: { name: 'not_present', coordinate: 'present' }, sourceCell: '0,0', workId: 'work:0,0', attemptId: 'work:0,0:attempt:1', observationId: 'work:0,0:attempt:1:observation:1', occurrence: 1 }] },
-      { canonicalKey: 'outside-key', observations: [{ candidateId: 'outside', name: null, coordinate: { latitude: 1.000001, longitude: 1 }, address: null, url: null, category: null, rating: null, reviewsCount: null, phoneNumber: null, website: null, classification: 'outside', fieldStatus: { name: 'not_present', coordinate: 'present' }, sourceCell: '0,0', workId: 'work:0,0', attemptId: 'work:0,0:attempt:1', observationId: 'work:0,0:attempt:1:observation:2', occurrence: 2 }] },
+      { canonicalKey: 'boundary-key', observations: [{ candidateId: 'boundary', name: null, coordinate: { latitude: 1, longitude: 1 }, address: null, url: null, category: null, rating: null, reviewsCount: null, phoneNumber: null, website: null, ...NULL_DETAILS_AND_BASELINE_WEBSITE, classification: 'inside', fieldStatus: { name: 'not_present', coordinate: 'present' }, sourceCell: '0,0', workId: 'work:0,0', attemptId: 'work:0,0:attempt:1', observationId: 'work:0,0:attempt:1:observation:1', occurrence: 1 }] },
+      { canonicalKey: 'outside-key', observations: [{ candidateId: 'outside', name: null, coordinate: { latitude: 1.000001, longitude: 1 }, address: null, url: null, category: null, rating: null, reviewsCount: null, phoneNumber: null, website: null, ...NULL_DETAILS_AND_BASELINE_WEBSITE, classification: 'outside', fieldStatus: { name: 'not_present', coordinate: 'present' }, sourceCell: '0,0', workId: 'work:0,0', attemptId: 'work:0,0:attempt:1', observationId: 'work:0,0:attempt:1:observation:2', occurrence: 2 }] },
     ]);
     assert.equal(document.status.geometry.area.type, 'bbox');
     assert.equal(document.status.coverage.returnedPlacesFiltered, false);
@@ -264,6 +297,7 @@ test('status reports an exact live-owner interrupted snapshot without recovery m
       frontier: { queued: ['0,0'], running: [], parked: [], blocked: [], discoveryExhausted: false },
       discoveryGaps: [],
       coverage: { cellCenterEligibility: true, returnedPlacesFiltered: false, exhaustive: false },
+      enrichment: EMPTY_ENRICHMENT,
     });
     const readback = new DatabaseSync(checkpoint, { readOnly: true });
     try {
@@ -316,15 +350,15 @@ test('read-only export preserves occurrence provenance and classifies a live-app
     const document = operator.exportResults({ checkpoint });
     assert.deepEqual(document.verifiedPlaces, [
       { canonicalKey: 'canonical', observations: [
-        { candidateId: 'inside-one', name: null, coordinate: { latitude: 0, longitude: 0 }, address: null, url: null, category: null, rating: null, reviewsCount: null, phoneNumber: null, website: null, classification: 'inside', fieldStatus: { name: 'not_present', coordinate: 'present' }, sourceCell: '0,0', workId: 'work:0,0', attemptId: 'work:0,0:attempt:1', observationId: 'work:0,0:attempt:1:observation:2', occurrence: 2 },
-        { candidateId: 'outside', name: null, coordinate: { latitude: 5, longitude: 6 }, address: null, url: null, category: null, rating: null, reviewsCount: null, phoneNumber: null, website: null, classification: 'outside', fieldStatus: { name: 'not_present', coordinate: 'present' }, sourceCell: '0,0', workId: 'work:0,0', attemptId: 'work:0,0:attempt:1', observationId: 'work:0,0:attempt:1:observation:3', occurrence: 3 },
-        { candidateId: 'inside-two', name: null, coordinate: { latitude: 0.0001, longitude: 0.0001 }, address: null, url: null, category: null, rating: null, reviewsCount: null, phoneNumber: null, website: null, classification: 'inside', fieldStatus: { name: 'not_present', coordinate: 'present' }, sourceCell: '0,0', workId: 'work:0,0', attemptId: 'work:0,0:attempt:1', observationId: 'work:0,0:attempt:1:observation:4', occurrence: 4 },
+        { candidateId: 'inside-one', name: null, coordinate: { latitude: 0, longitude: 0 }, address: null, url: null, category: null, rating: null, reviewsCount: null, phoneNumber: null, website: null, ...NULL_DETAILS_AND_BASELINE_WEBSITE, classification: 'inside', fieldStatus: { name: 'not_present', coordinate: 'present' }, sourceCell: '0,0', workId: 'work:0,0', attemptId: 'work:0,0:attempt:1', observationId: 'work:0,0:attempt:1:observation:2', occurrence: 2 },
+        { candidateId: 'outside', name: null, coordinate: { latitude: 5, longitude: 6 }, address: null, url: null, category: null, rating: null, reviewsCount: null, phoneNumber: null, website: null, ...NULL_DETAILS_AND_BASELINE_WEBSITE, classification: 'outside', fieldStatus: { name: 'not_present', coordinate: 'present' }, sourceCell: '0,0', workId: 'work:0,0', attemptId: 'work:0,0:attempt:1', observationId: 'work:0,0:attempt:1:observation:3', occurrence: 3 },
+        { candidateId: 'inside-two', name: null, coordinate: { latitude: 0.0001, longitude: 0.0001 }, address: null, url: null, category: null, rating: null, reviewsCount: null, phoneNumber: null, website: null, ...NULL_DETAILS_AND_BASELINE_WEBSITE, classification: 'inside', fieldStatus: { name: 'not_present', coordinate: 'present' }, sourceCell: '0,0', workId: 'work:0,0', attemptId: 'work:0,0:attempt:1', observationId: 'work:0,0:attempt:1:observation:4', occurrence: 4 },
       ] },
       { canonicalKey: 'other-key', observations: [
-        { candidateId: 'other', name: null, coordinate: { latitude: 0, longitude: 0 }, address: null, url: null, category: null, rating: null, reviewsCount: null, phoneNumber: null, website: null, classification: 'inside', fieldStatus: { name: 'not_present', coordinate: 'present' }, sourceCell: '0,0', workId: 'work:0,0', attemptId: 'work:0,0:attempt:1', observationId: 'work:0,0:attempt:1:observation:5', occurrence: 5 },
+        { candidateId: 'other', name: null, coordinate: { latitude: 0, longitude: 0 }, address: null, url: null, category: null, rating: null, reviewsCount: null, phoneNumber: null, website: null, ...NULL_DETAILS_AND_BASELINE_WEBSITE, classification: 'inside', fieldStatus: { name: 'not_present', coordinate: 'present' }, sourceCell: '0,0', workId: 'work:0,0', attemptId: 'work:0,0:attempt:1', observationId: 'work:0,0:attempt:1:observation:5', occurrence: 5 },
       ] },
     ]);
-    assert.deepEqual(document.unverifiedObservations, [{ candidateId: 'unverified', name: null, coordinate: null, address: null, url: null, category: null, rating: null, reviewsCount: null, phoneNumber: null, website: null, classification: 'unverified', fieldStatus: { name: 'not_present', coordinate: 'not_present' }, sourceCell: '0,0', workId: 'work:0,0', attemptId: 'work:0,0:attempt:1', observationId: 'work:0,0:attempt:1:observation:1', occurrence: 1 }]);
+    assert.deepEqual(document.unverifiedObservations, [{ candidateId: 'unverified', name: null, coordinate: null, address: null, url: null, category: null, rating: null, reviewsCount: null, phoneNumber: null, website: null, ...NULL_DETAILS_AND_BASELINE_WEBSITE, classification: 'unverified', fieldStatus: { name: 'not_present', coordinate: 'not_present' }, sourceCell: '0,0', workId: 'work:0,0', attemptId: 'work:0,0:attempt:1', observationId: 'work:0,0:attempt:1:observation:1', occurrence: 1 }]);
     assert.equal(document.status.state, 'potentially_interrupted');
     assert.deepEqual(document.status.conditions, ['cells', 'recovery_pending', 'submissions']);
     const after = new DatabaseSync(checkpoint, { readOnly: true });
@@ -543,7 +577,7 @@ test('CLI export --format csv --inside-only --dedupe emits RFC 4180 CSV on stdou
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout.endsWith('\n'), true);
   const rows = parseCsv(result.stdout);
-  assert.equal(rows[0].join(','), 'grouping,verifiedIdentity,providerPlaceId,name,latitude,longitude,classification,address,url,category,rating,reviewsCount,phoneNumber,website,observationCount,sourceCells,observationIds');
+  assert.equal(rows[0].join(','), 'grouping,verifiedIdentity,providerPlaceId,name,latitude,longitude,classification,address,url,category,rating,reviewsCount,phoneNumber,website,permanentlyClosed,temporarilyClosed,isClaimed,allCategories,cid,reservationLink,description,servicesProvided,websiteStatus,websiteEvidenceSource,verifiedWebsite,httpStatus,httpReason,websiteCheckedAt,observationCount,sourceCells,observationIds');
   assert.equal(rows.length, 3);
   assert.equal(rows[1][2], 'place:inside-single');
   assert.equal(rows[1][10], '0');
@@ -553,8 +587,8 @@ test('CLI export --format csv --inside-only --dedupe emits RFC 4180 CSV on stdou
   assert.equal(rows[2][2], 'place:shared');
   assert.equal(rows[2][3], 'Cafe "Shared", One');
   assert.equal(rows[2][12], '+1 555-0100');
-  assert.equal(rows[2][14], '2');
-  assert.equal(rows[2][15], '0,0;0,1');
+  assert.equal(rows[2][28], '2');
+  assert.equal(rows[2][29], '0,0;0,1');
 
   const summary = JSON.parse(result.stderr);
   assert.equal(summary.version, 2);

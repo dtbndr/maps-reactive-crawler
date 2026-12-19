@@ -16,8 +16,8 @@ import {
 } from '../dist/index.js';
 import { DurableState } from '../dist/durable-state.js';
 
-const NON_DEDUPED_CSV_HEADER = 'candidateId,name,latitude,longitude,classification,address,url,category,rating,reviewsCount,phoneNumber,website,sourceCell,workId,attemptId,observationId,occurrence,verifiedCanonicalKey';
-const DEDUPED_CSV_HEADER = 'grouping,verifiedIdentity,providerPlaceId,name,latitude,longitude,classification,address,url,category,rating,reviewsCount,phoneNumber,website,observationCount,sourceCells,observationIds';
+const NON_DEDUPED_CSV_HEADER = 'candidateId,name,latitude,longitude,classification,address,url,category,rating,reviewsCount,phoneNumber,website,permanentlyClosed,temporarilyClosed,isClaimed,allCategories,cid,reservationLink,description,servicesProvided,websiteStatus,websiteEvidenceSource,verifiedWebsite,httpStatus,httpReason,websiteCheckedAt,sourceCell,workId,attemptId,observationId,occurrence,verifiedCanonicalKey';
+const DEDUPED_CSV_HEADER = 'grouping,verifiedIdentity,providerPlaceId,name,latitude,longitude,classification,address,url,category,rating,reviewsCount,phoneNumber,website,permanentlyClosed,temporarilyClosed,isClaimed,allCategories,cid,reservationLink,description,servicesProvided,websiteStatus,websiteEvidenceSource,verifiedWebsite,httpStatus,httpReason,websiteCheckedAt,observationCount,sourceCells,observationIds';
 
 function withCheckpoint(fn, cellCandidates = [
   [
@@ -157,19 +157,19 @@ test('jsonl deduped emits flat ProviderPlaceIdGroup rows omitting nested observa
   ],
 ]));
 
-test('csv non-deduped emits exact 18-column header and flat rows sorted by observationId without comment lines', () => withCheckpoint(({ checkpoint, state }) => {
+test('csv non-deduped emits exact 32-column header and flat rows sorted by observationId without comment lines', () => withCheckpoint(({ checkpoint, state }) => {
   const result = exportResults({ checkpoint, format: 'csv' });
   assert.equal(result.format, 'csv');
   assert.equal(result.content.startsWith('#'), false);
   assert.equal(result.content.endsWith('\n'), true);
   const rows = parseCsv(result.content);
   assert.equal(rows[0].join(','), NON_DEDUPED_CSV_HEADER);
-  assert.equal(rows[0].length, 18);
+  assert.equal(rows[0].length, 32);
   assert.equal(rows.length, 4);
 
   const expectedOrder = [...state.candidates]
     .sort((a, b) => (a.observationId < b.observationId ? -1 : a.observationId > b.observationId ? 1 : 0));
-  assert.deepEqual(rows.slice(1).map(r => r[15]), expectedOrder.map(c => c.observationId));
+  assert.deepEqual(rows.slice(1).map(r => r[29]), expectedOrder.map(c => c.observationId));
 
   // Verify columns for first row (place:a at 0,0 with vk:a)
   const alphaRow = rows.slice(1).find(r => r[0] === 'place:a');
@@ -178,22 +178,22 @@ test('csv non-deduped emits exact 18-column header and flat rows sorted by obser
   assert.equal(alphaRow[2], '0');
   assert.equal(alphaRow[3], '0');
   assert.equal(alphaRow[4], 'inside');
-  assert.equal(alphaRow[12], '0,0');
-  assert.equal(alphaRow[17], 'vk:a');
+  assert.equal(alphaRow[26], '0,0');
+  assert.equal(alphaRow[31], 'vk:a');
 
   // Unverified row has empty verifiedCanonicalKey
   const betaRow = rows.slice(1).find(r => r[0] === 'place:b');
   assert.ok(betaRow);
-  assert.equal(betaRow[17], '');
+  assert.equal(betaRow[31], '');
 }));
 
-test('csv deduped emits exact 17-column header with semicolon-joined provenance and omits verifiedCanonicalKeys', () => withCheckpoint(({ checkpoint }) => {
+test('csv deduped emits exact 31-column header with semicolon-joined provenance and omits verifiedCanonicalKeys', () => withCheckpoint(({ checkpoint }) => {
   const result = exportResults({ checkpoint, format: 'csv', dedupe: true });
   assert.equal(result.format, 'csv');
   assert.equal(result.content.endsWith('\n'), true);
   const rows = parseCsv(result.content);
   assert.equal(rows[0].join(','), DEDUPED_CSV_HEADER);
-  assert.equal(rows[0].length, 17);
+  assert.equal(rows[0].length, 31);
   assert.equal(rows[0].includes('verifiedCanonicalKeys'), false);
   assert.equal(rows.length, 3);
 
@@ -206,9 +206,9 @@ test('csv deduped emits exact 17-column header with semicolon-joined provenance 
   assert.equal(groupA[4], '0');
   assert.equal(groupA[5], '0');
   assert.equal(groupA[6], 'inside');
-  assert.equal(groupA[14], '2');
-  assert.equal(groupA[15], '0,0;0,1');
-  assert.equal(groupA[16].split(';').length, 2);
+  assert.equal(groupA[28], '2');
+  assert.equal(groupA[29], '0,0;0,1');
+  assert.equal(groupA[30].split(';').length, 2);
 }, [
   [
     { id: 'place:a', name: 'Alpha', coordinate: { latitude: 0, longitude: 0 }, verifiedCanonicalKey: 'vk:1' },
@@ -242,8 +242,8 @@ test('insideOnly combined with dedupe filters before grouping for both jsonl and
   assert.equal(csvRows.length, 2);
   assert.equal(csvRows[1][2], 'p-mixed');
   assert.equal(csvRows[1][6], 'inside');
-  assert.equal(csvRows[1][14], '2');
-  assert.equal(csvRows[1][15], '0,0;0,1');
+  assert.equal(csvRows[1][28], '2');
+  assert.equal(csvRows[1][29], '0,0;0,1');
   assert.deepEqual(csv.summary.projection, jsonl.summary.projection);
 }, [
   [
@@ -329,7 +329,7 @@ test('csv applies RFC 4180 quoting with LF endings and no spreadsheet formula ap
   assert.equal(row[3], '-1.087298');
   assert.equal(row[5], 'Line 1\nLine 2\rLine 3');
   assert.equal(row[10], '+1 555-0199');
-  assert.equal(row[12], '0,0');
+  assert.equal(row[26], '0,0');
 }, [[
   {
     id: 'p-quote',
@@ -380,8 +380,10 @@ test('ExportSummary matches exact shape including discoveryGapCount and discover
         conditions: expectedStatus.conditions,
         discoveryGapCount: 2,
         discoveryExhausted: expectedStatus.frontier.discoveryExhausted,
+        enrichment: expectedStatus.enrichment,
       },
     });
+    assert.equal(Object.hasOwn(result.summary.status, 'detailGapCount'), false);
   }
 }));
 
@@ -403,3 +405,119 @@ test('formatted exports preserve read-only checkpoint invariant and fail closed 
   assert.throws(() => exportResults({ checkpoint, format: 'csv' }), /Corrupt traversal checkpoint/);
   assert.deepEqual(readFileSync(checkpoint), damaged);
 }));
+
+test('jsonl emits all 11 discovery detail + 6 website fields while csv emits flat scalar columns with RFC 4180 escaping', () => withCheckpoint(({ checkpoint }) => {
+  const enrichHandle = DurableState.openForEnrichment(checkpoint);
+  try {
+    enrichHandle.upsertPlaceEnrichment({
+      providerPlaceId: 'p-rich',
+      websiteStatus: 'own_website',
+      websiteEvidenceSource: 'http_verify',
+      candidateUrl: 'https://rich.example',
+      verifiedWebsite: 'https://rich.example/path?a=1,2&b="q"',
+      httpStatus: 200,
+      httpReason: 'ok',
+      pageTitle: 'Rich',
+      note: null,
+      checkedAt: '2026-12-19T01:02:03.000Z',
+    });
+    enrichHandle.releaseOwner();
+  } finally {
+    enrichHandle.close();
+  }
+
+  for (const dedupe of [false, true]) {
+    const jsonl = exportResults({ checkpoint, format: 'jsonl', dedupe });
+    const jsonlRows = jsonl.content.slice(0, -1).split('\n').map(line => JSON.parse(line));
+    const rich = jsonlRows.find(r => (dedupe ? r.providerPlaceId : r.candidateId) === 'p-rich');
+    const objServices = jsonlRows.find(r => (dedupe ? r.providerPlaceId : r.candidateId) === 'p-obj-services');
+    assert.ok(rich);
+    assert.ok(objServices);
+
+    // Nested fields present in JSONL
+    assert.deepEqual(rich.openHours, { Monday: '09:00-17:00' });
+    assert.deepEqual(rich.about, [{ id: 'wifi', name: 'Free Wi-Fi' }]);
+    assert.deepEqual(rich.webResults, [{ title: 'Rich', link: 'https://rich.example', domain: 'rich.example' }]);
+    assert.equal(rich.permanentlyClosed, false);
+    assert.equal(rich.temporarilyClosed, false);
+    assert.equal(rich.isClaimed, true);
+    assert.deepEqual(rich.allCategories, ['Coffee shop', 'Bakery, Artisan']);
+    assert.equal(rich.cid, '1234567890');
+    assert.equal(rich.reservationLink, 'https://reserve.example/rich');
+    assert.equal(rich.description, 'Best "espresso",\nfresh daily');
+    assert.deepEqual(rich.servicesProvided, ['Dine-in', 'Takeout']);
+    assert.equal(rich.websiteStatus, 'own_website');
+    assert.equal(rich.websiteEvidenceSource, 'http_verify');
+    assert.equal(rich.verifiedWebsite, 'https://rich.example/path?a=1,2&b="q"');
+    assert.equal(rich.httpStatus, 200);
+    assert.equal(rich.httpReason, 'ok');
+    assert.equal(rich.websiteCheckedAt, '2026-12-19T01:02:03.000Z');
+
+    // Baseline unenriched social website on p-obj-services
+    assert.equal(objServices.websiteStatus, 'social_or_directory');
+    assert.equal(objServices.websiteEvidenceSource, 'maps_discovery');
+    assert.equal(objServices.verifiedWebsite, null);
+    assert.equal(objServices.httpStatus, null);
+    assert.equal(objServices.httpReason, 'social_or_directory');
+    assert.equal(objServices.websiteCheckedAt, null);
+
+    // CSV omits nested fields and escapes scalar columns
+    const csv = exportResults({ checkpoint, format: 'csv', dedupe });
+    const rows = parseCsv(csv.content);
+    const header = rows[0];
+    assert.equal(header.includes('openHours'), false);
+    assert.equal(header.includes('about'), false);
+    assert.equal(header.includes('webResults'), false);
+
+    const col = name => header.indexOf(name);
+    const csvRich = rows.slice(1).find(r => r[dedupe ? 2 : 0] === 'p-rich');
+    const csvObj = rows.slice(1).find(r => r[dedupe ? 2 : 0] === 'p-obj-services');
+    assert.equal(csvRich[col('permanentlyClosed')], 'false');
+    assert.equal(csvRich[col('temporarilyClosed')], 'false');
+    assert.equal(csvRich[col('isClaimed')], 'true');
+    assert.equal(csvRich[col('allCategories')], 'Coffee shop;Bakery, Artisan');
+    assert.equal(csvRich[col('cid')], '1234567890');
+    assert.equal(csvRich[col('reservationLink')], 'https://reserve.example/rich');
+    assert.equal(csvRich[col('description')], 'Best "espresso",\nfresh daily');
+    assert.equal(csvRich[col('servicesProvided')], 'Dine-in;Takeout');
+    assert.equal(csvRich[col('websiteStatus')], 'own_website');
+    assert.equal(csvRich[col('websiteEvidenceSource')], 'http_verify');
+    assert.equal(csvRich[col('verifiedWebsite')], 'https://rich.example/path?a=1,2&b="q"');
+    assert.equal(csvRich[col('httpStatus')], '200');
+    assert.equal(csvRich[col('httpReason')], 'ok');
+    assert.equal(csvRich[col('websiteCheckedAt')], '2026-12-19T01:02:03.000Z');
+
+    assert.equal(csvObj[col('servicesProvided')], JSON.stringify([{ name: 'Delivery', available: true }]));
+    assert.equal(csvObj[col('websiteStatus')], 'social_or_directory');
+    assert.equal(csvObj[col('websiteEvidenceSource')], 'maps_discovery');
+    assert.equal(csvObj[col('verifiedWebsite')], '');
+    assert.equal(csvObj[col('httpStatus')], '');
+    assert.equal(csvObj[col('httpReason')], 'social_or_directory');
+    assert.equal(csvObj[col('websiteCheckedAt')], '');
+  }
+}, [[
+  {
+    id: 'p-rich',
+    name: 'Rich Cafe',
+    coordinate: { latitude: 0, longitude: 0 },
+    website: 'https://rich.example',
+    openHours: { Monday: '09:00-17:00' },
+    permanentlyClosed: false,
+    temporarilyClosed: false,
+    isClaimed: true,
+    allCategories: ['Coffee shop', 'Bakery, Artisan'],
+    cid: '1234567890',
+    reservationLink: 'https://reserve.example/rich',
+    webResults: [{ title: 'Rich', link: 'https://rich.example', domain: 'rich.example' }],
+    description: 'Best "espresso",\nfresh daily',
+    about: [{ id: 'wifi', name: 'Free Wi-Fi' }],
+    servicesProvided: ['Dine-in', 'Takeout'],
+  },
+  {
+    id: 'p-obj-services',
+    name: 'Obj Services',
+    coordinate: { latitude: 0, longitude: 0 },
+    website: 'https://instagram.com/obj',
+    servicesProvided: [{ name: 'Delivery', available: true }],
+  },
+]]));

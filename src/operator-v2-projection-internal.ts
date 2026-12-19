@@ -1,7 +1,13 @@
-import { readOnlyCheckpointSnapshot } from './durable-state.js';
+import {
+  readOnlyCheckpointSnapshot,
+  type PlaceEnrichmentRecord,
+  type WebsiteEvidenceSource,
+  type WebsiteStatus,
+} from './durable-state.js';
 import type { Coordinate } from './index.js';
 import { projectOperatorStatus, type OperatorStatus } from './operator-status.js';
-import type { CandidateObservation } from './traversal.js';
+import type { CandidateObservation, WebResult } from './traversal.js';
+import { classifyBaselineWebsite } from './website-taxonomy.js';
 
 const PROVIDER_PLACE_ID_DEDUPE_NOTE = 'Grouped by provider-reported place_id (candidateId); not independently verified canonical identity.' as const;
 
@@ -32,6 +38,23 @@ export type ExportProjection = {
 export type OperatorOccurrence = {
   candidateId: string; name: string | null; coordinate: Coordinate | null;
   address: string | null; url: string | null; category: string | null; rating: number | null; reviewsCount: number | null; phoneNumber: string | null; website: string | null;
+  openHours: Record<string, unknown> | null;
+  permanentlyClosed: boolean | null;
+  temporarilyClosed: boolean | null;
+  isClaimed: boolean | null;
+  allCategories: string[] | null;
+  cid: string | null;
+  reservationLink: string | null;
+  webResults: WebResult[] | null;
+  description: string | null;
+  about: unknown[] | null;
+  servicesProvided: unknown[] | null;
+  websiteStatus: WebsiteStatus;
+  websiteEvidenceSource: WebsiteEvidenceSource;
+  verifiedWebsite: string | null;
+  httpStatus: number | null;
+  httpReason: string | null;
+  websiteCheckedAt: string | null;
   classification: CandidateObservation['classification']; fieldStatus: { name: 'present' | 'not_present'; coordinate: 'present' | 'not_present' };
   sourceCell: string; workId: string; attemptId: string; observationId: string; occurrence: number;
 };
@@ -49,6 +72,23 @@ export type ProviderPlaceIdGroup = {
   reviewsCount: number | null;
   phoneNumber: string | null;
   website: string | null;
+  openHours: Record<string, unknown> | null;
+  permanentlyClosed: boolean | null;
+  temporarilyClosed: boolean | null;
+  isClaimed: boolean | null;
+  allCategories: string[] | null;
+  cid: string | null;
+  reservationLink: string | null;
+  webResults: WebResult[] | null;
+  description: string | null;
+  about: unknown[] | null;
+  servicesProvided: unknown[] | null;
+  websiteStatus: WebsiteStatus;
+  websiteEvidenceSource: WebsiteEvidenceSource;
+  verifiedWebsite: string | null;
+  httpStatus: number | null;
+  httpReason: string | null;
+  websiteCheckedAt: string | null;
   observationCount: number;
   sourceCells: string[];
   observationIds: string[];
@@ -72,6 +112,42 @@ export type OperatorDedupedExport = {
 const lexical = (a: string, b: string): number => a < b ? -1 : a > b ? 1 : 0;
 const firstNonNull = <T>(values: (T | null)[]): T | null => values.find((value): value is T => value !== null) ?? null;
 
+type WebsiteAscertainmentFields = {
+  websiteStatus: WebsiteStatus;
+  websiteEvidenceSource: WebsiteEvidenceSource;
+  verifiedWebsite: string | null;
+  httpStatus: number | null;
+  httpReason: string | null;
+  websiteCheckedAt: string | null;
+};
+
+function resolveWebsiteAscertainment(
+  placeId: string,
+  website: string | null,
+  placeEnrichment: Readonly<Record<string, PlaceEnrichmentRecord>>,
+): WebsiteAscertainmentFields {
+  if (Object.hasOwn(placeEnrichment, placeId)) {
+    const record = placeEnrichment[placeId]!;
+    return {
+      websiteStatus: record.websiteStatus,
+      websiteEvidenceSource: record.websiteEvidenceSource,
+      verifiedWebsite: record.verifiedWebsite,
+      httpStatus: record.httpStatus,
+      httpReason: record.httpReason,
+      websiteCheckedAt: record.checkedAt,
+    };
+  }
+  const baseline = classifyBaselineWebsite(website);
+  return {
+    websiteStatus: baseline.websiteStatus,
+    websiteEvidenceSource: baseline.websiteEvidenceSource,
+    verifiedWebsite: null,
+    httpStatus: null,
+    httpReason: baseline.httpReason,
+    websiteCheckedAt: null,
+  };
+}
+
 export function projectV2Checkpoint(options: { checkpoint: string; insideOnly?: boolean; dedupe: true }): OperatorDedupedExport;
 export function projectV2Checkpoint(options: { checkpoint: string; insideOnly?: boolean; dedupe?: false }): OperatorExport;
 export function projectV2Checkpoint(options: { checkpoint: string; insideOnly?: boolean; dedupe?: boolean }): OperatorExport | OperatorDedupedExport;
@@ -80,7 +156,7 @@ export function projectV2Checkpoint(options: { checkpoint: string; insideOnly?: 
   const dedupe = options.dedupe === true;
   const snapshot = readOnlyCheckpointSnapshot(options.checkpoint);
   const state = snapshot.traversal;
-  const status = projectOperatorStatus(state, { pid: snapshot.ownerPid, alive: snapshot.ownerAlive });
+  const status = projectOperatorStatus(state, { pid: snapshot.ownerPid, alive: snapshot.ownerAlive }, snapshot.placeEnrichment);
   const candidates = [...state.candidates].sort((a, b) => lexical(a.observationId, b.observationId));
   let insideObservations = 0;
   let outsideObservations = 0;
@@ -89,9 +165,23 @@ export function projectV2Checkpoint(options: { checkpoint: string; insideOnly?: 
   for (const candidate of candidates) {
     const attempt = state.attempts.find(item => item.id === candidate.attemptId);
     if (!attempt) throw new Error('Corrupt traversal checkpoint: occurrence attempt is missing');
+    const website = candidate.website ?? null;
+    const websiteFields = resolveWebsiteAscertainment(candidate.id, website, snapshot.placeEnrichment);
     const occurrence: OperatorOccurrence = {
       candidateId: candidate.id, name: candidate.name ?? null, coordinate: candidate.coordinate ?? null,
-      address: candidate.address ?? null, url: candidate.url ?? null, category: candidate.category ?? null, rating: candidate.rating ?? null, reviewsCount: candidate.reviewsCount ?? null, phoneNumber: candidate.phoneNumber ?? null, website: candidate.website ?? null,
+      address: candidate.address ?? null, url: candidate.url ?? null, category: candidate.category ?? null, rating: candidate.rating ?? null, reviewsCount: candidate.reviewsCount ?? null, phoneNumber: candidate.phoneNumber ?? null, website,
+      openHours: candidate.openHours ?? null,
+      permanentlyClosed: candidate.permanentlyClosed ?? null,
+      temporarilyClosed: candidate.temporarilyClosed ?? null,
+      isClaimed: candidate.isClaimed ?? null,
+      allCategories: candidate.allCategories ?? null,
+      cid: candidate.cid ?? null,
+      reservationLink: candidate.reservationLink ?? null,
+      webResults: candidate.webResults ?? null,
+      description: candidate.description ?? null,
+      about: candidate.about ?? null,
+      servicesProvided: candidate.servicesProvided ?? null,
+      ...websiteFields,
       classification: candidate.classification,
       fieldStatus: { name: candidate.name == null ? 'not_present' : 'present', coordinate: candidate.coordinate == null ? 'not_present' : 'present' },
       sourceCell: candidate.sourceCell, workId: attempt.workId, attemptId: candidate.attemptId, observationId: candidate.observationId, occurrence: candidate.occurrence,
@@ -122,6 +212,8 @@ export function projectV2Checkpoint(options: { checkpoint: string; insideOnly?: 
       .map(([providerPlaceId, entries]) => {
         const observations = entries.map(entry => entry.occurrence);
         const firstWithCoordinate = observations.find(item => item.coordinate !== null);
+        const website = firstNonNull(observations.map(item => item.website));
+        const websiteFields = resolveWebsiteAscertainment(providerPlaceId, website, snapshot.placeEnrichment);
         return {
           grouping: 'provider_place_id',
           verifiedIdentity: false,
@@ -135,7 +227,19 @@ export function projectV2Checkpoint(options: { checkpoint: string; insideOnly?: 
           rating: firstNonNull(observations.map(item => item.rating)),
           reviewsCount: firstNonNull(observations.map(item => item.reviewsCount)),
           phoneNumber: firstNonNull(observations.map(item => item.phoneNumber)),
-          website: firstNonNull(observations.map(item => item.website)),
+          website,
+          openHours: firstNonNull(observations.map(item => item.openHours)),
+          permanentlyClosed: firstNonNull(observations.map(item => item.permanentlyClosed)),
+          temporarilyClosed: firstNonNull(observations.map(item => item.temporarilyClosed)),
+          isClaimed: firstNonNull(observations.map(item => item.isClaimed)),
+          allCategories: firstNonNull(observations.map(item => item.allCategories)),
+          cid: firstNonNull(observations.map(item => item.cid)),
+          reservationLink: firstNonNull(observations.map(item => item.reservationLink)),
+          webResults: firstNonNull(observations.map(item => item.webResults)),
+          description: firstNonNull(observations.map(item => item.description)),
+          about: firstNonNull(observations.map(item => item.about)),
+          servicesProvided: firstNonNull(observations.map(item => item.servicesProvided)),
+          ...websiteFields,
           observationCount: observations.length,
           sourceCells: [...new Set(observations.map(item => item.sourceCell))].sort(lexical),
           observationIds: observations.map(item => item.observationId),

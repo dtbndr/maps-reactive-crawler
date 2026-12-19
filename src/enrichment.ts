@@ -428,8 +428,13 @@ export async function enrichCheckpoint(
       countsByStatus[record.websiteStatus] += 1;
     }
 
+    const updatedPlaceEnrichment = handle.readPlaceEnrichment();
     handle.releaseOwner();
-    const status = projectOperatorStatus(traversal, { pid: null, alive: false });
+    const status = projectOperatorStatus(
+      traversal,
+      { pid: null, alive: false },
+      updatedPlaceEnrichment,
+    );
 
     return {
       summary: {

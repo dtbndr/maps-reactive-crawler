@@ -32,6 +32,20 @@ const DEDUPED_CSV_HEADER = [
   'reviewsCount',
   'phoneNumber',
   'website',
+  'permanentlyClosed',
+  'temporarilyClosed',
+  'isClaimed',
+  'allCategories',
+  'cid',
+  'reservationLink',
+  'description',
+  'servicesProvided',
+  'websiteStatus',
+  'websiteEvidenceSource',
+  'verifiedWebsite',
+  'httpStatus',
+  'httpReason',
+  'websiteCheckedAt',
   'observationCount',
   'sourceCells',
   'observationIds',
@@ -284,7 +298,7 @@ test('CLI export --inside-only --dedupe --format csv emits pure RFC 4180 CSV on 
     assert.equal(rows[1][1], 'false');
     assert.equal(rows[1][2], 'place:alpha');
     assert.equal(rows[1][3], 'Cafe "Alpha", Inc.');
-    assert.equal(rows[1][14], '2');
+    assert.equal(rows[1][28], '2');
 
     const summary = JSON.parse(proc.stderr);
     assert.equal(summary.version, 2);

@@ -19,6 +19,13 @@ import { DurableState, validateProviderBinding, type ProviderBinding } from './d
 import { createTraversal } from './traversal.js';
 import { createBrightDataHttpCandidate } from './bright-data-http-candidate.js';
 import { MAX_TIMER_MILLISECONDS, runSyntheticBrightData } from './durable-bright-data-submission.js';
+import {
+  enrichCheckpoint,
+  previewEnrich,
+  type EnrichCheckpointOptions,
+  type EnrichCheckpointResult,
+  type PreviewEnrichOptions,
+} from './enrichment.js';
 import { cancelCheckpoint, exportResults, projectOperatorStatus, resume, start, status, validateOperatorConfig, type ExportFormat, type FormattedExport, type OperatorResumeOptions, type OperatorStartOptions } from './operator.js';
 
 // The documented synchronous scrape acknowledgement can take one minute.
@@ -53,6 +60,8 @@ export type CliLibrary = {
   cancelCheckpoint: (options: { checkpoint: string }) => unknown;
   status: (options: { checkpoint: string }) => unknown;
   exportResults: (options: { checkpoint: string; format?: ExportFormat; insideOnly?: boolean; dedupe?: boolean }) => unknown;
+  previewEnrich?: (options: PreviewEnrichOptions) => unknown;
+  enrichCheckpoint?: (options: EnrichCheckpointOptions) => Promise<EnrichCheckpointResult>;
 };
 
 type StartLocationInput = {
@@ -70,7 +79,8 @@ type ParsedCommand =
   | { command: 'resume'; options: OperatorResumeOptions }
   | { command: 'cancel'; checkpoint: string }
   | { command: 'status'; checkpoint: string }
-  | { command: 'export'; checkpoint: string; format?: ExportFormat; insideOnly?: boolean; dedupe?: boolean };
+  | { command: 'export'; checkpoint: string; format?: ExportFormat; insideOnly?: boolean; dedupe?: boolean }
+  | { command: 'enrich'; checkpoint: string; verifyHttp: true; preview?: boolean; insideOnly?: boolean; maxPlaces?: number; activeMs?: number };
 
 const startOptions = new Set([
   'checkpoint', 'fixture', 'provider', 'lat', 'lon', 'spacing-m', 'radius-m', 'bbox', 'cells', 'submissions', 'active-ms',
@@ -138,16 +148,32 @@ function strictNumber(value: string, flag: string): number {
 
 function parseArgs(args: string[], options: { providerMode?: boolean } = {}): ParsedCommand {
   const [command, ...tokens] = args;
-  if (command !== 'start' && command !== 'resume' && command !== 'cancel' && command !== 'status' && command !== 'export') throw new Error('Expected command: start, resume, cancel, status, or export');
-  const allowed = command === 'start' ? startOptions : command === 'resume' ? resumeOptions : command === 'export' ? new Set(['checkpoint', 'format']) : new Set(['checkpoint']);
-  const exportBooleans = command === 'export' ? new Set(['inside-only', 'dedupe']) : new Set<string>();
+  if (command !== 'start' && command !== 'resume' && command !== 'cancel' && command !== 'status' && command !== 'export' && command !== 'enrich') throw new Error('Expected command: start, resume, cancel, status, export, or enrich');
+  const allowed = command === 'start'
+    ? startOptions
+    : command === 'resume'
+      ? resumeOptions
+      : command === 'export'
+        ? new Set(['checkpoint', 'format'])
+        : command === 'enrich'
+          ? new Set(['checkpoint', 'max-places', 'active-ms'])
+          : new Set(['checkpoint']);
+  const commandBooleans = command === 'export'
+    ? new Set(['inside-only', 'dedupe'])
+    : command === 'enrich'
+      ? new Set(['verify-http', 'preview', 'inside-only'])
+      : new Set<string>();
   const values = new Map<string, string>();
   const booleans = new Set<string>();
   for (let index = 0; index < tokens.length; index++) {
     const token = tokens[index]!;
     if (!token.startsWith('--') || token.length === 2) throw new Error(`Unexpected argument: ${token}`);
     const name = token.slice(2);
-    if (exportBooleans.has(name)) {
+    if (command === 'enrich') {
+      if (name === 'web-search' || name === 'serp-zone') throw new Error(`Option --${name} is not implemented in this version`);
+      if (name === 'confirm') throw new Error('Option --confirm is not supported for local --verify-http enrichment');
+    }
+    if (commandBooleans.has(name)) {
       if (booleans.has(name)) throw new Error(`Duplicate option: ${token}`);
       const next = tokens[index + 1];
       if (next !== undefined && !next.startsWith('--')) throw new Error(`Boolean option ${token} does not take a value: ${next}`);
@@ -172,6 +198,31 @@ function parseArgs(args: string[], options: { providerMode?: boolean } = {}): Pa
   const optionalNumber = (name: string): number | undefined => values.has(name) ? strictNumber(values.get(name)!, name) : undefined;
   const requiredNumber = (name: string): number => strictNumber(required(name), name);
   const checkpoint = required('checkpoint');
+  if (command === 'enrich') {
+    if (!booleans.has('verify-http')) throw new Error('Missing required stage flag: --verify-http');
+    let maxPlaces: number | undefined;
+    if (values.has('max-places')) {
+      const raw = values.get('max-places')!;
+      const parsedMax = /^[1-9]\d*$/.test(raw) ? Number(raw) : NaN;
+      if (!Number.isSafeInteger(parsedMax)) throw new Error('Invalid --max-places: expected a positive integer');
+      maxPlaces = parsedMax;
+    }
+    let activeMs: number | undefined;
+    if (values.has('active-ms')) {
+      const parsedActive = strictNumber(values.get('active-ms')!, 'active-ms');
+      if (parsedActive <= 0) throw new Error('Invalid --active-ms: expected a positive number');
+      activeMs = parsedActive;
+    }
+    return {
+      command,
+      checkpoint,
+      verifyHttp: true,
+      ...(booleans.has('preview') ? { preview: true } : {}),
+      ...(booleans.has('inside-only') ? { insideOnly: true } : {}),
+      ...(maxPlaces !== undefined ? { maxPlaces } : {}),
+      ...(activeMs !== undefined ? { activeMs } : {}),
+    };
+  }
   if (command === 'export') {
     const format = values.get('format');
     if (format !== undefined && format !== 'json' && format !== 'jsonl' && format !== 'csv') throw new Error('Unsupported export format');
@@ -350,7 +401,7 @@ async function providerPreview(args: string[], io: CliIo, injectedLocation?: { r
     const transport = createBrightDataHttpCandidate(key, PROVIDER_REQUEST_MILLISECONDS);
     const outcome = await runSyntheticBrightData(state, transport, { requestMilliseconds: PROVIDER_REQUEST_MILLISECONDS, activeUntil: deadline, observationDeadline: deadline, maxObservations: 20, credential: key, ...(booleans.has('--wait') ? { wait: pollIntervalMs !== undefined ? { pollIntervalMs } : {} } : {}) });
     state.releaseOwner();
-    io.stdout(`${JSON.stringify({ version: 1, command, status: projectOperatorStatus(state.readTraversalSnapshot()), reason: outcome.reason, nextStep: providerNextStep(outcome.reason) })}\n`);
+    io.stdout(`${JSON.stringify({ version: 1, command, status: projectOperatorStatus(state.readTraversalSnapshot(), undefined, state.readPlaceEnrichment()), reason: outcome.reason, nextStep: providerNextStep(outcome.reason) })}\n`);
     return 0;
   } catch {
     throw new Error('Provider execution failed; inspect checkpoint locally with status or export. No automatic resend is safe.');
@@ -441,7 +492,26 @@ export async function runCli(args: string[], library: CliLibrary, io: CliIo, loc
     } else if (parsed.command === 'resume') result = await library.resume(parsed.options);
     else if (parsed.command === 'cancel') result = library.cancelCheckpoint({ checkpoint: parsed.checkpoint });
     else if (parsed.command === 'status') result = library.status({ checkpoint: parsed.checkpoint });
-    else {
+    else if (parsed.command === 'enrich') {
+      const enrichOptions = {
+        checkpoint: parsed.checkpoint,
+        verifyHttp: true as const,
+        ...(parsed.insideOnly ? { insideOnly: true } : {}),
+        ...(parsed.maxPlaces !== undefined ? { maxPlaces: parsed.maxPlaces } : {}),
+        ...(parsed.activeMs !== undefined ? { activeMs: parsed.activeMs } : {}),
+      };
+      if (parsed.preview) {
+        result = (library.previewEnrich ?? previewEnrich)(enrichOptions);
+      } else {
+        const enriched = await (library.enrichCheckpoint ?? enrichCheckpoint)(enrichOptions);
+        result = {
+          version: 1,
+          command: 'enrich',
+          summary: enriched.summary,
+          status: enriched.status,
+        };
+      }
+    } else {
       result = library.exportResults({
         checkpoint: parsed.checkpoint,
         ...(parsed.format ? { format: parsed.format } : {}),
@@ -464,7 +534,7 @@ export async function runCli(args: string[], library: CliLibrary, io: CliIo, loc
 }
 
 if (process.argv[1] && realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1])) {
-  void runCli(process.argv.slice(2), { start, resume, cancelCheckpoint, status, exportResults }, {
+  void runCli(process.argv.slice(2), { start, resume, cancelCheckpoint, status, exportResults, previewEnrich, enrichCheckpoint }, {
     stdout: text => process.stdout.write(text),
     stderr: text => process.stderr.write(text),
   }).then(code => { process.exitCode = code; });

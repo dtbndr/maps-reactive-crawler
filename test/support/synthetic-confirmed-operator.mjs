@@ -29,6 +29,6 @@ export async function runConfirmedSyntheticOperator(command, input, affirm, tran
     if (resume && Object.keys(options.limits ?? {}).length) state.writeTraversal({ ...state.readTraversal(), limits: preview.invocation.limits });
     await runSyntheticBrightData(state, transport, options.bounds);
     state.releaseOwner();
-    return { version: 1, command, status: projectOperatorStatus(state.readTraversalSnapshot()) };
+    return { version: 1, command, status: projectOperatorStatus(state.readTraversalSnapshot(), undefined, state.readPlaceEnrichment()) };
   } finally { state.close(); }
 }

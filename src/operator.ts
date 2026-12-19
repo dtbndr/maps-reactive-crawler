@@ -205,13 +205,17 @@ async function executeOperatorDiscovery(state: DurableState, fixture: ParsedSynt
   }
 }
 
-function response<T extends 'start' | 'resume' | 'cancel'>(command: T, snapshot: import('./traversal.js').TraversalState): { version: 1; command: T; status: OperatorStatus } {
-  return { version: 1, command, status: projectOperatorStatus(snapshot) };
+function response<T extends 'start' | 'resume' | 'cancel'>(
+  command: T,
+  snapshot: import('./traversal.js').TraversalState,
+  placeEnrichment?: Readonly<Record<string, import('./durable-state.js').PlaceEnrichmentRecord>>,
+): { version: 1; command: T; status: OperatorStatus } {
+  return { version: 1, command, status: projectOperatorStatus(snapshot, undefined, placeEnrichment) };
 }
 
 export function status(options: { checkpoint: string }): OperatorStatus {
   const snapshot = readOnlyCheckpointSnapshot(options.checkpoint);
-  return projectOperatorStatus(snapshot.traversal, { pid: snapshot.ownerPid, alive: snapshot.ownerAlive });
+  return projectOperatorStatus(snapshot.traversal, { pid: snapshot.ownerPid, alive: snapshot.ownerAlive }, snapshot.placeEnrichment);
 }
 
 export type ExportFormat = 'json' | 'jsonl' | 'csv';
@@ -254,7 +258,7 @@ export function cancelCheckpoint(options: { checkpoint: string }): { version: 1;
   try {
     acquisition.cancel();
     acquisition.releaseOwner();
-    return response('cancel', acquisition.snapshot());
+    return response('cancel', acquisition.snapshot(), acquisition.readPlaceEnrichment());
   } finally { acquisition.close(); }
 }
 
@@ -301,7 +305,7 @@ export async function runOperatorWithDependencies(command: 'start' | 'resume', o
     const result = await executeOperatorDiscovery(state, fixture, dependencies, options.signal);
     if (result.kind === 'blocked' && result.reason === 'cancelled') state.cancel();
     state.releaseOwner();
-    return response(command, state.readTraversalSnapshot());
+    return response(command, state.readTraversalSnapshot(), state.readPlaceEnrichment());
   } finally { state.close(); }
 }
 

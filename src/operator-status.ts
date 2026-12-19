@@ -1,5 +1,7 @@
+import type { PlaceEnrichmentRecord, WebsiteStatusCounts } from './durable-state.js';
 import type { Geometry } from './index.js';
 import { unresolvedSubmissionBlock, type TraversalLimits, type TraversalState } from './traversal.js';
+import { classifyBaselineWebsite } from './website-taxonomy.js';
 
 export type OperatorEligibility = {
   kind: 'submit' | 'observe-known-id' | 'submission-blocked' | 'parked-only-uncertainty' | 'refuse-unknown-id' | 'refuse-safe-retry' | 'recovery-pending' | 'global-gap' | 'paused' | 'cancelled' | 'submission-cap' | 'active-time-cap' | 'exhausted';
@@ -62,12 +64,21 @@ export type OperatorStatus = {
   frontier: { queued: string[]; running: string[]; parked: string[]; blocked: string[]; discoveryExhausted: boolean };
   discoveryGaps: { id: string | null; cellKey: string; cause: string; scope: 'isolated' | 'global' | null; status: 'unresolved' | 'resolved' | 'skipped' | null }[];
   coverage: { cellCenterEligibility: true; returnedPlacesFiltered: false; exhaustive: false };
+  enrichment: {
+    totalUniquePlaces: number;
+    ascertainedOwnWebsite: number;
+    byStatus: WebsiteStatusCounts;
+  };
 };
 
 const lexical = (a: string, b: string): number => a < b ? -1 : a > b ? 1 : 0;
 const nullableLexical = (a: string | null, b: string | null): number => a === null ? b === null ? 0 : -1 : b === null ? 1 : lexical(a, b);
 
-export function projectOperatorStatus(state: TraversalState, owner: { pid: number | null; alive: boolean } = { pid: null, alive: false }): OperatorStatus {
+export function projectOperatorStatus(
+  state: TraversalState,
+  owner: { pid: number | null; alive: boolean } = { pid: null, alive: false },
+  placeEnrichment: Readonly<Record<string, PlaceEnrichmentRecord>> = {},
+): OperatorStatus {
   const decision = classifyOperatorEligibility(state);
   const staleOwnerWithoutCleanPause = owner.pid !== null && !owner.alive && !state.cleanPauseEvidence;
   const ownerInterrupted = owner.alive || staleOwnerWithoutCleanPause;
@@ -100,6 +111,29 @@ export function projectOperatorStatus(state: TraversalState, owner: { pid: numbe
               : conditions.has('cells') ? 'cells'
                 : discoveryExhausted ? 'discovery_exhausted' : 'ready');
   const outputState = state.recoveryPending || state.activeInterval === true || ownerInterrupted ? 'potentially_interrupted' : state.cancelled ? 'cancelled' : state.paused || (owner.pid !== null && !!state.cleanPauseEvidence) ? 'paused' : 'idle';
+  const sortedCandidates = [...state.candidates].sort((a, b) => lexical(a.observationId, b.observationId));
+  const websiteByPlace = new Map<string, string | null>();
+  for (const candidate of sortedCandidates) {
+    const existing = websiteByPlace.get(candidate.id);
+    if (existing === undefined) {
+      websiteByPlace.set(candidate.id, candidate.website ?? null);
+    } else if (existing === null && candidate.website != null) {
+      websiteByPlace.set(candidate.id, candidate.website);
+    }
+  }
+  const byStatus: WebsiteStatusCounts = {
+    own_website: 0,
+    social_or_directory: 0,
+    broken_or_parked: 0,
+    no_website_found: 0,
+    unverified: 0,
+  };
+  for (const [id, website] of websiteByPlace) {
+    const statusKey = Object.hasOwn(placeEnrichment, id)
+      ? placeEnrichment[id]!.websiteStatus
+      : classifyBaselineWebsite(website).websiteStatus;
+    byStatus[statusKey] += 1;
+  }
   return {
     version: 1, state: outputState, headline, conditions: sortedConditions,
     geometry: {
@@ -115,5 +149,10 @@ export function projectOperatorStatus(state: TraversalState, owner: { pid: numbe
     discoveryGaps: state.gaps.map(gap => ({ id: gap.id ?? null, cellKey: gap.cellKey, cause: gap.cause, scope: gap.scope ?? null, status: gap.status ?? null }))
       .sort((a, b) => lexical(a.cellKey, b.cellKey) || nullableLexical(a.id, b.id) || lexical(a.cause, b.cause) || nullableLexical(a.scope, b.scope) || nullableLexical(a.status, b.status)),
     coverage: { cellCenterEligibility: true, returnedPlacesFiltered: false, exhaustive: false },
+    enrichment: {
+      totalUniquePlaces: websiteByPlace.size,
+      ascertainedOwnWebsite: byStatus.own_website,
+      byStatus,
+    },
   };
 }

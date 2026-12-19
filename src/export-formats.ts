@@ -19,6 +19,7 @@ export type ExportSummary = {
     conditions: string[];
     discoveryGapCount: number;
     discoveryExhausted: boolean;
+    enrichment: OperatorStatus['enrichment'];
   };
 };
 
@@ -30,10 +31,21 @@ export type FormattedExport = {
 
 type FlatObservationRow = OperatorOccurrence & { verifiedCanonicalKey: string | null };
 
-const NON_DEDUPED_CSV_HEADER = 'candidateId,name,latitude,longitude,classification,address,url,category,rating,reviewsCount,phoneNumber,website,sourceCell,workId,attemptId,observationId,occurrence,verifiedCanonicalKey';
-const DEDUPED_CSV_HEADER = 'grouping,verifiedIdentity,providerPlaceId,name,latitude,longitude,classification,address,url,category,rating,reviewsCount,phoneNumber,website,observationCount,sourceCells,observationIds';
+const NON_DEDUPED_CSV_HEADER = 'candidateId,name,latitude,longitude,classification,address,url,category,rating,reviewsCount,phoneNumber,website,permanentlyClosed,temporarilyClosed,isClaimed,allCategories,cid,reservationLink,description,servicesProvided,websiteStatus,websiteEvidenceSource,verifiedWebsite,httpStatus,httpReason,websiteCheckedAt,sourceCell,workId,attemptId,observationId,occurrence,verifiedCanonicalKey';
+const DEDUPED_CSV_HEADER = 'grouping,verifiedIdentity,providerPlaceId,name,latitude,longitude,classification,address,url,category,rating,reviewsCount,phoneNumber,website,permanentlyClosed,temporarilyClosed,isClaimed,allCategories,cid,reservationLink,description,servicesProvided,websiteStatus,websiteEvidenceSource,verifiedWebsite,httpStatus,httpReason,websiteCheckedAt,observationCount,sourceCells,observationIds';
 
 const lexical = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+
+function formatCategoriesCsv(categories: string[] | null): string | null {
+  return categories === null ? null : categories.join(';');
+}
+
+function formatServicesCsv(services: unknown[] | null): string | null {
+  if (services === null) return null;
+  return services.every((item): item is string => typeof item === 'string')
+    ? services.join(';')
+    : JSON.stringify(services);
+}
 
 function csvCell(value: string | number | boolean | null): string {
   if (value === null) return '';
@@ -64,6 +76,7 @@ function buildExportSummary(
       conditions: status.conditions,
       discoveryGapCount,
       discoveryExhausted: status.frontier.discoveryExhausted,
+      enrichment: status.enrichment,
     },
   };
 }
@@ -100,6 +113,20 @@ function formatNonDeduped(format: 'jsonl' | 'csv', exported: OperatorExport): Fo
         row.reviewsCount,
         row.phoneNumber,
         row.website,
+        row.permanentlyClosed,
+        row.temporarilyClosed,
+        row.isClaimed,
+        formatCategoriesCsv(row.allCategories),
+        row.cid,
+        row.reservationLink,
+        row.description,
+        formatServicesCsv(row.servicesProvided),
+        row.websiteStatus,
+        row.websiteEvidenceSource,
+        row.verifiedWebsite,
+        row.httpStatus,
+        row.httpReason,
+        row.websiteCheckedAt,
         row.sourceCell,
         row.workId,
         row.attemptId,
@@ -140,6 +167,20 @@ function formatDeduped(format: 'jsonl' | 'csv', exported: OperatorDedupedExport)
         group.reviewsCount,
         group.phoneNumber,
         group.website,
+        group.permanentlyClosed,
+        group.temporarilyClosed,
+        group.isClaimed,
+        formatCategoriesCsv(group.allCategories),
+        group.cid,
+        group.reservationLink,
+        group.description,
+        formatServicesCsv(group.servicesProvided),
+        group.websiteStatus,
+        group.websiteEvidenceSource,
+        group.verifiedWebsite,
+        group.httpStatus,
+        group.httpReason,
+        group.websiteCheckedAt,
         group.observationCount,
         group.sourceCells.join(';'),
         group.observationIds.join(';'),
