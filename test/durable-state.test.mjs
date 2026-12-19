@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { spawn, spawnSync } from 'node:child_process';
-import { DurableState, readOnlyCheckpointSnapshot, setAfterCreateForTest, setAfterOwnerReadForTest, setAfterTraversalWriteForTest, setBeforePublishForTest } from '../dist/durable-state.js';
+import { DurableState, readOnlyBoundSnapshot, readOnlyCheckpointSnapshot, setAfterCreateForTest, setAfterOwnerReadForTest, setAfterTraversalWriteForTest, setBeforePublishForTest } from '../dist/durable-state.js';
+import { effectiveResumeLimits, providerResumeFingerprint } from '../dist/provider-resume-fingerprint.js';
 import { createTraversal, validateGeometry, admitNextCell, reserveSubmission, dispatchSubmission, observeKnownId, applyDiscoveryResult } from '../dist/index.js';
 import { executeDurableDiscovery, setDurableDiscoveryBoundaryHookForTest } from '../dist/durable-discovery.js';
 
@@ -552,3 +553,445 @@ for (const [label, mutate] of [
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 }
+
+function makePlaceEnrichmentRecord(overrides = {}) {
+  return {
+    providerPlaceId: 'place-1',
+    websiteStatus: 'own_website',
+    websiteEvidenceSource: 'http_verify',
+    candidateUrl: 'https://coffee.example.test',
+    verifiedWebsite: 'https://coffee.example.test/',
+    httpStatus: 200,
+    httpReason: 'OK',
+    pageTitle: 'Coffee Shop',
+    note: 'Verified directly',
+    checkedAt: '2026-12-19T12:00:00.000Z',
+    ...overrides,
+  };
+}
+
+const sampleProviderBinding = {
+  version: 2,
+  mode: 'bright-data',
+  keyword: 'coffee',
+  country: 'US',
+  zoom: 14,
+  limitPerInput: 20,
+};
+
+function getDeadPid() {
+  const child = spawnSync(process.execPath, ['-e', 'process.exit(0)'], { encoding: 'utf8' });
+  assert.equal(child.status, 0);
+  assert.ok(Number.isSafeInteger(child.pid) && child.pid > 0);
+  return child.pid;
+}
+
+test('openForEnrichment round-trips place_enrichment on fixture-bound checkpoint, reads traversal under lock, and releases owner cleanly', () => {
+  const { dir, path } = temp();
+  const identity = 'e'.repeat(64);
+  try {
+    const state = createTraversalWithCandidates([{ id: 'place-1', name: 'Coffee Shop' }]);
+    DurableState.createBound(path, identity, state);
+    const handle = DurableState.openForEnrichment(path);
+    try {
+      assert.equal(readOnlyCheckpointSnapshot(path).ownerPid, process.pid);
+      assert.deepEqual(handle.readTraversal(), state);
+      const first = makePlaceEnrichmentRecord();
+      handle.upsertPlaceEnrichment(first);
+      assert.deepEqual(handle.readPlaceEnrichment(), { 'place-1': first });
+
+      const updated = makePlaceEnrichmentRecord({
+        websiteStatus: 'broken_or_parked',
+        verifiedWebsite: null,
+        httpStatus: 404,
+        httpReason: 'Not Found',
+        pageTitle: null,
+        note: '404 on retry',
+        checkedAt: '2026-12-19T12:05:00.000Z',
+      });
+      handle.upsertPlaceEnrichment(updated);
+      assert.deepEqual(handle.readPlaceEnrichment(), { 'place-1': updated });
+
+      handle.releaseOwner();
+      assert.equal(readOnlyCheckpointSnapshot(path).ownerPid, null);
+    } finally {
+      handle.close();
+    }
+
+    const reopened = DurableState.openForEnrichment(path);
+    try {
+      assert.equal(readOnlyCheckpointSnapshot(path).ownerPid, process.pid);
+      assert.equal(reopened.readPlaceEnrichment()['place-1']?.websiteStatus, 'broken_or_parked');
+    } finally {
+      reopened.close();
+    }
+    assert.equal(readOnlyCheckpointSnapshot(path).ownerPid, null);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('openForEnrichment round-trips place_enrichment on provider-bound checkpoint without requiring binding', () => {
+  const { dir, path } = temp();
+  try {
+    const state = createTraversalWithCandidates([{ id: 'place-p1', name: 'Provider Place' }]);
+    DurableState.createBound(path, sampleProviderBinding, state);
+    const record = makePlaceEnrichmentRecord({
+      providerPlaceId: 'place-p1',
+      websiteStatus: 'social_or_directory',
+      websiteEvidenceSource: 'maps_discovery',
+      candidateUrl: 'https://instagram.com/providerplace',
+      verifiedWebsite: null,
+      httpStatus: null,
+      httpReason: null,
+      pageTitle: null,
+      note: null,
+    });
+    const handle = DurableState.openForEnrichment(path);
+    try {
+      assert.deepEqual(handle.readTraversal(), state);
+      handle.upsertPlaceEnrichment(record);
+      assert.deepEqual(handle.readPlaceEnrichment(), { 'place-p1': record });
+    } finally {
+      handle.close();
+    }
+    assert.equal(readOnlyCheckpointSnapshot(path).ownerPid, null);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('readOnlyCheckpointSnapshot and readOnlyBoundSnapshot atomically include placeEnrichment', () => {
+  const { dir, path } = temp();
+  const identity = 'f'.repeat(64);
+  try {
+    const state = createTraversalWithCandidates([
+      { id: 'place-1', name: 'Place One' },
+      { id: 'place-2', name: 'Place Two' },
+    ]);
+    DurableState.createBound(path, identity, state);
+    const r1 = makePlaceEnrichmentRecord({ providerPlaceId: 'place-1' });
+    const r2 = makePlaceEnrichmentRecord({
+      providerPlaceId: 'place-2',
+      websiteStatus: 'no_website_found',
+      websiteEvidenceSource: 'host_web_search',
+      candidateUrl: null,
+      verifiedWebsite: null,
+      httpStatus: null,
+      httpReason: null,
+      pageTitle: null,
+      note: 'No web presence found',
+    });
+    const handle = DurableState.openForEnrichment(path);
+    try {
+      handle.upsertPlaceEnrichment(r1);
+      handle.upsertPlaceEnrichment(r2);
+    } finally {
+      handle.close();
+    }
+    const ro = readOnlyCheckpointSnapshot(path);
+    assert.deepEqual(ro.placeEnrichment, { 'place-1': r1, 'place-2': r2 });
+    const bound = readOnlyBoundSnapshot(path);
+    assert.deepEqual(bound.placeEnrichment, { 'place-1': r1, 'place-2': r2 });
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('readPlaceEnrichment works on unbound DurableState.open, bound DurableState.openBound, and CancelOnlyAcquisition', () => {
+  const { dir, path: boundPath } = temp();
+  const unboundPath = join(dir, 'unbound.db');
+  const identity = '1'.repeat(64);
+  try {
+    const unbound = DurableState.open(unboundPath);
+    try {
+      const raw = new DatabaseSync(unboundPath);
+      try {
+        const table = raw.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='place_enrichment'").get();
+        assert.equal(table?.name, 'place_enrichment');
+        const rec = makePlaceEnrichmentRecord({ providerPlaceId: 'unbound-place' });
+        raw.prepare('INSERT INTO place_enrichment(provider_place_id, payload) VALUES(?, ?)').run(rec.providerPlaceId, JSON.stringify(rec));
+      } finally {
+        raw.close();
+      }
+      assert.equal(unbound.readPlaceEnrichment()['unbound-place']?.websiteStatus, 'own_website');
+    } finally {
+      unbound.close();
+    }
+
+    const state = createTraversalWithCandidates([{ id: 'place-1', name: 'Place One' }]);
+    DurableState.createBound(boundPath, identity, state);
+    const rec = makePlaceEnrichmentRecord();
+    const enrich = DurableState.openForEnrichment(boundPath);
+    try {
+      enrich.upsertPlaceEnrichment(rec);
+    } finally {
+      enrich.close();
+    }
+
+    const bound = DurableState.openBound(boundPath, identity);
+    try {
+      assert.deepEqual(bound.readPlaceEnrichment(), { 'place-1': rec });
+    } finally {
+      bound.close();
+    }
+
+    const cancelHandle = DurableState.acquireCancelOnly(boundPath);
+    try {
+      assert.deepEqual(cancelHandle.readPlaceEnrichment(), { 'place-1': rec });
+    } finally {
+      cancelHandle.close();
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('bound-checkpoint schema checks fail closed when place_enrichment table is missing', () => {
+  const { dir, path } = temp();
+  const identity = '2'.repeat(64);
+  try {
+    const state = createTraversalWithCandidates([{ id: 'place-1', name: 'Place One' }]);
+    DurableState.createBound(path, identity, state);
+    const raw = new DatabaseSync(path);
+    try {
+      raw.exec('DROP TABLE IF EXISTS place_enrichment');
+    } finally {
+      raw.close();
+    }
+    assert.throws(() => readOnlyBoundSnapshot(path), /missing bound checkpoint schema/i);
+    assert.throws(() => readOnlyCheckpointSnapshot(path), /missing bound checkpoint schema/i);
+    assert.throws(() => DurableState.openBound(path, identity), /missing bound checkpoint schema/i);
+    assert.throws(() => DurableState.acquireCancelOnly(path), /missing bound checkpoint schema/i);
+    assert.throws(() => DurableState.openForEnrichment(path), /missing bound checkpoint schema/i);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('upsertPlaceEnrichment strictly rejects malformed PlaceEnrichmentRecord values', () => {
+  const { dir, path } = temp();
+  const identity = '3'.repeat(64);
+  try {
+    const state = createTraversalWithCandidates([{ id: 'place-1', name: 'Place One' }]);
+    DurableState.createBound(path, identity, state);
+    const handle = DurableState.openForEnrichment(path);
+    try {
+      const malformedCases = [
+        ['null record', null],
+        ['array record', []],
+        ['missing field', (() => { const r = makePlaceEnrichmentRecord(); delete r.note; return r; })()],
+        ['unknown extra key', { ...makePlaceEnrichmentRecord(), extra: 'nope' }],
+        ['empty providerPlaceId', makePlaceEnrichmentRecord({ providerPlaceId: '' })],
+        ['whitespace providerPlaceId', makePlaceEnrichmentRecord({ providerPlaceId: '   ' })],
+        ['prototype-polluting providerPlaceId', makePlaceEnrichmentRecord({ providerPlaceId: '__proto__' })],
+        ['invalid websiteStatus', makePlaceEnrichmentRecord({ websiteStatus: 'unknown_status' })],
+        ['invalid websiteEvidenceSource', makePlaceEnrichmentRecord({ websiteEvidenceSource: 'google_scrape' })],
+        ['empty checkedAt', makePlaceEnrichmentRecord({ checkedAt: '  ' })],
+        ['non-string checkedAt', makePlaceEnrichmentRecord({ checkedAt: 12345 })],
+        ['blank candidateUrl', makePlaceEnrichmentRecord({ candidateUrl: '   ' })],
+        ['undefined candidateUrl', makePlaceEnrichmentRecord({ candidateUrl: undefined })],
+        ['blank verifiedWebsite', makePlaceEnrichmentRecord({ verifiedWebsite: '' })],
+        ['non-string httpReason', makePlaceEnrichmentRecord({ httpReason: 200 })],
+        ['blank pageTitle', makePlaceEnrichmentRecord({ pageTitle: '\t' })],
+        ['blank note', makePlaceEnrichmentRecord({ note: '' })],
+        ['float httpStatus', makePlaceEnrichmentRecord({ httpStatus: 200.5 })],
+        ['string httpStatus', makePlaceEnrichmentRecord({ httpStatus: '200' })],
+        ['negative httpStatus', makePlaceEnrichmentRecord({ httpStatus: -1 })],
+        ['out-of-range low httpStatus', makePlaceEnrichmentRecord({ httpStatus: 99 })],
+        ['out-of-range high httpStatus', makePlaceEnrichmentRecord({ httpStatus: 600 })],
+        ['NaN httpStatus', makePlaceEnrichmentRecord({ httpStatus: Number.NaN })],
+        ['adversarial toJSON', { ...makePlaceEnrichmentRecord(), toJSON() { return { ...makePlaceEnrichmentRecord(), websiteStatus: 'bad' }; } }],
+      ];
+      for (const [label, bad] of malformedCases) {
+        assert.throws(() => handle.upsertPlaceEnrichment(bad), /Corrupt place enrichment record/i, `upsertPlaceEnrichment should reject ${label}`);
+      }
+      assert.deepEqual(handle.readPlaceEnrichment(), {});
+    } finally {
+      handle.close();
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('read paths strictly reject malformed place_enrichment rows and key/payload drift', () => {
+  const { dir, path } = temp();
+  const identity = '4'.repeat(64);
+  try {
+    const state = createTraversalWithCandidates([{ id: 'place-1', name: 'Place One' }]);
+    DurableState.createBound(path, identity, state);
+    const badRows = [
+      ['invalid JSON', 'place-1', '{not-json'],
+      ['invalid websiteStatus', 'place-1', JSON.stringify(makePlaceEnrichmentRecord({ websiteStatus: 'invalid' }))],
+      ['unknown extra key', 'place-1', JSON.stringify({ ...makePlaceEnrichmentRecord(), extra: true })],
+      ['key/payload drift', 'place-other', JSON.stringify(makePlaceEnrichmentRecord({ providerPlaceId: 'place-1' }))],
+    ];
+    for (const [label, key, payload] of badRows) {
+      const raw = new DatabaseSync(path);
+      try {
+        raw.exec('CREATE TABLE IF NOT EXISTS place_enrichment (provider_place_id TEXT PRIMARY KEY, payload TEXT NOT NULL); DELETE FROM place_enrichment');
+        raw.prepare('INSERT INTO place_enrichment(provider_place_id, payload) VALUES(?, ?)').run(key, payload);
+      } finally {
+        raw.close();
+      }
+      assert.throws(() => readOnlyCheckpointSnapshot(path), /Corrupt place enrichment record/i, `readOnlyCheckpointSnapshot should reject ${label}`);
+      assert.throws(() => readOnlyBoundSnapshot(path), /Corrupt place enrichment record/i, `readOnlyBoundSnapshot should reject ${label}`);
+      const bound = DurableState.openBound(path, identity);
+      try {
+        assert.throws(() => bound.readPlaceEnrichment(), /Corrupt place enrichment record/i, `DurableState.readPlaceEnrichment should reject ${label}`);
+      } finally {
+        bound.close();
+      }
+      const cancel = DurableState.acquireCancelOnly(path);
+      try {
+        assert.throws(() => cancel.readPlaceEnrichment(), /Corrupt place enrichment record/i, `CancelOnlyAcquisition.readPlaceEnrichment should reject ${label}`);
+      } finally {
+        cancel.close();
+      }
+      const enrich = DurableState.openForEnrichment(path);
+      try {
+        assert.throws(() => enrich.readPlaceEnrichment(), /Corrupt place enrichment record/i, `EnrichmentAcquisition.readPlaceEnrichment should reject ${label}`);
+      } finally {
+        enrich.close();
+      }
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('openForEnrichment fails closed on missing checkpoint path without creating a 0-byte file', () => {
+  const { dir } = temp();
+  const missingPath = join(dir, 'does-not-exist.db');
+  try {
+    assert.throws(() => DurableState.openForEnrichment(missingPath), /does not exist/i);
+    assert.equal(existsSync(missingPath), false, 'openForEnrichment must not create a file on missing path');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('openForEnrichment fails closed when owner holds a live PID', () => {
+  const { dir, path } = temp();
+  const identity = '5'.repeat(64);
+  try {
+    const state = createTraversalWithCandidates([{ id: 'place-1', name: 'Place One' }]);
+    DurableState.createBound(path, identity, state);
+    const active = DurableState.openBound(path, identity);
+    try {
+      assert.throws(() => DurableState.openForEnrichment(path), /already owned/i);
+      assert.equal(readOnlyCheckpointSnapshot(path).ownerPid, process.pid);
+    } finally {
+      active.close();
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('openForEnrichment fails closed when traversal.activeInterval is true', () => {
+  const { dir, path } = temp();
+  const identity = '6'.repeat(64);
+  try {
+    const state = { ...createTraversalWithCandidates([{ id: 'place-1', name: 'Place One' }]), activeInterval: true };
+    DurableState.createBound(path, identity, state);
+    assert.throws(() => DurableState.openForEnrichment(path), /active.*interval/i);
+    const snap = readOnlyCheckpointSnapshot(path);
+    assert.equal(snap.traversal.activeInterval, true);
+    assert.equal(snap.ownerPid, null);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('openForEnrichment fails closed on stale dead PID without cleanPauseEvidence and preserves crash evidence', () => {
+  const { dir, path } = temp();
+  const identity = '7'.repeat(64);
+  try {
+    const deadPid = getDeadPid();
+    const state = createTraversalWithCandidates([{ id: 'place-1', name: 'Place One' }]);
+    DurableState.createBound(path, identity, state);
+    const raw = new DatabaseSync(path);
+    try {
+      raw.prepare('INSERT INTO owner(id, pid) VALUES(1, ?)').run(deadPid);
+    } finally {
+      raw.close();
+    }
+    const beforeTraversal = new DatabaseSync(path, { readOnly: true });
+    const rawBefore = beforeTraversal.prepare('SELECT payload FROM traversal WHERE id=1').get().payload;
+    beforeTraversal.close();
+
+    assert.throws(() => DurableState.openForEnrichment(path), /crash|recovery|stale/i);
+
+    const snap = readOnlyCheckpointSnapshot(path);
+    assert.equal(snap.ownerPid, deadPid, 'stale dead PID must not be cleared');
+    const afterTraversal = new DatabaseSync(path, { readOnly: true });
+    const rawAfter = afterTraversal.prepare('SELECT payload FROM traversal WHERE id=1').get().payload;
+    afterTraversal.close();
+    assert.equal(rawAfter, rawBefore);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('openForEnrichment allows stale dead PID when cleanPauseEvidence is present without mutating traversal', () => {
+  const { dir, path } = temp();
+  const identity = '8'.repeat(64);
+  try {
+    const deadPid = getDeadPid();
+    const state = {
+      ...createTraversalWithCandidates([{ id: 'place-1', name: 'Place One' }]),
+      paused: true,
+      recoveryPending: false,
+      cleanPauseEvidence: { evidence: 'operator paused cleanly' },
+    };
+    DurableState.createBound(path, identity, state);
+    const raw = new DatabaseSync(path);
+    try {
+      raw.prepare('INSERT INTO owner(id, pid) VALUES(1, ?)').run(deadPid);
+    } finally {
+      raw.close();
+    }
+    const handle = DurableState.openForEnrichment(path);
+    try {
+      handle.upsertPlaceEnrichment(makePlaceEnrichmentRecord());
+    } finally {
+      handle.close();
+    }
+    const snap = readOnlyCheckpointSnapshot(path);
+    assert.equal(snap.ownerPid, null);
+    assert.deepEqual(snap.traversal, state);
+    assert.equal(snap.placeEnrichment['place-1']?.websiteStatus, 'own_website');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('openForEnrichment writes do not mutate traversal JSON or invalidate providerResumeFingerprint', () => {
+  const { dir, path } = temp();
+  try {
+    const state = createTraversalWithCandidates([{ id: 'place-1', name: 'Place One' }]);
+    DurableState.createBound(path, sampleProviderBinding, state);
+    const beforeSnap = readOnlyBoundSnapshot(path);
+    const rawBefore = (() => {
+      const db = new DatabaseSync(path, { readOnly: true });
+      try { return String(db.prepare('SELECT payload FROM traversal WHERE id=1').get().payload); }
+      finally { db.close(); }
+    })();
+    const requested = { cells: 6 };
+    const limits = effectiveResumeLimits(beforeSnap.traversal, requested);
+    const beforeFingerprint = providerResumeFingerprint(
+      beforeSnap.binding,
+      beforeSnap.traversal,
+      beforeSnap.checkpointPayload,
+      beforeSnap.ownerPid,
+      limits,
+    );
+
+    const handle = DurableState.openForEnrichment(path);
+    try {
+      handle.upsertPlaceEnrichment(makePlaceEnrichmentRecord());
+    } finally {
+      handle.close();
+    }
+
+    const afterSnap = readOnlyBoundSnapshot(path);
+    const rawAfter = (() => {
+      const db = new DatabaseSync(path, { readOnly: true });
+      try { return String(db.prepare('SELECT payload FROM traversal WHERE id=1').get().payload); }
+      finally { db.close(); }
+    })();
+    assert.equal(rawAfter, rawBefore);
+    assert.equal(afterSnap.checkpointPayload, beforeSnap.checkpointPayload);
+    assert.equal(afterSnap.ownerPid, null);
+    assert.equal(afterSnap.placeEnrichment['place-1']?.websiteStatus, 'own_website');
+    const afterFingerprint = providerResumeFingerprint(
+      afterSnap.binding,
+      afterSnap.traversal,
+      afterSnap.checkpointPayload,
+      afterSnap.ownerPid,
+      limits,
+    );
+    assert.equal(afterFingerprint, beforeFingerprint);
+
+    const guarded = DurableState.openProviderGuarded(path, sampleProviderBinding, requested, beforeFingerprint);
+    guarded.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

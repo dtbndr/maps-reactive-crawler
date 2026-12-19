@@ -271,7 +271,7 @@ test('cancel-only acquisition has runtime-private writer storage', () => {
     DurableState.createBound(files.checkpoint, operator.parseSyntheticFixture(fixture).identity, createTraversal(geometry, { cells: 1, submissions: 1, activeTime: 100 }));
     const acquisition = DurableState.acquireCancelOnly(files.checkpoint);
     try {
-      assert.deepEqual(Object.getOwnPropertyNames(Object.getPrototypeOf(acquisition)).sort(), ['cancel', 'close', 'constructor', 'releaseOwner', 'snapshot']);
+      assert.deepEqual(Object.getOwnPropertyNames(Object.getPrototypeOf(acquisition)).sort(), ['cancel', 'close', 'constructor', 'readPlaceEnrichment', 'releaseOwner', 'snapshot']);
       assert.deepEqual(Object.getOwnPropertyNames(acquisition), []);
       assert.equal('db' in acquisition, false);
     } finally { acquisition.close(); }

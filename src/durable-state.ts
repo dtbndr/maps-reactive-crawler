@@ -562,16 +562,148 @@ function validateTraversal(value: unknown): asserts value is TraversalState {
   validateCandidatesAndGraph(s);
 }
 
+export type WebsiteStatus =
+  | 'own_website'
+  | 'social_or_directory'
+  | 'broken_or_parked'
+  | 'no_website_found'
+  | 'unverified';
+
+export type WebsiteEvidenceSource =
+  | 'none'
+  | 'maps_discovery'
+  | 'http_verify'
+  | 'host_web_search'
+  | 'bright_data_serp';
+
+export type WebsiteStatusCounts = {
+  own_website: number;
+  social_or_directory: number;
+  broken_or_parked: number;
+  no_website_found: number;
+  unverified: number;
+};
+
+export type PlaceEnrichmentRecord = {
+  providerPlaceId: string;
+  websiteStatus: WebsiteStatus;
+  websiteEvidenceSource: WebsiteEvidenceSource;
+  candidateUrl: string | null;
+  verifiedWebsite: string | null;
+  httpStatus: number | null;
+  httpReason: string | null;
+  pageTitle: string | null;
+  note: string | null;
+  checkedAt: string;
+};
+
+const WEBSITE_STATUSES = new Set<string>([
+  'own_website',
+  'social_or_directory',
+  'broken_or_parked',
+  'no_website_found',
+  'unverified',
+]);
+const WEBSITE_EVIDENCE_SOURCES = new Set<string>([
+  'none',
+  'maps_discovery',
+  'http_verify',
+  'host_web_search',
+  'bright_data_serp',
+]);
+const PLACE_ENRICHMENT_KEYS = new Set<string>([
+  'providerPlaceId',
+  'websiteStatus',
+  'websiteEvidenceSource',
+  'candidateUrl',
+  'verifiedWebsite',
+  'httpStatus',
+  'httpReason',
+  'pageTitle',
+  'note',
+  'checkedAt',
+]);
+const PLACE_ENRICHMENT_NULLABLE_STRING_KEYS = [
+  'candidateUrl',
+  'verifiedWebsite',
+  'httpReason',
+  'pageTitle',
+  'note',
+] as const;
+
+function corruptPlaceEnrichment(): never {
+  throw new Error('Corrupt place enrichment record');
+}
+
+function validatePlaceEnrichmentRecord(value: unknown): asserts value is PlaceEnrichmentRecord {
+  if (!isPlainObject(value) || Object.getOwnPropertySymbols(value).length > 0) {
+    corruptPlaceEnrichment();
+  }
+  const keys = Object.getOwnPropertyNames(value);
+  if (keys.length !== PLACE_ENRICHMENT_KEYS.size || !keys.every(key => PLACE_ENRICHMENT_KEYS.has(key))) {
+    corruptPlaceEnrichment();
+  }
+  if (
+    !isNonEmptyTrimmedString(value.providerPlaceId) ||
+    PROTOTYPE_POLLUTING_KEYS.has(value.providerPlaceId as string) ||
+    typeof value.websiteStatus !== 'string' ||
+    !WEBSITE_STATUSES.has(value.websiteStatus) ||
+    typeof value.websiteEvidenceSource !== 'string' ||
+    !WEBSITE_EVIDENCE_SOURCES.has(value.websiteEvidenceSource) ||
+    !isNonEmptyTrimmedString(value.checkedAt)
+  ) {
+    corruptPlaceEnrichment();
+  }
+  for (const key of PLACE_ENRICHMENT_NULLABLE_STRING_KEYS) {
+    if (value[key] !== null && !isNonEmptyTrimmedString(value[key])) {
+      corruptPlaceEnrichment();
+    }
+  }
+  if (
+    value.httpStatus !== null &&
+    (!Number.isSafeInteger(value.httpStatus) ||
+      (value.httpStatus as number) < 100 ||
+      (value.httpStatus as number) > 599)
+  ) {
+    corruptPlaceEnrichment();
+  }
+}
+
+function readPlaceEnrichmentRows(db: DatabaseSync): Record<string, PlaceEnrichmentRecord> {
+  const rows = db
+    .prepare('SELECT provider_place_id, payload FROM place_enrichment ORDER BY provider_place_id ASC')
+    .all();
+  const records: Record<string, PlaceEnrichmentRecord> = {};
+  for (const row of rows as Array<{ provider_place_id: unknown; payload: unknown }>) {
+    if (typeof row.provider_place_id !== 'string' || typeof row.payload !== 'string') {
+      corruptPlaceEnrichment();
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(row.payload);
+    } catch {
+      corruptPlaceEnrichment();
+    }
+    validatePlaceEnrichmentRecord(parsed);
+    if (row.provider_place_id !== parsed.providerPlaceId) {
+      corruptPlaceEnrichment();
+    }
+    records[parsed.providerPlaceId] = parsed;
+  }
+  return records;
+}
+
 /** Durable checkpoint foundation; this does not implement restartable discovery. */
 export type ReadOnlyCheckpointSnapshot = {
   traversal: TraversalState;
+  placeEnrichment: Record<string, PlaceEnrichmentRecord>;
   ownerPid: number | null;
   ownerAlive: boolean;
 };
 
 export function readOnlyCheckpointSnapshot(path: string): ReadOnlyCheckpointSnapshot {
-  const { traversal, ownerPid, ownerAlive } = readOnlyBoundSnapshot(path);
-  return { traversal, ownerPid, ownerAlive };
+  const { traversal, placeEnrichment, ownerPid, ownerAlive } = readOnlyBoundSnapshot(path);
+  return { traversal, placeEnrichment, ownerPid, ownerAlive };
 }
 
 /** A single SQLite read transaction captures all checkpoint rows for later revalidation. */
@@ -591,7 +723,8 @@ export function readOnlyBoundSnapshot(
       !tables.has('checkpoint') ||
       !tables.has('owner') ||
       !tables.has('operator_binding') ||
-      !tables.has('traversal')
+      !tables.has('traversal') ||
+      !tables.has('place_enrichment')
     ) {
       throw new Error('Corrupt state: missing bound checkpoint schema');
     }
@@ -610,6 +743,7 @@ export function readOnlyBoundSnapshot(
     if (traversal.timeUnit !== 'milliseconds') {
       throw new Error('Durable traversal time unit is unmarked; explicit migration required');
     }
+    const placeEnrichment = readPlaceEnrichmentRows(db);
     const owner = db.prepare('SELECT pid FROM owner WHERE id=1').get();
     const ownerPid = owner ? Number(owner.pid) : null;
     if (ownerPid !== null && (!Number.isSafeInteger(ownerPid) || ownerPid < 1 || ownerPid > 2147483647)) {
@@ -619,6 +753,7 @@ export function readOnlyBoundSnapshot(
     db.exec('COMMIT');
     return {
       traversal,
+      placeEnrichment,
       ownerPid,
       ownerAlive,
       binding: parsedBinding,
@@ -684,7 +819,8 @@ export class DurableState {
             ' CREATE TABLE checkpoint (id INTEGER PRIMARY KEY CHECK(id=1), version INTEGER NOT NULL, payload TEXT NOT NULL);' +
             ' CREATE TABLE owner (id INTEGER PRIMARY KEY CHECK(id=1), pid INTEGER NOT NULL);' +
             ' CREATE TABLE operator_binding (id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL);' +
-            ' CREATE TABLE traversal (id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL);',
+            ' CREATE TABLE traversal (id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL);' +
+            ' CREATE TABLE place_enrichment (provider_place_id TEXT PRIMARY KEY, payload TEXT NOT NULL);',
         );
         staged
           .prepare('INSERT INTO checkpoint VALUES(1,1,?)')
@@ -729,7 +865,8 @@ export class DurableState {
         !tables.has('checkpoint') ||
         !tables.has('owner') ||
         !tables.has('operator_binding') ||
-        !tables.has('traversal')
+        !tables.has('traversal') ||
+        !tables.has('place_enrichment')
       ) {
         throw new Error('Corrupt state: missing bound checkpoint schema');
       }
@@ -825,7 +962,8 @@ export class DurableState {
         !tables.has('checkpoint') ||
         !tables.has('owner') ||
         !tables.has('operator_binding') ||
-        !tables.has('traversal')
+        !tables.has('traversal') ||
+        !tables.has('place_enrichment')
       ) {
         throw new Error('Corrupt state: missing bound checkpoint schema');
       }
@@ -956,6 +1094,7 @@ export class DurableState {
       db.exec(
         'PRAGMA journal_mode=WAL;' +
           ' CREATE TABLE IF NOT EXISTS traversal (id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL);' +
+          ' CREATE TABLE IF NOT EXISTS place_enrichment (provider_place_id TEXT PRIMARY KEY, payload TEXT NOT NULL);' +
           ' BEGIN IMMEDIATE',
       );
       const tables = db
@@ -1149,6 +1288,93 @@ export class DurableState {
     }
   }
 
+  static openForEnrichment(path: string): EnrichmentAcquisition {
+    try {
+      closeSync(openSync(path, 'r'));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        throw new Error('Checkpoint does not exist');
+      }
+      throw error;
+    }
+    const db = new DatabaseSync(path);
+    try {
+      db.exec('BEGIN IMMEDIATE');
+      const tables = new Set(
+        db
+          .prepare("SELECT name FROM sqlite_master WHERE type='table'")
+          .all()
+          .map((row: any) => row.name),
+      );
+      if (
+        !tables.has('checkpoint') ||
+        !tables.has('owner') ||
+        !tables.has('operator_binding') ||
+        !tables.has('traversal') ||
+        !tables.has('place_enrichment')
+      ) {
+        throw new Error('Corrupt state: missing bound checkpoint schema');
+      }
+      const checkpoint = db.prepare('SELECT version, payload FROM checkpoint WHERE id=1').get();
+      if (!checkpoint || checkpoint.version !== 1) {
+        throw new Error('Unsupported or missing checkpoint schema version');
+      }
+      validate(JSON.parse(String(checkpoint.payload)));
+      const binding = db.prepare('SELECT payload FROM operator_binding WHERE id=1').get();
+      if (!binding) throw new Error('Corrupt state: missing operator binding');
+      storedBinding(binding.payload);
+      const traversalRow = db.prepare('SELECT payload FROM traversal WHERE id=1').get();
+      if (!traversalRow) throw new Error('Corrupt state: missing traversal');
+      const traversal = JSON.parse(String(traversalRow.payload));
+      validateTraversal(traversal);
+      if (traversal.timeUnit !== 'milliseconds') {
+        throw new Error('Durable traversal time unit is unmarked; explicit migration required');
+      }
+      const owner = db.prepare('SELECT pid FROM owner WHERE id=1').get();
+      afterOwnerReadForTest?.();
+      if (owner) {
+        const pid = owner.pid;
+        if (typeof pid !== 'number' || !Number.isSafeInteger(pid) || pid < 1 || pid > 2147483647) {
+          throw new Error('Corrupt state: invalid owner PID');
+        }
+        if (isAlive(pid)) throw new Error('Database is already owned');
+        if (!traversal.cleanPauseEvidence) {
+          throw new Error('Checkpoint has unresolved crash recovery; cannot open for enrichment');
+        }
+      }
+      if (traversal.activeInterval === true) {
+        throw new Error('Checkpoint has an active discovery interval; cannot open for enrichment');
+      }
+      db.prepare('INSERT OR REPLACE INTO owner(id,pid) VALUES(1,?)').run(process.pid);
+      db.exec('COMMIT');
+      return new EnrichmentAcquisition(db);
+    } catch (error) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        /* Preserve acquisition failure. */
+      }
+      try {
+        db.close();
+      } catch {
+        /* Preserve acquisition failure. */
+      }
+      throw error;
+    }
+  }
+
+  readPlaceEnrichment(): Record<string, PlaceEnrichmentRecord> {
+    this.db.exec('BEGIN');
+    try {
+      const records = readPlaceEnrichmentRows(this.db);
+      this.db.exec('COMMIT');
+      return records;
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
   releaseOwner(): void {
     if (this.#ownerReleased) return;
     this.db.exec('BEGIN IMMEDIATE');
@@ -1207,6 +1433,18 @@ export class CancelOnlyAcquisition {
     }
   }
 
+  readPlaceEnrichment(): Record<string, PlaceEnrichmentRecord> {
+    this.#db.exec('BEGIN');
+    try {
+      const records = readPlaceEnrichmentRows(this.#db);
+      this.#db.exec('COMMIT');
+      return records;
+    } catch (error) {
+      this.#db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
   releaseOwner(): void {
     if (this.#ownerReleased) return;
     this.#db.exec('BEGIN IMMEDIATE');
@@ -1233,6 +1471,99 @@ export class CancelOnlyAcquisition {
       this.#db.prepare('UPDATE traversal SET payload=? WHERE id=1').run(JSON.stringify(next));
       this.#db.exec('COMMIT');
       return next;
+    } catch (error) {
+      this.#db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  close(): void {
+    let failure: unknown;
+    try {
+      this.releaseOwner();
+    } catch (error) {
+      failure = error;
+    }
+    try {
+      this.#db.close();
+    } catch (error) {
+      failure ??= error;
+    }
+    if (failure !== undefined) throw failure;
+  }
+}
+
+export class EnrichmentAcquisition {
+  #db: DatabaseSync;
+  #ownerReleased = false;
+
+  constructor(db: DatabaseSync) {
+    this.#db = db;
+  }
+
+  readTraversal(): TraversalState {
+    this.#db.exec('BEGIN');
+    try {
+      const row = this.#db.prepare('SELECT payload FROM traversal WHERE id=1').get();
+      if (!row) throw new Error('Corrupt state: missing traversal');
+      const state = JSON.parse(String(row.payload));
+      validateTraversal(state);
+      if (state.timeUnit !== 'milliseconds') {
+        throw new Error('Durable traversal time unit is unmarked; explicit migration required');
+      }
+      this.#db.exec('COMMIT');
+      return state;
+    } catch (error) {
+      this.#db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  readPlaceEnrichment(): Record<string, PlaceEnrichmentRecord> {
+    this.#db.exec('BEGIN');
+    try {
+      const records = readPlaceEnrichmentRows(this.#db);
+      this.#db.exec('COMMIT');
+      return records;
+    } catch (error) {
+      this.#db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  upsertPlaceEnrichment(record: PlaceEnrichmentRecord): void {
+    if (this.#ownerReleased) throw new Error('Writer ownership has been released');
+    validatePlaceEnrichmentRecord(record);
+    const payload = JSON.stringify(record);
+    let serialized: unknown;
+    try {
+      serialized = JSON.parse(payload);
+    } catch {
+      corruptPlaceEnrichment();
+    }
+    validatePlaceEnrichmentRecord(serialized);
+    this.#db.exec('BEGIN IMMEDIATE');
+    try {
+      this.#db
+        .prepare(
+          'INSERT INTO place_enrichment(provider_place_id, payload) VALUES(?, ?) ON CONFLICT(provider_place_id) DO UPDATE SET payload=excluded.payload',
+        )
+        .run(serialized.providerPlaceId, payload);
+      this.#db.exec('COMMIT');
+    } catch (error) {
+      this.#db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  releaseOwner(): void {
+    if (this.#ownerReleased) return;
+    this.#db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = this.#db.prepare('DELETE FROM owner WHERE id=1 AND pid=?').run(process.pid);
+      if (Number(result.changes) !== 1) throw new Error('Writer ownership was not released');
+      this.#db.exec('COMMIT');
+      this.#ownerReleased = true;
     } catch (error) {
       this.#db.exec('ROLLBACK');
       throw error;
