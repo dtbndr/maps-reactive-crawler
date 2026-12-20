@@ -1,6 +1,6 @@
 # Maps Reactive Crawler
 
-An early-stage, MIT-licensed, operator-run Google Maps spatial crawler (`v0.4.0`) built as a TypeScript library, CLI, Agent Skill, and local `stdio` MCP server with SQLite checkpoints. A crawl starts from one operator-supplied coordinate or resolved location and reactively expands to neighboring cells based on results, within explicit geographic and work limits.
+An early-stage, MIT-licensed, operator-run Google Maps spatial crawler (`v0.5.0`) built as a TypeScript library, CLI, Agent Skill, and local `stdio` MCP server with SQLite checkpoints. A crawl starts from one operator-supplied coordinate or resolved location and reactively expands to neighboring cells based on results, within explicit geographic and work limits.
 
 **Contents**
 
@@ -39,7 +39,7 @@ An early-stage, MIT-licensed, operator-run Google Maps spatial crawler (`v0.4.0`
 
 - Automatic recovery for pre-ID crashes and all ambiguous/paused/blocked interrupted states (intentionally kept strictly fail-closed: `resume.recovery: "blocked"`).
 - Paid `collect_by_url` live detail lookup.
-- Live MCP enrichment chat-app probe and `v0.5.0` release/tag (separately gated; `package.json` currently remains at `v0.4.0`).
+- Live MCP enrichment chat-app probe (separately gated).
 - Complete end-to-end production crawler validation.
 - Synthetic fixture identity tests do **not** establish live-provider identity, retry, billing, lookup, or cancellation contracts.
 
@@ -61,7 +61,7 @@ An early-stage, MIT-licensed, operator-run Google Maps spatial crawler (`v0.4.0`
 ## Installation and setup
 
 > [!NOTE]
-> `v0.4.0` is packaged for local/Git checkout use only (`"private": true` in [package.json](package.json); not published to npm—do not run `npx maps-reactive-crawler`).
+> `v0.5.0` is packaged for local/Git checkout use only (`"private": true` in [package.json](package.json); not published to npm—do not run `npx maps-reactive-crawler`).
 
 Install [mise](https://mise.jdx.dev/) (`mise.toml` pins Node `26.13.1`, `engines.node: ">=26 <27"`), then install and verify:
 
@@ -274,7 +274,7 @@ mise exec -- node dist/cli.js location \
 
 ## Website enrichment (`enrich`)
 
-`enrich --checkpoint PATH` ascertains and verifies business websites for discovered places stored in a local SQLite checkpoint using a canonical 5-state `websiteStatus` (`own_website`, `social_or_directory`, `broken_or_parked`, `no_website_found`, `unverified`) and `websiteEvidenceSource` (`maps_discovery`, `local_http`, `host_web_search`, `bright_data_serp`).
+`enrich --checkpoint PATH` ascertains and verifies business websites for discovered places stored in a local SQLite checkpoint using a canonical 5-state `websiteStatus` (`own_website`, `social_or_directory`, `broken_or_parked`, `no_website_found`, `unverified`) and `websiteEvidenceSource` (`none`, `maps_discovery`, `http_verify`, `host_web_search`, `bright_data_serp`).
 
 ### Free local HTTP verification (`--verify-http`)
 
@@ -319,7 +319,7 @@ mise exec -- node dist/cli.js enrich \
 
 - **Boundary filtering (`--inside-only` / `insideOnly: true`):** Default export retains all returned places (`returnedPlacesFiltered: false`). `--inside-only` filters rows to `classification === 'inside'` (excluding `outside` and `unverified`), reports `rawObservations`, `insideObservations`, `outsideObservations`, `unverifiedObservations`, and `exportedObservations` in `projection.counts`, and sets `projection.caveats.returnedPlacesFiltered: true`. Raw checkpoint rows and `OperatorStatus` remain unchanged.
 - **Provider place-ID grouping (`--dedupe` / `dedupe: true`):** Groups rows by provider-reported `place_id` (`candidateId`), labeled `mode: "provider_place_id"` with `verifiedIdentity: false` and per-cell provenance (`observationCount`, `sourceCells`, `observationIds`). This is a convenience grouping, not verified canonical identity.
-- **Discovery metadata & curated detail fields:** Missing names and coordinates export as `null` with `not_present` field status. Seven core discovery fields (`address`, `url`, `category`, `rating`, `reviewsCount`, `phoneNumber`, `website`) plus 11 curated discovery detail fields captured free during `discover_by_location` (`openHours`, `permanentlyClosed`, `temporarilyClosed`, `isClaimed`, `allCategories`, `cid`, `reservationLink`, `webResults`, `description`, `about`, `servicesProvided`) are projected as unverified discovery metadata (not a completeness guarantee or rights grant). Flat scalar fields appear as CSV columns, while nested structured fields (`openHours`, `about`, `webResults`) are emitted in JSON and JSONL only.
+- **Discovery metadata & curated detail fields:** Missing names and coordinates export as `null` with `not_present` field status. Seven core discovery fields (`address`, `url`, `category`, `rating`, `reviewsCount`, `phoneNumber`, `website`) plus 11 curated discovery detail fields captured free during `discover_by_location` (`openHours`, `permanentlyClosed`, `temporarilyClosed`, `isClaimed`, `allCategories`, `cid`, `reservationLink`, `webResults`, `description`, `about`, `servicesProvided`) are projected as unverified discovery metadata (not a completeness guarantee or rights grant). Scalar and serialized list fields appear as CSV columns, while nested structured fields (`openHours`, `about`, `webResults`) are emitted in JSON and JSONL only.
 - **Website enrichment fields & summary:** Exported places include canonical website-ascertainment fields (`websiteStatus`, `websiteEvidenceSource`, `verifiedWebsite`, `httpStatus`, `httpReason`, `websiteCheckedAt`). Both `status` (`status.enrichment`) and tabular `export_summary` (`export_summary.status.enrichment`) report per-status enrichment counts.
 - **Provenance & detail state:** Each occurrence retains provenance, and its detail state reflects persisted work (`pending` → `not_attempted`, legacy absent metadata → `unknown`; paid `collect_by_url` detail lookup is not implemented). Discovery gaps can include detail-origin blockers also listed in detail gaps.
 

@@ -118,19 +118,19 @@ test('package.json declares zero runtime dependencies', () => {
   );
 });
 
-test('package.json sets version to 0.4.0 and preserves private: true', () => {
+test('package.json sets version to 0.5.0 and preserves private: true', () => {
   const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
   assert.deepEqual(
     { version: pkg.version, private: pkg.private },
-    { version: '0.4.0', private: true },
+    { version: '0.5.0', private: true },
   );
 });
 
-test('package-lock.json synchronizes root and packages[""] version to 0.4.0', () => {
+test('package-lock.json synchronizes root and packages[""] version to 0.5.0', () => {
   const lock = JSON.parse(readFileSync('package-lock.json', 'utf8'));
   assert.deepEqual(
     { version: lock.version, rootPackageVersion: lock.packages?.['']?.version },
-    { version: '0.4.0', rootPackageVersion: '0.4.0' },
+    { version: '0.5.0', rootPackageVersion: '0.5.0' },
   );
 });
 
