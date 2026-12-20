@@ -1,6 +1,13 @@
 import { MAPS_DATASET } from './bright-data-mapping.js';
 import { runCli as defaultRunCli, type CliIo, type CliLibrary } from './cli.js';
 import { DEFAULT_WAIT_POLL_INTERVAL_MS, MAX_TIMER_MILLISECONDS } from './durable-bright-data-submission.js';
+import {
+  listWebsiteCandidates as defaultListWebsiteCandidates,
+  recordWebsiteEvidence as defaultRecordWebsiteEvidence,
+  type ListWebsiteCandidatesOptions,
+  type RecordWebsiteEvidenceOptions,
+  type WebsiteEvidenceInput,
+} from './enrichment.js';
 import { cancelCheckpoint, exportResults, resume, start, status } from './operator.js';
 
 export type McpToolName =
@@ -11,7 +18,9 @@ export type McpToolName =
   | 'resume_crawl'
   | 'crawl_status'
   | 'cancel_crawl'
-  | 'export_results';
+  | 'export_results'
+  | 'list_website_candidates'
+  | 'record_website_evidence';
 
 export type McpToolAnnotations = {
   readOnlyHint: boolean;
@@ -48,6 +57,8 @@ export type McpToolCallResult = {
 export type McpToolDeps = {
   runCli?: typeof defaultRunCli;
   library?: CliLibrary;
+  listWebsiteCandidates?: typeof defaultListWebsiteCandidates;
+  recordWebsiteEvidence?: typeof defaultRecordWebsiteEvidence;
 };
 
 export class UnknownMcpToolError extends Error {
@@ -270,7 +281,7 @@ const TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
   {
     name: 'crawl_status',
     description:
-      'Read-only inspection of a local SQLite checkpoint status, counters, frontier, and gaps. Uses zero credentials and makes zero network calls. Discovered places and their discovery metadata fields are exportable via export_results.',
+      'Read-only inspection of a local SQLite checkpoint status, counters, frontier, gaps, and website enrichment summary (status.enrichment). Uses zero credentials and makes zero network calls. Discovered places with discovery-detail and website-enrichment fields are exportable via export_results.',
     annotations: {
       readOnlyHint: true,
       destructiveHint: false,
@@ -308,7 +319,7 @@ const TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
   {
     name: 'export_results',
     description:
-      'Read-only export of discovered places from a local SQLite checkpoint in json, jsonl, or csv format with optional insideOnly filtering and unverified provider_place_id dedupe grouping (verifiedIdentity: false). Uses zero credentials and makes zero network calls.',
+      'Read-only export of discovered places from a local SQLite checkpoint in json, jsonl, or csv format with optional insideOnly filtering and unverified provider_place_id dedupe grouping (verifiedIdentity: false). Includes curated discovery-detail fields (openHours, permanentlyClosed, temporarilyClosed, isClaimed, allCategories, cid, reservationLink, webResults, description, about, servicesProvided), website enrichment fields (websiteStatus, websiteEvidenceSource, verifiedWebsite, httpStatus, httpReason, websiteCheckedAt), and export_summary.status.enrichment for jsonl/csv. Uses zero credentials and makes zero network calls.',
     annotations: {
       readOnlyHint: true,
       destructiveHint: false,
@@ -324,6 +335,77 @@ const TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
         format: { type: 'string', enum: ['json', 'jsonl', 'csv'], description: "Output format: 'json' (default), 'jsonl', or 'csv'" },
         insideOnly: { type: 'boolean', description: 'Filter to places classified as inside the crawl area' },
         dedupe: { type: 'boolean', description: 'Group by unverified provider_place_id (verifiedIdentity: false)' },
+      },
+    },
+  },
+  {
+    name: 'list_website_candidates',
+    description:
+      'Read-only listing of unresolved discovered places from a local SQLite checkpoint for host-assisted web search, including suggested search queries. Uses zero credentials, makes zero network calls, and never mutates the checkpoint.',
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['checkpoint'],
+      properties: {
+        checkpoint: { type: 'string', minLength: 1, description: 'Path to local SQLite checkpoint file' },
+        insideOnly: { type: 'boolean', description: 'Filter to places classified as inside the crawl area' },
+        maxPlaces: { type: 'integer', minimum: 1, description: 'Maximum unresolved places to return (>= 1, default 20)' },
+      },
+    },
+  },
+  {
+    name: 'record_website_evidence',
+    description:
+      "Record host-assisted web search website verdicts into a local SQLite checkpoint. For verdict 'candidate_url', url is required and verified via direct local HTTP request by default (verifyHttp: true; set verifyHttp: false to skip network verification). For 'no_website_found' or 'unverified', url must be omitted.",
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true,
+    },
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['checkpoint', 'entries'],
+      properties: {
+        checkpoint: { type: 'string', minLength: 1, description: 'Path to local SQLite checkpoint file' },
+        entries: {
+          type: 'array',
+          minItems: 1,
+          description: 'Non-empty array of host-assisted website evidence verdicts to persist',
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['providerPlaceId', 'verdict'],
+            properties: {
+              providerPlaceId: { type: 'string', minLength: 1, description: 'Provider place_id from list_website_candidates' },
+              verdict: {
+                type: 'string',
+                enum: ['candidate_url', 'no_website_found', 'unverified'],
+                description: "Evidence verdict: 'candidate_url' (requires url), 'no_website_found' (forbids url), or 'unverified' (forbids url)",
+              },
+              url: {
+                type: 'string',
+                minLength: 1,
+                description: "Candidate website URL; required non-empty string when verdict is 'candidate_url', forbidden otherwise",
+              },
+              note: {
+                type: 'string',
+                description: 'Optional short operator or host-search note for this verdict',
+              },
+            },
+          },
+        },
+        verifyHttp: {
+          type: 'boolean',
+          description: 'Verify candidate_url entries via direct local HTTP request (default: true; set false to persist without network requests)',
+        },
       },
     },
   },
@@ -589,6 +671,74 @@ function buildExportArgv(record: Record<string, unknown>): { argv: string[]; for
   return { argv, format };
 }
 
+function buildListWebsiteCandidatesOptions(record: Record<string, unknown>): ListWebsiteCandidatesOptions {
+  const checkpoint = requireNonEmptyString(record, 'checkpoint');
+  const insideOnly = optionalBoolean(record, 'insideOnly');
+  const maxPlaces = optionalSafeInt(record, 'maxPlaces', 1);
+  return {
+    checkpoint,
+    ...(insideOnly !== undefined ? { insideOnly } : {}),
+    ...(maxPlaces !== undefined ? { maxPlaces } : {}),
+  };
+}
+
+function buildRecordWebsiteEvidenceOptions(record: Record<string, unknown>): RecordWebsiteEvidenceOptions {
+  const checkpoint = requireNonEmptyString(record, 'checkpoint');
+  const verifyHttp = optionalBoolean(record, 'verifyHttp');
+  const rawEntries = record.entries;
+  if (!Array.isArray(rawEntries) || rawEntries.length === 0) {
+    throw new ValidationError('Invalid "entries": expected non-empty array');
+  }
+
+  const entries: WebsiteEvidenceInput[] = rawEntries.map((rawEntry, index) => {
+    if (!isPlainRecord(rawEntry)) {
+      throw new ValidationError(`Invalid "entries[${index}]": expected object`);
+    }
+    assertAllowedKeys(rawEntry, ['providerPlaceId', 'verdict', 'url', 'note'], `entries[${index}]`);
+    const providerPlaceId = requireNonEmptyString(rawEntry, 'providerPlaceId');
+    const verdict = rawEntry.verdict;
+    const rawNote = rawEntry.note;
+    if (rawNote !== undefined && typeof rawNote !== 'string') {
+      throw new ValidationError(`Invalid "entries[${index}].note": expected string`);
+    }
+    if (verdict === 'candidate_url') {
+      const url = requireNonEmptyString(rawEntry, 'url');
+      return {
+        providerPlaceId,
+        verdict: 'candidate_url',
+        url,
+        ...(rawNote !== undefined ? { note: rawNote } : {}),
+      };
+    }
+    if (verdict === 'no_website_found' || verdict === 'unverified') {
+      if ('url' in rawEntry && rawEntry.url !== undefined) {
+        throw new ValidationError(`Invalid "entries[${index}].url": forbidden when verdict is "${verdict}"`);
+      }
+      return {
+        providerPlaceId,
+        verdict,
+        ...(rawNote !== undefined ? { note: rawNote } : {}),
+      };
+    }
+    throw new ValidationError(
+      `Invalid "entries[${index}].verdict": expected "candidate_url", "no_website_found", or "unverified"`,
+    );
+  });
+
+  return {
+    checkpoint,
+    entries,
+    ...(verifyHttp !== undefined ? { verifyHttp } : {}),
+  };
+}
+
+function structuredToolSuccess(payload: Record<string, unknown>): McpToolCallResult {
+  return {
+    content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }],
+    structuredContent: payload,
+  };
+}
+
 export async function callMcpTool(
   name: string,
   args: unknown,
@@ -615,6 +765,20 @@ export async function callMcpTool(
       return staticToolError(
         'Explicit operator spend confirmation required (confirm: true). Run preview_resume first, review the indicative cost estimate with the operator, and re-run resume_crawl with confirm: true after approval. No checkpoint was changed or provider called.',
       );
+    }
+
+    if (definition.name === 'list_website_candidates') {
+      const options = buildListWebsiteCandidatesOptions(args);
+      const listFn = deps?.listWebsiteCandidates ?? defaultListWebsiteCandidates;
+      const result = listFn(options);
+      return structuredToolSuccess(result as unknown as Record<string, unknown>);
+    }
+
+    if (definition.name === 'record_website_evidence') {
+      const options = buildRecordWebsiteEvidenceOptions(args);
+      const recordFn = deps?.recordWebsiteEvidence ?? defaultRecordWebsiteEvidence;
+      const result = await recordFn(options);
+      return structuredToolSuccess(result as unknown as Record<string, unknown>);
     }
 
     let argv: string[];

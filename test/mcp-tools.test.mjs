@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -13,8 +13,11 @@ import {
 } from '../dist/index.js';
 import { DurableState } from '../dist/durable-state.js';
 import { MAPS_DATASET } from '../dist/bright-data-mapping.js';
+import { runCli } from '../dist/cli.js';
 import { MAX_TIMER_MILLISECONDS } from '../dist/durable-bright-data-submission.js';
+import { listWebsiteCandidates, recordWebsiteEvidence } from '../dist/enrichment.js';
 import { callMcpTool, listMcpTools, UnknownMcpToolError } from '../dist/mcp-tools.js';
+import { cancelCheckpoint, exportResults, resume, start, status } from '../dist/operator.js';
 
 const EXPECTED_TOOL_NAMES = [
   'lookup_location',
@@ -25,6 +28,8 @@ const EXPECTED_TOOL_NAMES = [
   'crawl_status',
   'cancel_crawl',
   'export_results',
+  'list_website_candidates',
+  'record_website_evidence',
 ];
 
 const PROVIDER_BINDING = {
@@ -105,7 +110,7 @@ function baseStartArgs(checkpoint) {
   };
 }
 
-test('listMcpTools returns all 8 expected tools', () => {
+test('listMcpTools returns all 10 expected tools', () => {
   const tools = listMcpTools();
   assert.deepEqual(
     tools.map(t => t.name),
@@ -113,14 +118,22 @@ test('listMcpTools returns all 8 expected tools', () => {
   );
 });
 
-test('listMcpTools schemas enforce additionalProperties: false (including bbox) and omit top-level oneOf/anyOf', () => {
+function assertNoOneOfAnyOf(node, path) {
+  if (!node || typeof node !== 'object') return;
+  assert.equal('oneOf' in node, false, `${path} must not use oneOf`);
+  assert.equal('anyOf' in node, false, `${path} must not use anyOf`);
+  for (const [key, value] of Object.entries(node)) {
+    assertNoOneOfAnyOf(value, `${path}.${key}`);
+  }
+}
+
+test('listMcpTools schemas enforce additionalProperties: false (including bbox and entries.items) and omit oneOf/anyOf everywhere', () => {
   const tools = listMcpTools();
-  assert.equal(tools.length, 8);
+  assert.equal(tools.length, 10);
   for (const tool of tools) {
     assert.equal(tool.inputSchema.type, 'object', `${tool.name} schema must be object`);
     assert.equal(tool.inputSchema.additionalProperties, false, `${tool.name} must forbid additionalProperties`);
-    assert.equal('oneOf' in tool.inputSchema, false, `${tool.name} must not use top-level oneOf`);
-    assert.equal('anyOf' in tool.inputSchema, false, `${tool.name} must not use top-level anyOf`);
+    assertNoOneOfAnyOf(tool.inputSchema, `${tool.name}.inputSchema`);
   }
   for (const name of ['preview_start', 'start_crawl']) {
     const tool = tools.find(t => t.name === name);
@@ -131,11 +144,18 @@ test('listMcpTools schemas enforce additionalProperties: false (including bbox) 
     assert.equal(tool.inputSchema.required?.includes('radiusMeters') ?? false, false);
     assert.equal(tool.inputSchema.required?.includes('bbox') ?? false, false);
   }
+  const recordTool = tools.find(t => t.name === 'record_website_evidence');
+  assert.ok(recordTool, 'record_website_evidence must exist');
+  assert.equal(
+    recordTool.inputSchema.properties.entries?.items?.additionalProperties,
+    false,
+    'record_website_evidence.entries.items must forbid additionalProperties',
+  );
 });
 
 test('listMcpTools exposes expected MCP annotations and cancel_crawl remote-job warning', () => {
   const tools = listMcpTools();
-  assert.equal(tools.length, 8);
+  assert.equal(tools.length, 10);
   const byName = new Map(tools.map(t => [t.name, t]));
 
   assert.deepEqual(byName.get('lookup_location').annotations, {
@@ -144,7 +164,7 @@ test('listMcpTools exposes expected MCP annotations and cancel_crawl remote-job 
     idempotentHint: true,
     openWorldHint: true,
   });
-  for (const roLocal of ['preview_start', 'preview_resume', 'crawl_status', 'export_results']) {
+  for (const roLocal of ['preview_start', 'preview_resume', 'crawl_status', 'export_results', 'list_website_candidates']) {
     assert.deepEqual(byName.get(roLocal).annotations, {
       readOnlyHint: true,
       destructiveHint: false,
@@ -165,6 +185,12 @@ test('listMcpTools exposes expected MCP annotations and cancel_crawl remote-job 
     destructiveHint: true,
     idempotentHint: true,
     openWorldHint: false,
+  });
+  assert.deepEqual(byName.get('record_website_evidence').annotations, {
+    readOnlyHint: false,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: true,
   });
   assert.match(byName.get('cancel_crawl').description, /remote.*not cancel|does not cancel.*remote|not cancelled/i);
 });
@@ -1036,4 +1062,488 @@ test('start_crawl description documents coordinates-only contract and lookup_loc
   const description = tools.get('start_crawl').description;
   assert.match(description, /lookup_location/);
   assert.match(description, /lat.*lon|coordinates/i);
+});
+
+test('crawl_status preserves its tool name (no get_run_status alias) and documents M8 enrichment summary', () => {
+  const tools = new Map(listMcpTools().map(t => [t.name, t]));
+  assert.ok(tools.has('crawl_status'), 'crawl_status must exist');
+  assert.equal(tools.has('get_run_status'), false, 'get_run_status must not be added');
+  const description = tools.get('crawl_status').description;
+  assert.match(description, /enrichment/i);
+  assert.match(description, /export_results/);
+});
+
+test('export_results description documents M8 discovery-detail fields and website enrichment projections', () => {
+  const tools = new Map(listMcpTools().map(t => [t.name, t]));
+  const description = tools.get('export_results').description;
+  assert.match(description, /websiteStatus|website[- ]enrichment/i);
+  assert.match(description, /discovery[- ]detail|openHours|allCategories/i);
+});
+
+test('list_website_candidates validates arguments and invokes injected McpToolDeps override on valid input', async () => {
+  const calls = [];
+  const stubList = opts => {
+    calls.push(opts);
+    return { totalEligible: 1, returnedCount: 1, candidates: [] };
+  };
+
+  const invalidCases = [
+    {},
+    { checkpoint: '' },
+    { checkpoint: '   ' },
+    { checkpoint: '/tmp/a.db', insideOnly: 'true' },
+    { checkpoint: '/tmp/a.db', maxPlaces: 0 },
+    { checkpoint: '/tmp/a.db', maxPlaces: -1 },
+    { checkpoint: '/tmp/a.db', maxPlaces: 1.5 },
+    { checkpoint: '/tmp/a.db', maxPlaces: '20' },
+    { checkpoint: '/tmp/a.db', unknownField: true },
+  ];
+  for (const args of invalidCases) {
+    const res = await callMcpTool('list_website_candidates', args, { listWebsiteCandidates: stubList });
+    assert.equal(res.isError, true, `expected rejection for ${JSON.stringify(args)}`);
+  }
+  assert.equal(calls.length, 0, 'invalid inputs must never invoke listWebsiteCandidates');
+
+  const valid = await callMcpTool(
+    'list_website_candidates',
+    { checkpoint: '/tmp/a.db', insideOnly: true, maxPlaces: 5 },
+    { listWebsiteCandidates: stubList },
+  );
+  assert.notEqual(valid.isError, true, valid.content[0]?.text);
+  assert.deepEqual(calls, [{ checkpoint: '/tmp/a.db', insideOnly: true, maxPlaces: 5 }]);
+  assert.deepEqual(valid.structuredContent, { totalEligible: 1, returnedCount: 1, candidates: [] });
+  assert.deepEqual(JSON.parse(valid.content[0].text), valid.structuredContent);
+});
+
+test('list_website_candidates runs read-only without credentials, network, or checkpoint writes and matches listWebsiteCandidates parity', async () => {
+  const savedKey = process.env.BRIGHT_DATA_API_KEY;
+  const savedFetch = globalThis.fetch;
+  delete process.env.BRIGHT_DATA_API_KEY;
+  globalThis.fetch = async () => {
+    throw new Error('list_website_candidates must never make network calls');
+  };
+  try {
+    await withTempDirAsync(async dir => {
+      const checkpoint = createProviderCheckpoint(dir, [
+        [
+          {
+            id: 'place:no-site',
+            name: 'No Site Bakery',
+            address: '1 High St, York',
+            phoneNumber: '+44 1904 111111',
+            coordinate: { latitude: 0, longitude: 0 },
+          },
+          {
+            id: 'place:social',
+            name: 'Social Coffee',
+            address: '2 High St, York',
+            website: 'https://www.instagram.com/socialcoffee/',
+            coordinate: { latitude: 0.001, longitude: 0.001 },
+          },
+          {
+            id: 'place:outside',
+            name: 'Outside Roasters',
+            address: '99 Far Rd',
+            coordinate: { latitude: 5, longitude: 5 },
+          },
+        ],
+      ]);
+
+      const beforeBytes = readFileSync(checkpoint);
+
+      const defaultRes = await callMcpTool('list_website_candidates', { checkpoint });
+      assert.notEqual(defaultRes.isError, true, defaultRes.content[0]?.text);
+      assert.deepEqual(defaultRes.structuredContent, listWebsiteCandidates({ checkpoint }));
+      assert.deepEqual(JSON.parse(defaultRes.content[0].text), defaultRes.structuredContent);
+
+      const filteredRes = await callMcpTool('list_website_candidates', {
+        checkpoint,
+        insideOnly: true,
+        maxPlaces: 1,
+      });
+      assert.notEqual(filteredRes.isError, true, filteredRes.content[0]?.text);
+      assert.deepEqual(
+        filteredRes.structuredContent,
+        listWebsiteCandidates({ checkpoint, insideOnly: true, maxPlaces: 1 }),
+      );
+      assert.equal(filteredRes.structuredContent.totalEligible, 2);
+      assert.equal(filteredRes.structuredContent.returnedCount, 1);
+
+      const afterBytes = readFileSync(checkpoint);
+      assert.deepEqual(afterBytes, beforeBytes, 'list_website_candidates must not mutate checkpoint file');
+    });
+  } finally {
+    globalThis.fetch = savedFetch;
+    if (savedKey === undefined) delete process.env.BRIGHT_DATA_API_KEY;
+    else process.env.BRIGHT_DATA_API_KEY = savedKey;
+  }
+});
+
+test('record_website_evidence validates arguments and conditional url per verdict without invoking dependency', async () => {
+  const calls = [];
+  const stubRecord = async opts => {
+    calls.push(opts);
+    return {
+      recorded: opts.entries.length,
+      records: [],
+      countsByStatus: {
+        own_website: 0,
+        social_or_directory: 0,
+        broken_or_parked: 0,
+        no_website_found: 1,
+        unverified: 0,
+      },
+    };
+  };
+
+  const invalidCases = [
+    {},
+    { checkpoint: '', entries: [{ providerPlaceId: 'p1', verdict: 'no_website_found' }] },
+    { checkpoint: '/tmp/a.db', entries: [] },
+    { checkpoint: '/tmp/a.db', entries: 'not-an-array' },
+    { checkpoint: '/tmp/a.db', entries: [null] },
+    { checkpoint: '/tmp/a.db', entries: [{ providerPlaceId: '', verdict: 'no_website_found' }] },
+    { checkpoint: '/tmp/a.db', entries: [{ providerPlaceId: 'p1', verdict: 'invalid_verdict' }] },
+    { checkpoint: '/tmp/a.db', entries: [{ providerPlaceId: 'p1', verdict: 'candidate_url' }] },
+    { checkpoint: '/tmp/a.db', entries: [{ providerPlaceId: 'p1', verdict: 'candidate_url', url: '   ' }] },
+    { checkpoint: '/tmp/a.db', entries: [{ providerPlaceId: 'p1', verdict: 'no_website_found', url: 'https://example.com' }] },
+    { checkpoint: '/tmp/a.db', entries: [{ providerPlaceId: 'p1', verdict: 'unverified', url: 'https://example.com' }] },
+    { checkpoint: '/tmp/a.db', entries: [{ providerPlaceId: 'p1', verdict: 'no_website_found', note: 123 }] },
+    { checkpoint: '/tmp/a.db', entries: [{ providerPlaceId: 'p1', verdict: 'no_website_found', extraKey: true }] },
+    { checkpoint: '/tmp/a.db', entries: [{ providerPlaceId: 'p1', verdict: 'no_website_found' }], verifyHttp: 'false' },
+    { checkpoint: '/tmp/a.db', entries: [{ providerPlaceId: 'p1', verdict: 'no_website_found' }], extraTop: true },
+  ];
+
+  for (const args of invalidCases) {
+    const res = await callMcpTool('record_website_evidence', args, { recordWebsiteEvidence: stubRecord });
+    assert.equal(res.isError, true, `expected rejection for ${JSON.stringify(args)}`);
+  }
+  assert.equal(calls.length, 0, 'invalid inputs must never invoke recordWebsiteEvidence');
+
+  const valid = await callMcpTool(
+    'record_website_evidence',
+    {
+      checkpoint: '/tmp/a.db',
+      entries: [{ providerPlaceId: 'p1', verdict: 'no_website_found', note: 'Checked search results' }],
+      verifyHttp: false,
+    },
+    { recordWebsiteEvidence: stubRecord },
+  );
+  assert.notEqual(valid.isError, true, valid.content[0]?.text);
+  assert.deepEqual(calls, [
+    {
+      checkpoint: '/tmp/a.db',
+      entries: [{ providerPlaceId: 'p1', verdict: 'no_website_found', note: 'Checked search results' }],
+      verifyHttp: false,
+    },
+  ]);
+});
+
+test('record_website_evidence persists evidence offline with verifyHttp: false and matches recordWebsiteEvidence parity', async () => {
+  const savedFetch = globalThis.fetch;
+  globalThis.fetch = async () => {
+    throw new Error('record_website_evidence with verifyHttp: false must not make network calls');
+  };
+  try {
+    await withTempDirAsync(async dir => {
+      const candidates = [
+        [
+          { id: 'place:cand', name: 'Cand Cafe', coordinate: { latitude: 0, longitude: 0 } },
+          { id: 'place:none', name: 'None Cafe', coordinate: { latitude: 0.001, longitude: 0 } },
+          { id: 'place:unv', name: 'Unv Cafe', coordinate: { latitude: 0.002, longitude: 0 } },
+        ],
+      ];
+      const mcpDir = join(dir, 'mcp-dir');
+      const directDir = join(dir, 'direct-dir');
+      mkdirSync(mcpDir);
+      mkdirSync(directDir);
+      const cpMcp = createProviderCheckpoint(mcpDir, candidates);
+      const cpDirect = createProviderCheckpoint(directDir, candidates);
+
+      const entries = [
+        { providerPlaceId: 'place:cand', verdict: 'candidate_url', url: 'https://candcafe.example', note: 'Found via host search' },
+        { providerPlaceId: 'place:none', verdict: 'no_website_found', note: 'No official website' },
+        { providerPlaceId: 'place:unv', verdict: 'unverified' },
+      ];
+
+      const mcpRes = await callMcpTool('record_website_evidence', {
+        checkpoint: cpMcp,
+        entries,
+        verifyHttp: false,
+      });
+      assert.notEqual(mcpRes.isError, true, mcpRes.content[0]?.text);
+
+      const directRes = await recordWebsiteEvidence({
+        checkpoint: cpDirect,
+        entries,
+        verifyHttp: false,
+      });
+
+      const stripCheckedAt = res => ({
+        ...res,
+        records: res.records.map(({ checkedAt: _checkedAt, ...rest }) => rest),
+      });
+      assert.deepEqual(stripCheckedAt(mcpRes.structuredContent), stripCheckedAt(directRes));
+      assert.deepEqual(JSON.parse(mcpRes.content[0].text), mcpRes.structuredContent);
+      assert.equal(mcpRes.structuredContent.recorded, 3);
+    });
+  } finally {
+    globalThis.fetch = savedFetch;
+  }
+});
+
+test('record_website_evidence defaults verifyHttp to true and works with injected verifier via McpToolDeps', async () => {
+  await withTempDirAsync(async dir => {
+    const checkpoint = createProviderCheckpoint(dir, [
+      [
+        { id: 'place:verified', name: 'Verified Cafe', coordinate: { latitude: 0, longitude: 0 } },
+        { id: 'place:none', name: 'None Cafe', coordinate: { latitude: 0.001, longitude: 0 } },
+      ],
+    ]);
+
+    const verifiedUrls = [];
+    const stubVerifier = async url => {
+      verifiedUrls.push(url);
+      return {
+        websiteStatus: 'own_website',
+        verifiedWebsite: 'https://verifiedcafe.example/',
+        httpStatus: 200,
+        httpReason: 'ok',
+        pageTitle: 'Verified Cafe',
+      };
+    };
+
+    const res = await callMcpTool(
+      'record_website_evidence',
+      {
+        checkpoint,
+        entries: [
+          { providerPlaceId: 'place:verified', verdict: 'candidate_url', url: 'https://verifiedcafe.example', note: 'Host search hit' },
+          { providerPlaceId: 'place:none', verdict: 'no_website_found' },
+        ],
+      },
+      {
+        recordWebsiteEvidence: opts =>
+          recordWebsiteEvidence({
+            ...opts,
+            verifier: stubVerifier,
+            now: () => 1_700_000_000_000,
+          }),
+      },
+    );
+
+    assert.notEqual(res.isError, true, res.content[0]?.text);
+    assert.deepEqual(verifiedUrls, ['https://verifiedcafe.example']);
+    assert.equal(res.structuredContent.recorded, 2);
+    assert.equal(res.structuredContent.countsByStatus.own_website, 1);
+    assert.equal(res.structuredContent.countsByStatus.no_website_found, 1);
+    assert.equal(res.structuredContent.records[0].verifiedWebsite, 'https://verifiedcafe.example/');
+    assert.equal(res.structuredContent.records[0].websiteEvidenceSource, 'host_web_search');
+    assert.deepEqual(JSON.parse(res.content[0].text), res.structuredContent);
+  });
+});
+
+test('record_website_evidence scrubs BRIGHT_DATA_API_KEY from thrown errors', async () => {
+  const savedKey = process.env.BRIGHT_DATA_API_KEY;
+  const secret = 'bd_secret_record_test';
+  process.env.BRIGHT_DATA_API_KEY = secret;
+  try {
+    const res = await callMcpTool(
+      'record_website_evidence',
+      {
+        checkpoint: '/tmp/a.db',
+        entries: [{ providerPlaceId: 'p1', verdict: 'no_website_found' }],
+      },
+      {
+        recordWebsiteEvidence: async () => {
+          throw new Error(`boom with ${secret}`);
+        },
+      },
+    );
+    assert.equal(res.isError, true);
+    assert.equal(res.content[0].text.includes(secret), false);
+    assert.match(res.content[0].text, /\[REDACTED\]/);
+  } finally {
+    if (savedKey === undefined) delete process.env.BRIGHT_DATA_API_KEY;
+    else process.env.BRIGHT_DATA_API_KEY = savedKey;
+  }
+});
+
+async function runCliCapture(argv) {
+  let stdout = '';
+  let stderr = '';
+  const exitCode = await runCli(
+    argv,
+    { start, resume, cancelCheckpoint, status, exportResults },
+    {
+      stdout: chunk => { stdout += chunk; },
+      stderr: chunk => { stderr += chunk; },
+    },
+  );
+  return { exitCode, stdout, stderr };
+}
+
+async function createM8EnrichedCheckpoint(dir) {
+  const checkpoint = createProviderCheckpoint(dir, [
+    [
+      {
+        id: 'place:in-own',
+        name: 'Inside Own Cafe',
+        coordinate: { latitude: 0, longitude: 0 },
+        address: '10 Stonegate, York',
+        url: 'https://maps.google.com/?cid=101',
+        category: 'Cafe',
+        rating: 4.8,
+        reviewsCount: 120,
+        phoneNumber: '+44 1904 100100',
+        website: 'https://insideown.example',
+        openHours: { Monday: '08:00-17:00' },
+        permanentlyClosed: false,
+        temporarilyClosed: false,
+        isClaimed: true,
+        allCategories: ['Cafe', 'Bakery'],
+        cid: '101',
+        reservationLink: 'https://reserve.insideown.example',
+        webResults: [{ title: 'Inside Own', link: 'https://insideown.example', domain: 'insideown.example' }],
+        description: 'Specialty coffee roaster',
+        about: [{ id: 'wifi', name: 'Free Wi-Fi' }],
+        servicesProvided: ['Dine-in', 'Takeaway'],
+      },
+      {
+        id: 'place:in-none',
+        name: 'Inside No-Site Tea',
+        coordinate: { latitude: 0.001, longitude: 0.001 },
+        address: '12 Stonegate, York',
+      },
+      {
+        id: 'place:out-social',
+        name: 'Outside Social Bar',
+        coordinate: { latitude: 5, longitude: 5 },
+        website: 'https://www.facebook.com/outsidesocial',
+      },
+    ],
+    [
+      {
+        id: 'place:in-own',
+        name: 'Inside Own Cafe',
+        coordinate: { latitude: 0, longitude: 0 },
+      },
+    ],
+  ]);
+
+  await recordWebsiteEvidence({
+    checkpoint,
+    entries: [
+      { providerPlaceId: 'place:in-own', verdict: 'candidate_url', url: 'https://insideown.example', note: 'Verified own site' },
+      { providerPlaceId: 'place:in-none', verdict: 'no_website_found', note: 'No site' },
+    ],
+    verifier: async () => ({
+      websiteStatus: 'own_website',
+      verifiedWebsite: 'https://insideown.example/',
+      httpStatus: 200,
+      httpReason: 'ok',
+      pageTitle: 'Inside Own Cafe',
+    }),
+    now: () => 1_700_000_000_000,
+  });
+
+  return checkpoint;
+}
+
+test('crawl_status CLI/MCP parity includes status.enrichment counts on an M8-enriched checkpoint', async () => {
+  await withTempDirAsync(async dir => {
+    const checkpoint = await createM8EnrichedCheckpoint(dir);
+    const cli = await runCliCapture(['status', '--checkpoint', checkpoint]);
+    assert.equal(cli.exitCode, 0, cli.stderr);
+    const cliJson = JSON.parse(cli.stdout);
+
+    const mcp = await callMcpTool('crawl_status', { checkpoint });
+    assert.notEqual(mcp.isError, true, mcp.content[0]?.text);
+    assert.deepEqual(mcp.structuredContent, cliJson);
+    assert.deepEqual(mcp.structuredContent.enrichment, {
+      totalUniquePlaces: 3,
+      ascertainedOwnWebsite: 1,
+      byStatus: {
+        own_website: 1,
+        social_or_directory: 1,
+        broken_or_parked: 0,
+        no_website_found: 1,
+        unverified: 0,
+      },
+    });
+  });
+});
+
+test('export_results CLI/MCP parity across json, jsonl, and csv includes 11 discovery fields, website enrichment columns, and export_summary.status.enrichment', async () => {
+  await withTempDirAsync(async dir => {
+    const checkpoint = await createM8EnrichedCheckpoint(dir);
+
+    // JSON parity (insideOnly + dedupe)
+    const cliJsonRes = await runCliCapture(['export', '--checkpoint', checkpoint, '--format', 'json', '--inside-only', '--dedupe']);
+    assert.equal(cliJsonRes.exitCode, 0, cliJsonRes.stderr);
+    const mcpJsonRes = await callMcpTool('export_results', { checkpoint, format: 'json', insideOnly: true, dedupe: true });
+    assert.notEqual(mcpJsonRes.isError, true, mcpJsonRes.content[0]?.text);
+    assert.deepEqual(mcpJsonRes.structuredContent, JSON.parse(cliJsonRes.stdout));
+
+    const ownGroup = mcpJsonRes.structuredContent.providerPlaceIdGroups.find(g => g.providerPlaceId === 'place:in-own');
+    assert.ok(ownGroup, 'place:in-own group must be exported');
+    // Verify all 11 curated M8 discovery fields
+    assert.deepEqual(ownGroup.openHours, { Monday: '08:00-17:00' });
+    assert.equal(ownGroup.permanentlyClosed, false);
+    assert.equal(ownGroup.temporarilyClosed, false);
+    assert.equal(ownGroup.isClaimed, true);
+    assert.deepEqual(ownGroup.allCategories, ['Cafe', 'Bakery']);
+    assert.equal(ownGroup.cid, '101');
+    assert.equal(ownGroup.reservationLink, 'https://reserve.insideown.example');
+    assert.deepEqual(ownGroup.webResults, [{ title: 'Inside Own', link: 'https://insideown.example', domain: 'insideown.example' }]);
+    assert.equal(ownGroup.description, 'Specialty coffee roaster');
+    assert.deepEqual(ownGroup.about, [{ id: 'wifi', name: 'Free Wi-Fi' }]);
+    assert.deepEqual(ownGroup.servicesProvided, ['Dine-in', 'Takeaway']);
+    // Verify website enrichment fields
+    assert.equal(ownGroup.websiteStatus, 'own_website');
+    assert.equal(ownGroup.websiteEvidenceSource, 'host_web_search');
+    assert.equal(ownGroup.verifiedWebsite, 'https://insideown.example/');
+    assert.equal(ownGroup.httpStatus, 200);
+    assert.equal(ownGroup.httpReason, 'ok');
+    assert.equal(ownGroup.websiteCheckedAt, new Date(1_700_000_000_000).toISOString());
+
+    // JSONL parity (insideOnly + dedupe)
+    const cliJsonlRes = await runCliCapture(['export', '--checkpoint', checkpoint, '--format', 'jsonl', '--inside-only', '--dedupe']);
+    assert.equal(cliJsonlRes.exitCode, 0, cliJsonlRes.stderr);
+    const mcpJsonlRes = await callMcpTool('export_results', { checkpoint, format: 'jsonl', insideOnly: true, dedupe: true });
+    assert.notEqual(mcpJsonlRes.isError, true, mcpJsonlRes.content[0]?.text);
+    assert.equal(mcpJsonlRes.structuredContent.format, 'jsonl');
+    assert.equal(mcpJsonlRes.structuredContent.content, cliJsonlRes.stdout);
+    assert.deepEqual(mcpJsonlRes.structuredContent.summary, JSON.parse(cliJsonlRes.stderr));
+    assert.equal(mcpJsonlRes.structuredContent.summary.status.enrichment.ascertainedOwnWebsite, 1);
+
+    // CSV parity (insideOnly + dedupe)
+    const cliCsvRes = await runCliCapture(['export', '--checkpoint', checkpoint, '--format', 'csv', '--inside-only', '--dedupe']);
+    assert.equal(cliCsvRes.exitCode, 0, cliCsvRes.stderr);
+    const mcpCsvRes = await callMcpTool('export_results', { checkpoint, format: 'csv', insideOnly: true, dedupe: true });
+    assert.notEqual(mcpCsvRes.isError, true, mcpCsvRes.content[0]?.text);
+    assert.equal(mcpCsvRes.structuredContent.format, 'csv');
+    assert.equal(mcpCsvRes.structuredContent.content, cliCsvRes.stdout);
+    assert.deepEqual(mcpCsvRes.structuredContent.summary, JSON.parse(cliCsvRes.stderr));
+    assert.equal(mcpCsvRes.structuredContent.summary.status.enrichment.totalUniquePlaces, 3);
+    const csvHeader = mcpCsvRes.structuredContent.content.split('\n')[0];
+    for (const col of [
+      'permanentlyClosed',
+      'temporarilyClosed',
+      'isClaimed',
+      'allCategories',
+      'cid',
+      'reservationLink',
+      'description',
+      'servicesProvided',
+      'websiteStatus',
+      'websiteEvidenceSource',
+      'verifiedWebsite',
+      'httpStatus',
+      'httpReason',
+      'websiteCheckedAt',
+    ]) {
+      assert.ok(csvHeader.split(',').includes(col), `CSV header must include ${col}`);
+    }
+  });
 });
