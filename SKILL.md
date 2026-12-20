@@ -26,12 +26,12 @@ Run via `mise exec -- node dist/cli.js <cmd>`, `./dist/cli.js <cmd>`, or `maps-r
    Or `--bbox S,N,W,E` (`--zoom` `0..21`, `--limit-per-input` `1..200`). Emits `kind: "preview"`, `estimate` (`$1.50/1,000` indicative), `authorization: "not-authorized"`, `wait` (`pollIntervalMs`, `maxWaitMs`), optional `resolvedLocation`, and `resume`/`gapWarning`.
 
 3. **Execute after explicit approval:** Set `BRIGHT_DATA_API_KEY`; replace `--preview` with `--confirm` (optional `--wait`; `--poll-interval-ms`/`--max-wait-ms` require `--wait`).
-   - **MCP wait slice:** `wait: true` defaults `maxWaitMs` to `90_000` ms (60 s host timeouts can still hit initial 38–61 s submits); on `wait-slice-reached`, continue 1–30 min snapshots via `resume_crawl`.
+   - **MCP wait slice:** `wait: true` defaults `maxWaitMs` to `90_000` ms (60 s host timeouts can still hit initial 38–61 s submits). Slice expiry pauses with `observation-pending`/`retry-after-pending` (in-flight 1–30 min snapshot) or `wait-slice-reached` (between cells); continue via `resume_crawl`.
    - `resume` raises `--cells`/`--submissions`/`--active-ms` (higher `--cells` promotes `cells`-blocked neighbors FIFO). `resume.recovery`: `"none"`, `"known-snapshot"` (auto-recovers `snapshot_id`, zero resend), or `"blocked"` (inspect `recoveryBlock`; fail closed).
    - Emits `{ version: 1, command, status, reason, nextStep }`. On fail-closed reasons (`gap`, `unavailable`, `invalid-retry-after`, `unsupported-recovery`, `unsupported-submission-state`), stop and inspect—never auto-resend.
 
 4. **Enrich websites (optional):**
-   - **CLI `enrich`:** Run free HTTP checks first: `enrich --checkpoint ./crawl.db --verify-http [--inside-only] [--max-places N] [--active-ms N]` (no credentials/`--confirm`). For opt-in SERP (`--web-search`, `$1.50/1,000`), run `--preview` (empty-env safe), set `BRIGHT_DATA_SERP_ZONE` (or `--serp-zone`), then `--confirm`.
+   - **CLI `enrich`:** Run free HTTP checks first: `enrich --checkpoint ./crawl.db --verify-http [--inside-only] [--max-places N] [--active-ms N]` (no credentials/`--confirm`). For opt-in SERP (`--web-search`, `$1.50/1,000`), run `--preview` (empty-env safe), set `BRIGHT_DATA_SERP_ZONE` (or `--serp-zone`), then `--confirm` after approval.
    - **Chat-app / MCP:** Run free `enrich_places` (`verifyHttp: true`), then host web search (`list_website_candidates` → search → `record_website_evidence`). Keep SERP (`preview_enrich` → approval → `enrich_places` with `webSearch: true, confirm: true`) opt-in.
    - Crash-pending checkpoints still allow read-only `export`/`export_results`; run `cancel`/`cancel_crawl` if abandoning discovery to unlock enrichment.
 
