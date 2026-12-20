@@ -182,7 +182,7 @@ test('SKILL.md contains zero secrets, credentials, emails, or home paths', () =>
 test('SKILL.md uses positive-only valid CLI invocations and omits forbidden strings', () => {
   const raw = readSkillSafe();
   assert.ok(raw.includes('dist/cli.js'), 'expected local dist/cli.js invocation');
-  for (const cmd of ['location', 'start', 'resume', 'status', 'cancel', 'export']) {
+  for (const cmd of ['location', 'start', 'resume', 'status', 'cancel', 'export', 'enrich']) {
     assert.match(raw, new RegExp(`\\b${cmd}\\b`), `expected real CLI subcommand "${cmd}"`);
   }
   for (const forbidden of [
@@ -217,6 +217,13 @@ test('SKILL.md documents required safety, export_summary, and fail-closed anchor
     'invalid-retry-after',
     'unsupported-recovery',
     'unsupported-submission-state',
+    '--verify-http',
+    '--web-search',
+    'list_website_candidates',
+    'record_website_evidence',
+    'preview_enrich',
+    'enrich_places',
+    'BRIGHT_DATA_SERP_ZONE',
   ]) {
     assert.ok(raw.includes(anchor), `expected SKILL.md to include "${anchor}"`);
   }
