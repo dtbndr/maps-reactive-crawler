@@ -705,3 +705,79 @@ test('end-to-end offline subprocess test spawning node dist/mcp.js over real std
     assert.equal(exportRes?.structuredContent?.summary?.status?.enrichment?.totalUniquePlaces, 2);
   });
 });
+
+test('broken pipe EPIPE error on output does not throw and subsequent send calls safely no-op', async () => {
+  const input = new PassThrough();
+  const output = new PassThrough();
+  const chunks = [];
+  output.setEncoding('utf8');
+  output.on('data', chunk => chunks.push(chunk));
+
+  const server = createMcpServer({ input, output });
+
+  input.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' })}\n`);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(chunks.length, 1);
+
+  let writesAfterError = 0;
+  const origWrite = output.write.bind(output);
+  output.write = (...args) => {
+    writesAfterError++;
+    return origWrite(...args);
+  };
+
+  // Emit EPIPE directly on output without any external error listener; createMcpServer must handle it.
+  const epipe = Object.assign(new Error('write EPIPE'), { code: 'EPIPE' });
+  assert.doesNotThrow(() => {
+    output.emit('error', epipe);
+  });
+
+  input.write(`${JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'ping' })}\n`);
+  input.end();
+  await server.done;
+  assert.equal(writesAfterError, 0, 'send must safely no-op after output broken-pipe error');
+});
+
+test('send safely no-ops when output is already destroyed or writableEnded', async () => {
+  for (const mode of ['destroyed', 'ended']) {
+    const input = new PassThrough();
+    const output = new PassThrough();
+    let releaseTool;
+    const toolStarted = new Promise(resolve => {
+      const server = createMcpServer({
+        input,
+        output,
+        callTool: async () => {
+          resolve();
+          await new Promise(r => {
+            releaseTool = r;
+          });
+          return { content: [{ type: 'text', text: 'late-result' }] };
+        },
+      });
+      // Attach server reference so we can await done outside
+      input._testServer = server;
+    });
+
+    input.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18' } })}\n`);
+    input.write(`${JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'crawl_status', arguments: {} } })}\n`);
+    await toolStarted;
+
+    if (mode === 'destroyed') {
+      output.destroy();
+    } else {
+      output.end();
+    }
+
+    let writeCalls = 0;
+    output.write = () => {
+      writeCalls++;
+      throw new Error(`output.write must not be called when output is ${mode}`);
+    };
+
+    releaseTool();
+    input.end();
+    await input._testServer.done;
+    assert.equal(writeCalls, 0, `send must no-op when output is ${mode}`);
+  }
+});

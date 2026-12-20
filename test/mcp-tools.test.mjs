@@ -16,7 +16,8 @@ import { MAPS_DATASET } from '../dist/bright-data-mapping.js';
 import { runCli } from '../dist/cli.js';
 import { MAX_TIMER_MILLISECONDS } from '../dist/durable-bright-data-submission.js';
 import { listWebsiteCandidates, previewEnrich, enrichCheckpoint, recordWebsiteEvidence } from '../dist/enrichment.js';
-import { callMcpTool, listMcpTools, UnknownMcpToolError } from '../dist/mcp-tools.js';
+import * as mcpTools from '../dist/mcp-tools.js';
+const { callMcpTool, listMcpTools, UnknownMcpToolError } = mcpTools;
 import { cancelCheckpoint, exportResults, resume, start, status } from '../dist/operator.js';
 
 const EXPECTED_TOOL_NAMES = [
@@ -553,7 +554,7 @@ test('start_crawl with confirm: true invokes injected runCli with exact argv and
     '--active-ms', '60000',
     '--confirm',
   ]);
-  assert.deepEqual(recordedArgvs[1], [...recordedArgvs[0], '--wait']);
+  assert.deepEqual(recordedArgvs[1], [...recordedArgvs[0], '--wait', '--max-wait-ms', '90000']);
 
   assert.notEqual(withoutWait.isError, true);
   assert.equal(withoutWait.structuredContent?.version, 1);
@@ -611,6 +612,7 @@ test('resume_crawl with confirm: true invokes injected runCli with exact argv an
     '--active-ms', '120000',
     '--confirm',
     '--wait',
+    '--max-wait-ms', '90000',
   ]);
 
   assert.notEqual(withoutWait.isError, true);
@@ -877,8 +879,8 @@ test('preview_start and start_crawl forward --poll-interval-ms when wait is true
   assert.notEqual(previewRes.isError, true, previewRes.content[0]?.text);
   assert.notEqual(startRes.isError, true, startRes.content[0]?.text);
   assert.equal(recordedArgvs.length, 2);
-  assert.deepEqual(recordedArgvs[0].slice(-4), ['--preview', '--wait', '--poll-interval-ms', '250']);
-  assert.deepEqual(recordedArgvs[1].slice(-4), ['--confirm', '--wait', '--poll-interval-ms', '250']);
+  assert.deepEqual(recordedArgvs[0].slice(-6), ['--preview', '--wait', '--poll-interval-ms', '250', '--max-wait-ms', '90000']);
+  assert.deepEqual(recordedArgvs[1].slice(-6), ['--confirm', '--wait', '--poll-interval-ms', '250', '--max-wait-ms', '90000']);
 });
 
 test('preview_resume and resume_crawl forward --poll-interval-ms when wait is true', async () => {
@@ -901,8 +903,8 @@ test('preview_resume and resume_crawl forward --poll-interval-ms when wait is tr
   assert.notEqual(previewRes.isError, true, previewRes.content[0]?.text);
   assert.notEqual(resumeRes.isError, true, resumeRes.content[0]?.text);
   assert.equal(recordedArgvs.length, 2);
-  assert.deepEqual(recordedArgvs[0].slice(-4), ['--preview', '--wait', '--poll-interval-ms', '125']);
-  assert.deepEqual(recordedArgvs[1].slice(-4), ['--confirm', '--wait', '--poll-interval-ms', '125']);
+  assert.deepEqual(recordedArgvs[0].slice(-6), ['--preview', '--wait', '--poll-interval-ms', '125', '--max-wait-ms', '90000']);
+  assert.deepEqual(recordedArgvs[1].slice(-6), ['--confirm', '--wait', '--poll-interval-ms', '125', '--max-wait-ms', '90000']);
 });
 
 test('MCP start and resume tools reject pollIntervalMs without wait: true and never invoke runCli', async () => {
@@ -1983,4 +1985,163 @@ test('enrich_places preserves structuredContent and scrubs secret from stderr on
     if (savedKey === undefined) delete process.env.BRIGHT_DATA_API_KEY;
     else process.env.BRIGHT_DATA_API_KEY = savedKey;
   }
+});
+
+test('listMcpTools exposes optional maxWaitMs (integer 1..2147483647) and documents bounded wait slices, 60 s caveat, recoveryBlock, and cancel_crawl enrichment unlock', () => {
+  assert.equal(mcpTools.DEFAULT_MCP_WAIT_SLICE_MS, 90_000);
+  const tools = new Map(listMcpTools().map(t => [t.name, t]));
+  for (const name of ['preview_start', 'start_crawl', 'preview_resume', 'resume_crawl']) {
+    const tool = tools.get(name);
+    assert.ok(tool, `${name} must exist`);
+    const prop = tool.inputSchema.properties.maxWaitMs;
+    assert.ok(prop, `${name} must expose maxWaitMs`);
+    assert.equal(prop.type, 'integer');
+    assert.equal(prop.minimum, 1);
+    assert.equal(prop.maximum, MAX_TIMER_MILLISECONDS);
+    assert.equal(tool.inputSchema.required?.includes('maxWaitMs') ?? false, false);
+    assert.match(tool.description, /maxWaitMs/i, `${name} description should mention maxWaitMs`);
+    assert.match(tool.description, /90\s*s/i, `${name} description should mention 90 s default`);
+    assert.match(tool.description, /60\s*s/i, `${name} description should mention 60 s host-timeout caveat`);
+  }
+  assert.match(tools.get('preview_resume').description, /recoveryBlock/);
+  assert.match(tools.get('cancel_crawl').description, /enrich/i);
+});
+
+test('MCP start and resume tools default --max-wait-ms to 90000 when wait is true, forward custom maxWaitMs, and omit it when wait is false', async () => {
+  const recordedArgvs = [];
+  const spyRunCli = async (argv, _lib, io) => {
+    recordedArgvs.push(argv);
+    io.stdout(`${JSON.stringify({ ok: true })}\n`);
+    return 0;
+  };
+
+  await callMcpTool('preview_start', { ...baseStartArgs('/tmp/s.db'), wait: false }, { runCli: spyRunCli });
+  await callMcpTool('preview_start', { ...baseStartArgs('/tmp/s.db'), wait: true }, { runCli: spyRunCli });
+  await callMcpTool('start_crawl', { ...baseStartArgs('/tmp/s.db'), wait: true, maxWaitMs: 45000, confirm: true }, { runCli: spyRunCli });
+  await callMcpTool('preview_resume', { checkpoint: '/tmp/r.db', account: 'ops-test', wait: false }, { runCli: spyRunCli });
+  await callMcpTool('preview_resume', { checkpoint: '/tmp/r.db', account: 'ops-test', wait: true }, { runCli: spyRunCli });
+  await callMcpTool('resume_crawl', { checkpoint: '/tmp/r.db', account: 'ops-test', wait: true, maxWaitMs: 30000, confirm: true }, { runCli: spyRunCli });
+
+  assert.equal(recordedArgvs.length, 6);
+  assert.equal(recordedArgvs[0].includes('--max-wait-ms'), false);
+  assert.deepEqual(recordedArgvs[1].slice(-4), ['--preview', '--wait', '--max-wait-ms', '90000']);
+  assert.deepEqual(recordedArgvs[2].slice(-4), ['--confirm', '--wait', '--max-wait-ms', '45000']);
+  assert.equal(recordedArgvs[3].includes('--max-wait-ms'), false);
+  assert.deepEqual(recordedArgvs[4].slice(-4), ['--preview', '--wait', '--max-wait-ms', '90000']);
+  assert.deepEqual(recordedArgvs[5].slice(-4), ['--confirm', '--wait', '--max-wait-ms', '30000']);
+});
+
+test('MCP start and resume tools reject maxWaitMs without wait: true and invalid/out-of-range maxWaitMs without invoking runCli', async () => {
+  let cliCalls = 0;
+  const spyRunCli = async () => {
+    cliCalls++;
+    return 0;
+  };
+
+  const withoutWaitCases = [
+    ['preview_start', { ...baseStartArgs('/tmp/a.db'), maxWaitMs: 30000 }],
+    ['preview_start', { ...baseStartArgs('/tmp/a.db'), wait: false, maxWaitMs: 30000 }],
+    ['start_crawl', { ...baseStartArgs('/tmp/a.db'), confirm: true, maxWaitMs: 30000 }],
+    ['preview_resume', { checkpoint: '/tmp/a.db', account: 'ops-test', maxWaitMs: 30000 }],
+    ['preview_resume', { checkpoint: '/tmp/a.db', account: 'ops-test', wait: false, maxWaitMs: 30000 }],
+    ['resume_crawl', { checkpoint: '/tmp/a.db', account: 'ops-test', confirm: true, maxWaitMs: 30000 }],
+  ];
+  for (const [toolName, args] of withoutWaitCases) {
+    const res = await callMcpTool(toolName, args, { runCli: spyRunCli });
+    assert.equal(res.isError, true, `${toolName} should fail without wait: true`);
+    assert.match(res.content[0].text, /maxWaitMs.*wait/i);
+  }
+
+  for (const invalid of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, '30000', MAX_TIMER_MILLISECONDS + 1]) {
+    const startRes = await callMcpTool(
+      'preview_start',
+      { ...baseStartArgs('/tmp/a.db'), wait: true, maxWaitMs: invalid },
+      { runCli: spyRunCli },
+    );
+    assert.equal(startRes.isError, true, `preview_start should reject maxWaitMs=${String(invalid)}`);
+    assert.match(startRes.content[0].text, /Invalid "maxWaitMs"/);
+
+    const resumeRes = await callMcpTool(
+      'preview_resume',
+      { checkpoint: '/tmp/a.db', account: 'ops-test', wait: true, maxWaitMs: invalid },
+      { runCli: spyRunCli },
+    );
+    assert.equal(resumeRes.isError, true, `preview_resume should reject maxWaitMs=${String(invalid)}`);
+    assert.match(resumeRes.content[0].text, /Invalid "maxWaitMs"/);
+  }
+  assert.equal(cliCalls, 0);
+});
+
+test('static argument validation errors route through staticToolError with zero BRIGHT_DATA_API_KEY read', async () => {
+  const savedKey = process.env.BRIGHT_DATA_API_KEY;
+  try {
+    process.env.BRIGHT_DATA_API_KEY = 'pollIntervalMs';
+    const pollErr = await callMcpTool('preview_start', { ...baseStartArgs('/tmp/a.db'), pollIntervalMs: 250 });
+    assert.equal(pollErr.isError, true);
+    assert.match(pollErr.content[0].text, /pollIntervalMs/);
+    assert.doesNotMatch(pollErr.content[0].text, /\[REDACTED\]/);
+
+    process.env.BRIGHT_DATA_API_KEY = 'maxWaitMs';
+    const maxWaitErr = await callMcpTool('preview_resume', { checkpoint: '/tmp/a.db', account: 'ops-test', maxWaitMs: 1000 });
+    assert.equal(maxWaitErr.isError, true);
+    assert.match(maxWaitErr.content[0].text, /maxWaitMs/);
+    assert.doesNotMatch(maxWaitErr.content[0].text, /\[REDACTED\]/);
+
+    process.env.BRIGHT_DATA_API_KEY = 'Invalid';
+    const badRangeErr = await callMcpTool('preview_start', { ...baseStartArgs('/tmp/a.db'), zoom: 99 });
+    assert.equal(badRangeErr.isError, true);
+    assert.match(badRangeErr.content[0].text, /Invalid "zoom"/);
+    assert.doesNotMatch(badRangeErr.content[0].text, /\[REDACTED\]/);
+
+    const nonObjectErr = await callMcpTool('crawl_status', 'not-an-object');
+    assert.equal(nonObjectErr.isError, true);
+    assert.match(nonObjectErr.content[0].text, /Invalid arguments for crawl_status/);
+    assert.doesNotMatch(nonObjectErr.content[0].text, /\[REDACTED\]/);
+
+    // Unknown argument keys interpolate untrusted strings, so they must still scrub secrets.
+    process.env.BRIGHT_DATA_API_KEY = 'secret_key_name';
+    const unknownKeyErr = await callMcpTool('crawl_status', { checkpoint: '/tmp/a.db', secret_key_name: 1 });
+    assert.equal(unknownKeyErr.isError, true);
+    assert.equal(unknownKeyErr.content[0].text.includes('secret_key_name'), false);
+    assert.match(unknownKeyErr.content[0].text, /\[REDACTED\]/);
+  } finally {
+    if (savedKey === undefined) delete process.env.BRIGHT_DATA_API_KEY;
+    else process.env.BRIGHT_DATA_API_KEY = savedKey;
+  }
+});
+
+test('record_website_evidence prefixes entries[index].providerPlaceId and entries[index].url validation errors', async () => {
+  const missingId0 = await callMcpTool('record_website_evidence', {
+    checkpoint: '/tmp/a.db',
+    entries: [{ providerPlaceId: '', verdict: 'no_website_found' }],
+  });
+  assert.equal(missingId0.isError, true);
+  assert.match(missingId0.content[0].text, /Invalid "entries\[0\]\.providerPlaceId":/);
+
+  const missingId1 = await callMcpTool('record_website_evidence', {
+    checkpoint: '/tmp/a.db',
+    entries: [
+      { providerPlaceId: 'p0', verdict: 'no_website_found' },
+      { providerPlaceId: '   ', verdict: 'unverified' },
+    ],
+  });
+  assert.equal(missingId1.isError, true);
+  assert.match(missingId1.content[0].text, /Invalid "entries\[1\]\.providerPlaceId":/);
+
+  const missingUrl0 = await callMcpTool('record_website_evidence', {
+    checkpoint: '/tmp/a.db',
+    entries: [{ providerPlaceId: 'p0', verdict: 'candidate_url' }],
+  });
+  assert.equal(missingUrl0.isError, true);
+  assert.match(missingUrl0.content[0].text, /Invalid "entries\[0\]\.url":/);
+
+  const emptyUrl1 = await callMcpTool('record_website_evidence', {
+    checkpoint: '/tmp/a.db',
+    entries: [
+      { providerPlaceId: 'p0', verdict: 'no_website_found' },
+      { providerPlaceId: 'p1', verdict: 'candidate_url', url: '  ' },
+    ],
+  });
+  assert.equal(emptyUrl1.isError, true);
+  assert.match(emptyUrl1.content[0].text, /Invalid "entries\[1\]\.url":/);
 });

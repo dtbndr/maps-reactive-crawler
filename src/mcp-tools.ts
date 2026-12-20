@@ -12,6 +12,8 @@ import {
 } from './enrichment.js';
 import { cancelCheckpoint, exportResults, resume, start, status } from './operator.js';
 
+export const DEFAULT_MCP_WAIT_SLICE_MS = 90_000;
+
 export type McpToolName =
   | 'lookup_location'
   | 'preview_start'
@@ -132,6 +134,12 @@ const START_COMMON_PROPERTIES: Record<string, Record<string, unknown>> = {
     maximum: MAX_TIMER_MILLISECONDS,
     description: `Optional snapshot polling interval in milliseconds (1..${MAX_TIMER_MILLISECONDS}, default ${DEFAULT_WAIT_POLL_INTERVAL_MS}). Requires wait: true.`,
   },
+  maxWaitMs: {
+    type: 'integer',
+    minimum: 1,
+    maximum: MAX_TIMER_MILLISECONDS,
+    description: `Optional invocation-local wait slice budget in milliseconds (1..${MAX_TIMER_MILLISECONDS}, default ${DEFAULT_MCP_WAIT_SLICE_MS} when wait: true). Bounds a single MCP wait call without exhausting activeMs; hosts with a 60 s tool-call timeout can still time out during an initial 38-61 s Bright Data submit. Requires wait: true.`,
+  },
 };
 
 const START_REQUIRED = [
@@ -170,6 +178,12 @@ const RESUME_COMMON_PROPERTIES: Record<string, Record<string, unknown>> = {
     minimum: 1,
     maximum: MAX_TIMER_MILLISECONDS,
     description: `Optional snapshot polling interval in milliseconds (1..${MAX_TIMER_MILLISECONDS}, default ${DEFAULT_WAIT_POLL_INTERVAL_MS}). Requires wait: true.`,
+  },
+  maxWaitMs: {
+    type: 'integer',
+    minimum: 1,
+    maximum: MAX_TIMER_MILLISECONDS,
+    description: `Optional invocation-local wait slice budget in milliseconds (1..${MAX_TIMER_MILLISECONDS}, default ${DEFAULT_MCP_WAIT_SLICE_MS} when wait: true). Bounds a single MCP wait call without exhausting activeMs; hosts with a 60 s tool-call timeout can still time out during an initial 38-61 s Bright Data submit. Requires wait: true.`,
   },
 };
 
@@ -233,7 +247,7 @@ const TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
   {
     name: 'preview_start',
     description:
-      'Read-only cost and parameter preview for starting a Bright Data Google Maps crawl. Uses zero credentials, makes zero network calls, and never creates or modifies checkpoints. Accepts coordinates (lat/lon) only; resolve text locations first with lookup_location. Specify exactly one of radiusMeters or bbox.',
+      'Read-only cost and parameter preview for starting a Bright Data Google Maps crawl. Uses zero credentials, makes zero network calls, and never creates or modifies checkpoints. Accepts coordinates (lat/lon) only; resolve text locations first with lookup_location. Specify exactly one of radiusMeters or bbox. When wait: true, defaults maxWaitMs to a 90 s bounded wait slice (note: hosts with a 60 s tool-call timeout can still time out during an initial 38-61 s Bright Data submit).',
     annotations: {
       readOnlyHint: true,
       destructiveHint: false,
@@ -250,7 +264,7 @@ const TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
   {
     name: 'start_crawl',
     description:
-      'Execute a paid Bright Data Google Maps crawl after explicit operator spend approval (confirm: true). Always run preview_start first and obtain explicit operator approval before setting confirm: true. Accepts coordinates (lat/lon) only; resolve text locations first with lookup_location. Specify exactly one of radiusMeters or bbox.',
+      'Execute a paid Bright Data Google Maps crawl after explicit operator spend approval (confirm: true). Always run preview_start first and obtain explicit operator approval before setting confirm: true. Accepts coordinates (lat/lon) only; resolve text locations first with lookup_location. Specify exactly one of radiusMeters or bbox. When wait: true, defaults maxWaitMs to a 90 s bounded wait slice (note: hosts with a 60 s tool-call timeout can still time out during an initial 38-61 s Bright Data submit).',
     // Keep destructiveHint: true to prompt spend confirmation in MCP clients, and omit
     // confirm from required so omitted confirm returns explicit preview-first refusal
     // rather than a raw schema error (verified live in Claude Desktop on 2026-12-15).
@@ -276,7 +290,7 @@ const TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
   {
     name: 'preview_resume',
     description:
-      "Read-only cost and state preview for resuming an existing provider-bound SQLite checkpoint. Uses zero credentials, makes zero network calls, and never modifies the checkpoint. Reports resume.recovery ('none', 'known-snapshot' for eligible post-crash known-snapshot_id auto-recovery, or 'blocked' for fail-closed pre-ID/ambiguous crashes).",
+      "Read-only cost and state preview for resuming an existing provider-bound SQLite checkpoint. Uses zero credentials, makes zero network calls, and never modifies the checkpoint. Reports resume.recovery ('none', 'known-snapshot' for eligible post-crash known-snapshot_id auto-recovery, or 'blocked' with structured recoveryBlock diagnostics for fail-closed pre-ID/ambiguous crashes). When wait: true, defaults maxWaitMs to a 90 s bounded wait slice (note: hosts with a 60 s tool-call timeout can still time out during an initial 38-61 s Bright Data submit).",
     annotations: {
       readOnlyHint: true,
       destructiveHint: false,
@@ -293,7 +307,7 @@ const TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
   {
     name: 'resume_crawl',
     description:
-      "Resume a paid Bright Data Google Maps crawl from an existing provider-bound SQLite checkpoint after explicit operator spend approval (confirm: true). Always run preview_resume first and obtain explicit operator approval before setting confirm: true. Auto-recovers eligible post-crash known-snapshot_id checkpoints (resume.recovery === 'known-snapshot') without resending; pre-ID and ambiguous crashes (resume.recovery === 'blocked') fail closed.",
+      "Resume a paid Bright Data Google Maps crawl from an existing provider-bound SQLite checkpoint after explicit operator spend approval (confirm: true). Always run preview_resume first and obtain explicit operator approval before setting confirm: true. Auto-recovers eligible post-crash known-snapshot_id checkpoints (resume.recovery === 'known-snapshot') without resending; pre-ID and ambiguous crashes (resume.recovery === 'blocked') fail closed. When wait: true, defaults maxWaitMs to a 90 s bounded wait slice (note: hosts with a 60 s tool-call timeout can still time out during an initial 38-61 s Bright Data submit).",
     // Same conservative rationale as start_crawl: destructiveHint: true prompts spend
     // confirmation and optional confirm allows explicit preview-first fail-closed refusal.
     annotations: {
@@ -337,7 +351,7 @@ const TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
   {
     name: 'cancel_crawl',
     description:
-      'Cancel a local SQLite checkpoint so no further local submissions occur. Note: remote provider jobs already submitted to Bright Data are not cancelled by this local action.',
+      'Cancel a local SQLite checkpoint so no further local submissions occur; also unlocks blocked/interrupted checkpoints for website enrichment (enrich_places / record_website_evidence). Note: remote provider jobs already submitted to Bright Data are not cancelled by this local action.',
     annotations: {
       readOnlyHint: false,
       destructiveHint: true,
@@ -525,9 +539,12 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 }
 
 class ValidationError extends Error {
-  constructor(message: string) {
+  readonly isStatic: boolean;
+
+  constructor(message: string, isStatic = true) {
     super(message);
     this.name = 'ValidationError';
+    this.isStatic = isStatic;
   }
 }
 
@@ -535,15 +552,15 @@ function assertAllowedKeys(record: Record<string, unknown>, allowed: readonly st
   const allowedSet = new Set(allowed);
   for (const key of Object.keys(record)) {
     if (!allowedSet.has(key)) {
-      throw new ValidationError(`Unknown argument "${key}" for ${label}`);
+      throw new ValidationError(`Unknown argument "${key}" for ${label}`, false);
     }
   }
 }
 
-function requireNonEmptyString(record: Record<string, unknown>, key: string): string {
+function requireNonEmptyString(record: Record<string, unknown>, key: string, label = key): string {
   const value = record[key];
   if (typeof value !== 'string' || value.trim().length === 0) {
-    throw new ValidationError(`Invalid "${key}": expected non-empty string`);
+    throw new ValidationError(`Invalid "${label}": expected non-empty string`);
   }
   return value;
 }
@@ -624,6 +641,11 @@ function buildStartArgv(record: Record<string, unknown>, mode: 'preview' | 'conf
   if (pollIntervalMs !== undefined && !wait) {
     throw new ValidationError('"pollIntervalMs" requires "wait": true');
   }
+  const maxWaitMs = optionalSafeInt(record, 'maxWaitMs', 1, MAX_TIMER_MILLISECONDS);
+  if (maxWaitMs !== undefined && !wait) {
+    throw new ValidationError('"maxWaitMs" requires "wait": true');
+  }
+  const effectiveMaxWaitMs = wait ? (maxWaitMs ?? DEFAULT_MCP_WAIT_SLICE_MS) : undefined;
 
   const hasRadius = record.radiusMeters !== undefined;
   const hasBbox = record.bbox !== undefined;
@@ -667,6 +689,7 @@ function buildStartArgv(record: Record<string, unknown>, mode: 'preview' | 'conf
     mode === 'preview' ? '--preview' : '--confirm',
     ...(wait ? ['--wait'] : []),
     ...(pollIntervalMs !== undefined ? ['--poll-interval-ms', String(pollIntervalMs)] : []),
+    ...(effectiveMaxWaitMs !== undefined ? ['--max-wait-ms', String(effectiveMaxWaitMs)] : []),
   ];
 }
 
@@ -682,6 +705,11 @@ function buildResumeArgv(record: Record<string, unknown>, mode: 'preview' | 'con
   if (pollIntervalMs !== undefined && !wait) {
     throw new ValidationError('"pollIntervalMs" requires "wait": true');
   }
+  const maxWaitMs = optionalSafeInt(record, 'maxWaitMs', 1, MAX_TIMER_MILLISECONDS);
+  if (maxWaitMs !== undefined && !wait) {
+    throw new ValidationError('"maxWaitMs" requires "wait": true');
+  }
+  const effectiveMaxWaitMs = wait ? (maxWaitMs ?? DEFAULT_MCP_WAIT_SLICE_MS) : undefined;
 
   return [
     'resume',
@@ -695,6 +723,7 @@ function buildResumeArgv(record: Record<string, unknown>, mode: 'preview' | 'con
     mode === 'preview' ? '--preview' : '--confirm',
     ...(wait ? ['--wait'] : []),
     ...(pollIntervalMs !== undefined ? ['--poll-interval-ms', String(pollIntervalMs)] : []),
+    ...(effectiveMaxWaitMs !== undefined ? ['--max-wait-ms', String(effectiveMaxWaitMs)] : []),
   ];
 }
 
@@ -776,14 +805,14 @@ function buildRecordWebsiteEvidenceOptions(record: Record<string, unknown>): Rec
       throw new ValidationError(`Invalid "entries[${index}]": expected object`);
     }
     assertAllowedKeys(rawEntry, ['providerPlaceId', 'verdict', 'url', 'note'], `entries[${index}]`);
-    const providerPlaceId = requireNonEmptyString(rawEntry, 'providerPlaceId');
+    const providerPlaceId = requireNonEmptyString(rawEntry, 'providerPlaceId', `entries[${index}].providerPlaceId`);
     const verdict = rawEntry.verdict;
     const rawNote = rawEntry.note;
     if (rawNote !== undefined && typeof rawNote !== 'string') {
       throw new ValidationError(`Invalid "entries[${index}].note": expected string`);
     }
     if (verdict === 'candidate_url') {
-      const url = requireNonEmptyString(rawEntry, 'url');
+      const url = requireNonEmptyString(rawEntry, 'url', `entries[${index}].url`);
       return {
         providerPlaceId,
         verdict: 'candidate_url',
@@ -865,7 +894,7 @@ export async function callMcpTool(
   }
 
   if (!isPlainRecord(args)) {
-    return toolError(`Invalid arguments for ${name}: expected a JSON object`);
+    return staticToolError(`Invalid arguments for ${definition.name}: expected a JSON object`);
   }
 
   try {
@@ -1013,6 +1042,9 @@ export async function callMcpTool(
     }
   } catch (error) {
     if (error instanceof UnknownMcpToolError) throw error;
+    if (error instanceof ValidationError && error.isStatic) {
+      return staticToolError(error.message);
+    }
     return toolError(error instanceof Error ? error.message : String(error));
   }
 }

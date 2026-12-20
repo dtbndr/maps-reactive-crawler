@@ -39,17 +39,28 @@ function isValidId(value: unknown): value is JsonRpcId {
   return value === null || typeof value === 'string' || typeof value === 'number';
 }
 
+type GuardedWritableStream = NodeJS.WritableStream & {
+  destroyed?: boolean;
+  writableEnded?: boolean;
+};
+
 export function createMcpServer(options: McpServerOptions = {}): McpServerHandle {
   const input: NodeJS.ReadableStream = options.input ?? process.stdin;
-  const output: NodeJS.WritableStream = options.output ?? process.stdout;
+  const output: GuardedWritableStream = options.output ?? process.stdout;
   const listTools = options.listTools ?? listMcpTools;
   const callTool = options.callTool ?? ((name: string, args: unknown) => callMcpTool(name, args));
 
   let initialized = false;
   let buffer = '';
+  let outputBroken = false;
   const inFlight = new Set<Promise<void>>();
 
+  output.on('error', () => {
+    outputBroken = true;
+  });
+
   const send = (payload: Record<string, unknown>): void => {
+    if (outputBroken || output.destroyed === true || output.writableEnded === true) return;
     output.write(`${JSON.stringify(payload)}\n`);
   };
   const sendResult = (id: JsonRpcId, result: unknown): void => send({ jsonrpc: '2.0', id, result });
