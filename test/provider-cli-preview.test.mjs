@@ -264,5 +264,38 @@ test('--preview --wait --poll-interval-ms 250 on resume echoes pollIntervalMs wi
   assert.equal(shown.kind, 'preview');
   assert.equal(shown.wait, true);
   assert.equal(shown.pollIntervalMs, 250);
+  assert.equal(Object.hasOwn(shown, 'maxWaitMs'), false);
+ } finally { rmSync(dir, {recursive:true, force:true}); }
+});
+
+test('--max-wait-ms is rejected on status, export, cancel and fixture start and resume', () => {
+ const dir = mkdtempSync(join(tmpdir(), 'cli-maxwait-nonprovider-'));
+ try {
+  const checkpoint = join(dir, 'checkpoint');
+  const fixtureStart = ['start','--fixture','unused','--checkpoint',checkpoint,'--lat','1','--lon','2','--spacing-m','500','--radius-m','1000','--cells','4','--submissions','3','--active-ms','1000'];
+  const commands = [['status','--checkpoint',checkpoint], ['export','--checkpoint',checkpoint], ['cancel','--checkpoint',checkpoint], fixtureStart, ['resume','--fixture','unused','--checkpoint',checkpoint]];
+  for (const command of commands) {
+   const result = cli(dir, ['dist/cli.js', ...command, '--max-wait-ms', '250']);
+   assert.equal(result.status, 1, `${command[0]} --max-wait-ms`); assert.equal(result.stdout, '');
+   assert.match(result.stderr, /Unknown option: --max-wait-ms/);
+   untouched(result, checkpoint);
+  }
+ } finally { rmSync(dir, {recursive:true, force:true}); }
+});
+
+test('--preview --wait --max-wait-ms 250 on resume echoes maxWaitMs without mutating checkpoint', () => {
+ const dir = mkdtempSync(join(tmpdir(), 'cli-resume-preview-maxwait-'));
+ try {
+  const checkpoint = join(dir, 'checkpoint.db'); createResumeCheckpoint(checkpoint);
+  const before = tables(checkpoint);
+  const result = cli(dir, ['dist/cli.js','resume','--provider','bright-data','--checkpoint',checkpoint,'--account','synthetic','--dataset',DATASET,'--preview','--wait','--max-wait-ms','250']);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.credentialRead, false); assert.equal(result.networkCalled, false);
+  assert.deepEqual(tables(checkpoint), before);
+  const shown = JSON.parse(result.stdout);
+  assert.equal(shown.kind, 'preview');
+  assert.equal(shown.wait, true);
+  assert.equal(shown.maxWaitMs, 250);
+  assert.equal(shown.invocation.limits.activeTime, 10000);
  } finally { rmSync(dir, {recursive:true, force:true}); }
 });

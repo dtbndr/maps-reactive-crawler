@@ -52,7 +52,7 @@ export function classifyProviderRecovery(
 
 export const DEFAULT_WAIT_POLL_INTERVAL_MS = 5000;
 export const MAX_TIMER_MILLISECONDS = 2147483647;
-export type WaitBounds = { pollIntervalMs?: number; sleep?: (milliseconds: number) => Promise<void> };
+export type WaitBounds = { pollIntervalMs?: number; maxWaitMs?: number; sleep?: (milliseconds: number) => Promise<void> };
 type Clock = { monotonicNow: () => number; wallNow?: () => number };
 const defaultClock: Clock = { monotonicNow: () => performance.now(), wallNow: () => Date.now() };
 function wallSample(clock: Clock): number { try { return (clock.wallNow ?? Date.now)(); } catch { return NaN; } }
@@ -116,12 +116,26 @@ export async function runSyntheticBrightData(state: DurableState, transport: Syn
   state.providerBinding();
   const wait = bounds.wait;
   const pollIntervalMs = wait?.pollIntervalMs ?? DEFAULT_WAIT_POLL_INTERVAL_MS;
+  const maxWaitMs = wait?.maxWaitMs;
   if (wait) {
     if (!Number.isFinite(pollIntervalMs) || pollIntervalMs <= 0 || pollIntervalMs > MAX_TIMER_MILLISECONDS) throw new Error('Invalid wait bounds');
+    if (maxWaitMs !== undefined && (!Number.isSafeInteger(maxWaitMs) || maxWaitMs < 1 || maxWaitMs > MAX_TIMER_MILLISECONDS)) throw new Error('Invalid wait bounds');
     if (!Number.isSafeInteger(bounds.maxObservations) || bounds.maxObservations < 1) throw new Error('Invalid observation bounds');
   }
+  const waitStarted = maxWaitMs !== undefined ? clock.monotonicNow() : 0;
+  const remainingWaitSlice = (): number => {
+    if (maxWaitMs === undefined) return Number.POSITIVE_INFINITY;
+    const now = clock.monotonicNow();
+    if (!Number.isFinite(waitStarted) || !Number.isFinite(now) || now < waitStarted) return 0;
+    return maxWaitMs - (now - waitStarted);
+  };
+  const sleepBudget = (): number => {
+    const budget = remainingBudget(state, bounds);
+    return maxWaitMs !== undefined ? Math.min(budget, remainingWaitSlice()) : budget;
+  };
   const sleep = wait?.sleep ?? defaultSleep;
   let observations = 0;
+  let madeProgress = false;
   for (;;) {
     let current = state.readTraversal();
     const submissionBlock = unresolvedSubmissionBlock(current);
@@ -160,17 +174,19 @@ export async function runSyntheticBrightData(state: DurableState, transport: Syn
         if (!persisted || persisted.retryAfterNotBeforeEpochMs === undefined || persisted.retryAfterLastWallEpochMs === undefined || !Number.isSafeInteger(now) || now < 0 || now < persisted.retryAfterLastWallEpochMs) return { reason: 'retry-after-pending' };
         const delay = persisted.retryAfterNotBeforeEpochMs - now;
         if (delay <= 0) continue;
-        const budget = remainingBudget(state, bounds);
+        const budget = sleepBudget();
         if (delay > MAX_TIMER_MILLISECONDS || !Number.isFinite(budget) || !(delay < budget)) return { reason: 'retry-after-pending' };
         await sleepDebited(state, delay, sleep, clock);
         continue;
       }
+      if (madeProgress && maxWaitMs !== undefined && remainingWaitSlice() <= 0) return { reason: 'observation-pending' };
       observations++;
       await observeDurableBrightData(state, transport, wait ? { ...bounds, maxObservations: bounds.maxObservations - observations + 1 } : bounds, clock);
+      madeProgress = true;
       const observed = state.readTraversal();
       if (observed.gaps.some(isBlockingGap)) return { reason: 'gap' };
       if (observed.attempts.some(a => a.id === outstanding[0]!.id && a.status === 'observing')) {
-        const budget = remainingBudget(state, bounds);
+        const budget = sleepBudget();
         if (!wait || observations >= bounds.maxObservations || !Number.isFinite(budget) || !(pollIntervalMs < budget)) return { reason: 'observation-pending' };
         await sleepDebited(state, pollIntervalMs, sleep, clock);
       }
@@ -178,7 +194,9 @@ export async function runSyntheticBrightData(state: DurableState, transport: Syn
     }
     if (current.submissions >= current.limits.submissions) return { reason: 'submission-limit' };
     if (!current.queue.length && !Object.values(current.cells).some(c => c.outcome === 'running')) return { reason: 'exhausted' };
+    if (madeProgress && maxWaitMs !== undefined && remainingWaitSlice() < bounds.requestMilliseconds) return { reason: 'wait-slice-reached' };
     await submitDurableBrightData(state, transport, bounds, clock);
+    madeProgress = true;
     const after = state.readTraversal();
     const submissionBlockAfter = unresolvedSubmissionBlock(after);
     if (submissionBlockAfter) return { reason: submissionBlockAfter };

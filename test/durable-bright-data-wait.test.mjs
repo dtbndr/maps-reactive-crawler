@@ -206,3 +206,156 @@ test('without wait the runner keeps single-step behavior and never sleeps', () =
   assert.equal((await runSyntheticBrightData(ctx.state, running, bounds(), ctx.clock)).reason, 'observation-pending');
   assert.deepEqual(ctx.sleeps, []); assert.equal(ctx.observes, 1);
 }));
+
+for (const bad of [0, -1, 1.5, NaN, Infinity, MAX_TIMER + 1]) test(`wait rejects an invalid maxWaitMs before any provider call: ${bad}`, () => scenario({}, async ctx => {
+  await assert.rejects(runSyntheticBrightData(ctx.state, transportFor(ctx), bounds({ wait: ctx.wait({ maxWaitMs: bad }) }), ctx.clock), /Invalid wait/);
+  assert.equal(ctx.sends, 0); assert.deepEqual(ctx.sleeps, []);
+}));
+
+test('maxWaitMs stops cleanly before Retry-After sleep when delay meets or exceeds remaining slice', () => scenario({}, async ctx => {
+  const transport = await pendingRetry(ctx, '10');
+  const result = await runSyntheticBrightData(ctx.state, transport, bounds({ wait: ctx.wait({ maxWaitMs: 10000 }) }), ctx.clock);
+  assert.equal(result.reason, 'retry-after-pending');
+  assert.deepEqual(ctx.sleeps, []);
+  assert.equal(ctx.observes, 0);
+  const stored = ctx.state.readTraversal();
+  assert.equal(stored.attempts[0].knownId, 'id-1');
+  assert.equal(stored.activeInterval, false);
+  assert.deepEqual(stored.gaps, []);
+  assert.equal(stored.limits.activeTime, 1e8);
+}));
+
+test('maxWaitMs stops cleanly before pollIntervalMs sleep when poll interval meets or exceeds remaining slice', () => scenario({}, async ctx => {
+  const transport = transportFor(ctx, { progress: () => ({ status: 200, body: { status: 'running' } }) });
+  const result = await runSyntheticBrightData(ctx.state, transport, bounds({ wait: ctx.wait({ pollIntervalMs: 500, maxWaitMs: 500 }) }), ctx.clock);
+  assert.equal(result.reason, 'observation-pending');
+  assert.deepEqual(ctx.sleeps, []);
+  assert.equal(ctx.observes, 1);
+  const stored = ctx.state.readTraversal();
+  assert.equal(stored.attempts[0].knownId, 'id-1');
+  assert.equal(stored.activeInterval, false);
+  assert.deepEqual(stored.gaps, []);
+}));
+
+test('post-submit zero-delay poll guard returns observation-pending without observing when submit exhausts maxWaitMs', () => scenario({}, async ctx => {
+  const transport = transportFor(ctx, {
+    submitResponse: () => {
+      ctx.mono += 1500;
+      ctx.now += 1500;
+      return { status: 202, body: { snapshot_id: 'id-1' } };
+    },
+  });
+  const result = await runSyntheticBrightData(ctx.state, transport, bounds({ wait: ctx.wait({ pollIntervalMs: 50, maxWaitMs: 1000 }) }), ctx.clock);
+  assert.equal(result.reason, 'observation-pending');
+  assert.equal(ctx.sends, 1);
+  assert.equal(ctx.observes, 0);
+  assert.deepEqual(ctx.sleeps, []);
+  const stored = ctx.state.readTraversal();
+  assert.equal(stored.attempts[0].knownId, 'id-1');
+  assert.equal(stored.activeInterval, false);
+  assert.deepEqual(stored.gaps, []);
+}));
+
+test('post-submit with Retry-After whose submit exhausts maxWaitMs returns retry-after-pending instead of observation-pending', () => scenario({}, async ctx => {
+  const transport = transportFor(ctx, {
+    submitResponse: () => {
+      ctx.mono += 1500;
+      ctx.now += 1500;
+      return { status: 202, body: { snapshot_id: 'id-1' }, retryAfter: '30' };
+    },
+  });
+  const result = await runSyntheticBrightData(ctx.state, transport, bounds({ wait: ctx.wait({ pollIntervalMs: 50, maxWaitMs: 1000 }) }), ctx.clock);
+  assert.equal(result.reason, 'retry-after-pending');
+  assert.equal(ctx.sends, 1);
+  assert.equal(ctx.observes, 0);
+  assert.deepEqual(ctx.sleeps, []);
+}));
+
+test('pre-submit slice guard returns wait-slice-reached before admitting next cell without shrinking first submit deadline', () => scenario({ cells: 3, submissions: 3 }, async ctx => {
+  const transport = transportFor(ctx, {
+    submitResponse: () => {
+      ctx.mono += 400;
+      ctx.now += 400;
+      return { status: 200, body: [{ name: 'Place 1', place_id: 'p-1', lat: 51, lon: -1 }] };
+    },
+  });
+  // requestMilliseconds is 1000; maxWaitMs is 800 (< requestMilliseconds) so first submit still runs with full deadline,
+  // then remainingWaitSlice (400) < requestMilliseconds (1000) stops before cell 2.
+  const result = await runSyntheticBrightData(ctx.state, transport, bounds({ requestMilliseconds: 1000, wait: ctx.wait({ pollIntervalMs: 50, maxWaitMs: 800 }) }), ctx.clock);
+  assert.equal(result.reason, 'wait-slice-reached');
+  assert.equal(ctx.sends, 1);
+  assert.equal(ctx.observes, 0);
+  assert.deepEqual(ctx.sleeps, []);
+  const stored = ctx.state.readTraversal();
+  assert.equal(stored.activeInterval, false);
+  assert.deepEqual(stored.gaps, []);
+  assert.ok(stored.queue.length > 0, 'queued neighbor cells must remain intact');
+  assert.ok(Object.values(stored.cells).every(c => c.outcome !== 'running'), 'no next cell should be admitted');
+}));
+
+test('pre-submit slice guard checks submission-limit and exhausted before returning wait-slice-reached', async () => {
+  await scenario({ cells: 3, submissions: 1 }, async ctx => {
+    const transport = transportFor(ctx, {
+      submitResponse: () => {
+        ctx.mono += 900;
+        ctx.now += 900;
+        return { status: 200, body: [{ name: 'Place 1', place_id: 'p-1', lat: 51, lon: -1 }] };
+      },
+    });
+    const result = await runSyntheticBrightData(ctx.state, transport, bounds({ requestMilliseconds: 1000, wait: ctx.wait({ maxWaitMs: 1000 }) }), ctx.clock);
+    assert.equal(result.reason, 'submission-limit');
+  });
+  await scenario({ cells: 1, submissions: 3 }, async ctx => {
+    const transport = transportFor(ctx, {
+      submitResponse: () => {
+        ctx.mono += 900;
+        ctx.now += 900;
+        return { status: 200, body: [] };
+      },
+    });
+    const result = await runSyntheticBrightData(ctx.state, transport, bounds({ requestMilliseconds: 1000, wait: ctx.wait({ maxWaitMs: 1000 }) }), ctx.clock);
+    assert.equal(result.reason, 'exhausted');
+  });
+});
+
+test('multi-slice long-running snapshot across resumes and raised activeMs retrieves with zero resend, zero gap, and zero off-process debit', () => scenario({ cells: 1, submissions: 1, activeTime: 1000 }, async ctx => {
+  const transport = transportFor(ctx, {
+    progress: n => ({ status: 200, body: { status: n < 4 ? 'running' : 'ready' } }),
+    results: () => [{ name: 'Long Snapshot Place', place_id: 'long-1' }],
+  });
+  // Slice 1: submits and observes once, sleeps 200ms, observes second time, then 200ms poll would hit remaining slice (50ms) -> stops cleanly.
+  const slice1 = await runSyntheticBrightData(ctx.state, transport, bounds({ wait: ctx.wait({ pollIntervalMs: 200, maxWaitMs: 250 }) }), ctx.clock);
+  assert.equal(slice1.reason, 'observation-pending');
+  assert.equal(ctx.sends, 1);
+  assert.equal(ctx.observes, 2);
+  assert.deepEqual(ctx.sleeps, [200]);
+  const activeAfterSlice1 = ctx.state.readTraversal().activeTime;
+  assert.equal(activeAfterSlice1, 200);
+  assert.equal(ctx.state.readTraversal().limits.activeTime, 1000, 'maxWaitMs must never overwrite persisted limits.activeTime');
+
+  // Simulate 5 minutes off-process between slices: zero debit to persisted activeTime.
+  ctx.mono += 300000;
+  ctx.now += 300000;
+  assert.equal(ctx.state.readTraversal().activeTime, activeAfterSlice1);
+
+  // Slice 2: observes third time (still running), poll 200ms would exceed maxWaitMs 150 -> stops before sleep.
+  const slice2 = await runSyntheticBrightData(ctx.state, transport, bounds({ wait: ctx.wait({ pollIntervalMs: 200, maxWaitMs: 150 }) }), ctx.clock);
+  assert.equal(slice2.reason, 'observation-pending');
+  assert.equal(ctx.sends, 1);
+  assert.equal(ctx.observes, 3);
+  assert.deepEqual(ctx.sleeps, [200]);
+  assert.equal(ctx.state.readTraversal().activeTime, activeAfterSlice1);
+
+  // Raise persisted activeTime on resume and finish in slice 3.
+  ctx.state.writeTraversal({ ...ctx.state.readTraversal(), limits: { ...ctx.state.readTraversal().limits, activeTime: 5000 } });
+  const slice3 = await runSyntheticBrightData(ctx.state, transport, bounds({ wait: ctx.wait({ pollIntervalMs: 200, maxWaitMs: 250 }) }), ctx.clock);
+  assert.equal(slice3.reason, 'submission-limit');
+  assert.equal(ctx.sends, 1, 'must never resend');
+  assert.equal(ctx.observes, 4);
+  assert.equal(ctx.retrieves, 1);
+  const final = ctx.state.readTraversal();
+  assert.deepEqual(final.gaps, []);
+  assert.equal(final.activeInterval, false);
+  assert.equal(final.limits.activeTime, 5000);
+  assert.ok(final.candidates.some(c => c.id === 'long-1'));
+}));

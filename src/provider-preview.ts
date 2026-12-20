@@ -13,7 +13,7 @@ type Estimate = {
   currency: 'USD'; ratePerThousandRecords: number; remainingNewSubmissions: number; maxNewRecords: number; estimatedMaxAmount: number;
   inFlightObservations: number; assumptions: string; disclaimer: string;
 };
-export type ProviderPreview = { kind: 'blocked'; reason: string } | { kind: 'preview'; invocation: Invocation; estimate: Estimate; notice: string; authorization: 'not-authorized'; wait: boolean; pollIntervalMs?: number; resolvedLocation?: ResolvedLocation };
+export type ProviderPreview = { kind: 'blocked'; reason: string } | { kind: 'preview'; invocation: Invocation; estimate: Estimate; notice: string; authorization: 'not-authorized'; wait: boolean; pollIntervalMs?: number; maxWaitMs?: number; resolvedLocation?: ResolvedLocation };
 
 // Observed in docs/research/bounded-live-discovery-observation.md; indicative only, not an account quote.
 const REFERENCE_RATE_USD_PER_THOUSAND_RECORDS = 1.5;
@@ -43,6 +43,13 @@ export function previewProviderInvocation(input: unknown): ProviderPreview {
     if (!wait) return blocked('pollIntervalMs requires wait: true');
     if (typeof rawPollIntervalMs !== 'number' || !Number.isSafeInteger(rawPollIntervalMs) || rawPollIntervalMs < 1 || rawPollIntervalMs > MAX_TIMER_MILLISECONDS) {
       return blocked(`Invalid pollIntervalMs setting: expected integer between 1 and ${MAX_TIMER_MILLISECONDS}`);
+    }
+  }
+  const rawMaxWaitMs = input.maxWaitMs;
+  if (rawMaxWaitMs !== undefined) {
+    if (!wait) return blocked('maxWaitMs requires wait: true');
+    if (typeof rawMaxWaitMs !== 'number' || !Number.isSafeInteger(rawMaxWaitMs) || rawMaxWaitMs < 1 || rawMaxWaitMs > MAX_TIMER_MILLISECONDS) {
+      return blocked(`Invalid maxWaitMs setting: expected integer between 1 and ${MAX_TIMER_MILLISECONDS}`);
     }
   }
   const submissionsUsed = input.submissionsUsed ?? 0; const inFlightObservations = input.inFlightObservations ?? 0;
@@ -82,6 +89,7 @@ export function previewProviderInvocation(input: unknown): ProviderPreview {
   return structuredClone({
     kind: 'preview', invocation: invocation as Invocation, notice: wait ? NOTICE + WAIT_NOTICE : NOTICE, authorization: 'not-authorized', wait,
     ...(wait ? { pollIntervalMs: rawPollIntervalMs ?? DEFAULT_WAIT_POLL_INTERVAL_MS } : {}),
+    ...(rawMaxWaitMs !== undefined ? { maxWaitMs: rawMaxWaitMs } : {}),
     ...(resolvedLocation !== undefined ? { resolvedLocation } : {}),
     estimate: {
       currency: 'USD', ratePerThousandRecords: REFERENCE_RATE_USD_PER_THOUSAND_RECORDS, remainingNewSubmissions, maxNewRecords, estimatedMaxAmount: maxNewRecords * REFERENCE_RATE_USD_PER_THOUSAND_RECORDS / 1000, inFlightObservations,

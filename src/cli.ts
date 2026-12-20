@@ -44,15 +44,23 @@ const PROVIDER_NEXT_STEPS: Record<string, string> = {
   'active-or-observation-limit': 'Active-time or observation limit reached; inspect locally with status, or resume with a higher --active-ms limit after preview and approval.',
   'retry-after-pending': 'Provider Retry-After delay is still pending; wait for the delay to elapse and resume after preview and approval, or pass --wait.',
   'observation-pending': 'Remote snapshot is still processing; resume after preview and approval to continue polling, or pass --wait.',
+  'wait-slice-reached': 'Wait slice reached before starting the next cell; resume after preview and approval to continue remaining cells.',
   gap: 'Unresolved gap recorded; inspect locally with status or export before any manual action. No automatic resend is safe.',
   unavailable: 'Checkpoint is paused, cancelled, active, or pending recovery; inspect locally with status before proceeding.',
   'invalid-retry-after': 'Provider returned an unsupported Retry-After header; inspect locally with status. No automatic resend is safe.',
   'unsupported-recovery': 'Checkpoint requires manual recovery; inspect locally with status or export. No automatic resend is safe.',
   'unsupported-submission-state': 'Checkpoint has an unsupported submission state; inspect locally with status or export. No automatic resend is safe.',
 };
+const WAITED_PROVIDER_NEXT_STEPS: Record<string, string> = {
+  'retry-after-pending': 'Provider Retry-After delay is still pending; wait for the delay to elapse and resume after preview and approval.',
+  'observation-pending': 'Remote snapshot is still processing; resume after preview and approval to continue polling.',
+};
 const DEFAULT_PROVIDER_NEXT_STEP = 'Inspect checkpoint locally with status or export before proceeding. No automatic resend is safe.';
 
-export function providerNextStep(reason: string): string {
+export function providerNextStep(reason: string, options?: { waited?: boolean }): string {
+  if (options?.waited && Object.hasOwn(WAITED_PROVIDER_NEXT_STEPS, reason)) {
+    return WAITED_PROVIDER_NEXT_STEPS[reason]!;
+  }
   return Object.hasOwn(PROVIDER_NEXT_STEPS, reason) ? PROVIDER_NEXT_STEPS[reason]! : DEFAULT_PROVIDER_NEXT_STEP;
 }
 
@@ -346,7 +354,7 @@ async function providerPreview(args: string[], io: CliIo, injectedLocation?: { r
   const extra = new Map<string, string>();
   const booleans = new Set<string>();
   const ordinary: string[] = [command];
-  const providerValueFlags = ['--provider', '--account', '--dataset', '--keyword', '--country', '--zoom', '--limit-per-input', '--poll-interval-ms'];
+  const providerValueFlags = ['--provider', '--account', '--dataset', '--keyword', '--country', '--zoom', '--limit-per-input', '--poll-interval-ms', '--max-wait-ms'];
   for (let i = 0; i < tokens.length;) {
     const flag = tokens[i]!;
     if (flag === '--evidence') throw new Error(EVIDENCE_REMOVED);
@@ -384,6 +392,16 @@ async function providerPreview(args: string[], io: CliIo, injectedLocation?: { r
     }
     pollIntervalMs = parsedPoll;
   }
+  let maxWaitMs: number | undefined;
+  if (extra.has('--max-wait-ms')) {
+    if (!booleans.has('--wait')) throw new Error('--max-wait-ms requires --wait');
+    const raw = extra.get('--max-wait-ms')!;
+    const parsedMaxWait = /^[1-9]\d*$/.test(raw) ? Number(raw) : NaN;
+    if (!Number.isSafeInteger(parsedMaxWait) || parsedMaxWait > MAX_TIMER_MILLISECONDS) {
+      throw new Error(`Invalid --max-wait-ms: expected integer between 1 and ${MAX_TIMER_MILLISECONDS}`);
+    }
+    maxWaitMs = parsedMaxWait;
+  }
   let geometry; let limits; let keyword: string; let country: string; let zoom: number; let limitPerInput: number; let resumeDetails;
   if (parsed.command === 'start') {
     geometry = parsed.options.geometry; limits = parsed.options.limits;
@@ -394,7 +412,7 @@ async function providerPreview(args: string[], io: CliIo, injectedLocation?: { r
     geometry = resumeDetails.geometry; limits = resumeDetails.limits;
     ({ keyword, country, zoom, limitPerInput } = resumeDetails.binding);
   }
-  let preview = previewProviderInvocation({ invocation: { operation: command, query: { keyword, country }, geometry, limits, account, dataset, zoom, limitPerInput }, submissionsUsed: resumeDetails?.submissionsUsed ?? 0, inFlightObservations: resumeDetails?.inFlightObservations ?? 0, wait: booleans.has('--wait'), ...(pollIntervalMs !== undefined ? { pollIntervalMs } : {}) });
+  let preview = previewProviderInvocation({ invocation: { operation: command, query: { keyword, country }, geometry, limits, account, dataset, zoom, limitPerInput }, submissionsUsed: resumeDetails?.submissionsUsed ?? 0, inFlightObservations: resumeDetails?.inFlightObservations ?? 0, wait: booleans.has('--wait'), ...(pollIntervalMs !== undefined ? { pollIntervalMs } : {}), ...(maxWaitMs !== undefined ? { maxWaitMs } : {}) });
   if (preview.kind === 'blocked') throw new Error(preview.reason);
   const interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY);
   if (!booleans.has('--preview') && !booleans.has('--confirm') && !interactive) {
@@ -412,7 +430,7 @@ async function providerPreview(args: string[], io: CliIo, injectedLocation?: { r
       select: locationDeps.select,
     });
     geometry = { ...geometry, seed: { latitude: resolvedLocation.latitude, longitude: resolvedLocation.longitude } };
-    preview = previewProviderInvocation({ invocation: { operation: command, query: { keyword, country }, geometry, limits, account, dataset, zoom, limitPerInput }, submissionsUsed: 0, inFlightObservations: 0, wait: booleans.has('--wait'), ...(pollIntervalMs !== undefined ? { pollIntervalMs } : {}), resolvedLocation });
+    preview = previewProviderInvocation({ invocation: { operation: command, query: { keyword, country }, geometry, limits, account, dataset, zoom, limitPerInput }, submissionsUsed: 0, inFlightObservations: 0, wait: booleans.has('--wait'), ...(pollIntervalMs !== undefined ? { pollIntervalMs } : {}), ...(maxWaitMs !== undefined ? { maxWaitMs } : {}), resolvedLocation });
     if (preview.kind === 'blocked') throw new Error(preview.reason);
   }
   const binding: ProviderBinding = resumeDetails ? resumeDetails.binding : validateProviderBinding({ version: 2, mode: 'bright-data', keyword, country, zoom, limitPerInput });
@@ -433,9 +451,21 @@ async function providerPreview(args: string[], io: CliIo, injectedLocation?: { r
     const now = Date.now();
     const deadline = now + Math.max(0, limits.activeTime - state.readTraversal().activeTime);
     const transport = createBrightDataHttpCandidate(key, PROVIDER_REQUEST_MILLISECONDS);
-    const outcome = await runSyntheticBrightData(state, transport, { requestMilliseconds: PROVIDER_REQUEST_MILLISECONDS, activeUntil: deadline, observationDeadline: deadline, maxObservations: 20, credential: key, ...(booleans.has('--wait') ? { wait: pollIntervalMs !== undefined ? { pollIntervalMs } : {} } : {}) });
+    const outcome = await runSyntheticBrightData(state, transport, {
+      requestMilliseconds: PROVIDER_REQUEST_MILLISECONDS,
+      activeUntil: deadline,
+      observationDeadline: deadline,
+      maxObservations: 20,
+      credential: key,
+      ...(booleans.has('--wait') ? {
+        wait: {
+          ...(pollIntervalMs !== undefined ? { pollIntervalMs } : {}),
+          ...(maxWaitMs !== undefined ? { maxWaitMs } : {}),
+        },
+      } : {}),
+    });
     state.releaseOwner();
-    io.stdout(`${JSON.stringify({ version: 1, command, status: projectOperatorStatus(state.readTraversalSnapshot(), undefined, state.readPlaceEnrichment()), reason: outcome.reason, nextStep: providerNextStep(outcome.reason) })}\n`);
+    io.stdout(`${JSON.stringify({ version: 1, command, status: projectOperatorStatus(state.readTraversalSnapshot(), undefined, state.readPlaceEnrichment()), reason: outcome.reason, nextStep: providerNextStep(outcome.reason, { waited: booleans.has('--wait') }) })}\n`);
     return 0;
   } catch {
     throw new Error('Provider execution failed; inspect checkpoint locally with status or export. No automatic resend is safe.');
