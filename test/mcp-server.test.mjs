@@ -159,7 +159,7 @@ test('post-initialize tools/list and tools/call succeed before notifications/ini
   assert.equal(responses.length, 3);
   assert.equal(responses[0].id, 1);
   assert.equal(responses[1].id, 2);
-  assert.equal(responses[1].result?.tools?.length, 10);
+  assert.equal(responses[1].result?.tools?.length, 12);
   assert.equal(responses[2].id, 3);
   assert.deepEqual(responses[2].result?.structuredContent, { ok: true });
 });
@@ -187,7 +187,7 @@ test('notifications without id emit zero responses (verified with trailing ping 
   assert.deepEqual(responses[0], { jsonrpc: '2.0', id: 'after-notifications', result: {} });
 });
 
-test('tools/list returns all 10 tools from listMcpTools()', async () => {
+test('tools/list returns all 12 tools from listMcpTools()', async () => {
   const { responses } = await runInProcess([
     { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18' } },
     { jsonrpc: '2.0', id: 2, method: 'tools/list' },
@@ -491,6 +491,7 @@ test('end-to-end offline subprocess test spawning node dist/mcp.js over real std
 
     const childEnv = { ...process.env };
     delete childEnv.BRIGHT_DATA_API_KEY;
+    delete childEnv.BRIGHT_DATA_SERP_ZONE;
 
     const child = spawn(process.execPath, ['dist/mcp.js'], {
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -568,11 +569,58 @@ test('end-to-end offline subprocess test spawning node dist/mcp.js over real std
         jsonrpc: '2.0',
         id: 6,
         method: 'tools/call',
-        params: { name: 'crawl_status', arguments: { checkpoint: checkpointPath } },
+        params: {
+          name: 'preview_enrich',
+          arguments: { checkpoint: checkpointPath, verifyHttp: true, webSearch: true, insideOnly: true },
+        },
       },
       {
         jsonrpc: '2.0',
         id: 7,
+        method: 'tools/call',
+        params: {
+          name: 'list_website_candidates',
+          arguments: { checkpoint: checkpointPath, insideOnly: true },
+        },
+      },
+      {
+        jsonrpc: '2.0',
+        id: 8,
+        method: 'tools/call',
+        params: {
+          name: 'record_website_evidence',
+          arguments: {
+            checkpoint: checkpointPath,
+            entries: [
+              {
+                providerPlaceId: 'place:in',
+                verdict: 'candidate_url',
+                url: 'https://insidecafe.example',
+                note: 'Host-assisted search',
+              },
+            ],
+            verifyHttp: false,
+          },
+        },
+      },
+      {
+        jsonrpc: '2.0',
+        id: 9,
+        method: 'tools/call',
+        params: {
+          name: 'enrich_places',
+          arguments: { checkpoint: checkpointPath, webSearch: true },
+        },
+      },
+      {
+        jsonrpc: '2.0',
+        id: 10,
+        method: 'tools/call',
+        params: { name: 'crawl_status', arguments: { checkpoint: checkpointPath } },
+      },
+      {
+        jsonrpc: '2.0',
+        id: 11,
         method: 'tools/call',
         params: {
           name: 'export_results',
@@ -596,14 +644,14 @@ test('end-to-end offline subprocess test spawning node dist/mcp.js over real std
 
     const rawStdout = stdoutChunks.join('');
     const lines = rawStdout.split('\n').filter(line => line.length > 0);
-    assert.equal(lines.length, 8, `expected 8 JSON-RPC responses (9 messages minus 1 notification), got ${lines.length}`);
+    assert.equal(lines.length, 12, `expected 12 JSON-RPC responses (13 messages minus 1 notification), got ${lines.length}`);
     const responses = lines.map(line => JSON.parse(line));
     const byId = new Map(responses.map(r => [r.id, r]));
 
     assert.equal(byId.get(0)?.result?.protocolVersion, '2025-06-18');
     assert.equal(byId.get(0)?.result?.serverInfo?.version, PACKAGE_JSON.version);
     assert.deepEqual(byId.get(1)?.result, {});
-    assert.equal(byId.get(2)?.result?.tools?.length, 10);
+    assert.equal(byId.get(2)?.result?.tools?.length, 12);
 
     const loc = byId.get(3)?.result;
     assert.notEqual(loc?.isError, true);
@@ -618,16 +666,42 @@ test('end-to-end offline subprocess test spawning node dist/mcp.js over real std
     assert.equal(blockedStart?.isError, true);
     assert.match(blockedStart?.content?.[0]?.text ?? '', /preview_start/);
 
-    const statusRes = byId.get(6)?.result;
+    const previewEnrichRes = byId.get(6)?.result;
+    assert.notEqual(previewEnrichRes?.isError, true);
+    assert.equal(previewEnrichRes?.structuredContent?.kind, 'enrich_preview');
+    assert.equal(previewEnrichRes?.structuredContent?.stages?.webSearch, true);
+    assert.equal(previewEnrichRes?.structuredContent?.authorization, 'not-authorized');
+
+    const listCandRes = byId.get(7)?.result;
+    assert.notEqual(listCandRes?.isError, true);
+    assert.equal(listCandRes?.structuredContent?.returnedCount, 1);
+    assert.equal(listCandRes?.structuredContent?.candidates?.[0]?.providerPlaceId, 'place:in');
+
+    const recordRes = byId.get(8)?.result;
+    assert.notEqual(recordRes?.isError, true);
+    assert.equal(recordRes?.structuredContent?.recorded, 1);
+    assert.equal(recordRes?.structuredContent?.records?.[0]?.websiteEvidenceSource, 'host_web_search');
+
+    const blockedEnrich = byId.get(9)?.result;
+    assert.equal(blockedEnrich?.isError, true);
+    assert.match(blockedEnrich?.content?.[0]?.text ?? '', /preview_enrich/);
+    assert.match(blockedEnrich?.content?.[0]?.text ?? '', /\$1\.50\/1,000/);
+    assert.match(blockedEnrich?.content?.[0]?.text ?? '', /confirm:\s*true/);
+
+    const statusRes = byId.get(10)?.result;
     assert.notEqual(statusRes?.isError, true);
     assert.equal(statusRes?.structuredContent?.version, 1);
+    assert.equal(statusRes?.structuredContent?.enrichment?.totalUniquePlaces, 2);
+    assert.equal(statusRes?.structuredContent?.enrichment?.byStatus?.unverified, 2);
 
-    const exportRes = byId.get(7)?.result;
+    const exportRes = byId.get(11)?.result;
     assert.notEqual(exportRes?.isError, true);
     assert.equal(exportRes?.structuredContent?.format, 'csv');
     assert.match(exportRes?.structuredContent?.content ?? '', /place:in/);
+    assert.match(exportRes?.structuredContent?.content ?? '', /host_web_search/);
     assert.doesNotMatch(exportRes?.structuredContent?.content ?? '', /place:out/);
     assert.equal(exportRes?.structuredContent?.summary?.type, 'export_summary');
     assert.equal(exportRes?.structuredContent?.summary?.projection?.dedupe?.verifiedIdentity, false);
+    assert.equal(exportRes?.structuredContent?.summary?.status?.enrichment?.totalUniquePlaces, 2);
   });
 });

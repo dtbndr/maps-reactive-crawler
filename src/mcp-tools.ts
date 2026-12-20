@@ -2,7 +2,9 @@ import { MAPS_DATASET } from './bright-data-mapping.js';
 import { runCli as defaultRunCli, type CliIo, type CliLibrary } from './cli.js';
 import { DEFAULT_WAIT_POLL_INTERVAL_MS, MAX_TIMER_MILLISECONDS } from './durable-bright-data-submission.js';
 import {
+  enrichCheckpoint,
   listWebsiteCandidates as defaultListWebsiteCandidates,
+  previewEnrich,
   recordWebsiteEvidence as defaultRecordWebsiteEvidence,
   type ListWebsiteCandidatesOptions,
   type RecordWebsiteEvidenceOptions,
@@ -20,7 +22,9 @@ export type McpToolName =
   | 'cancel_crawl'
   | 'export_results'
   | 'list_website_candidates'
-  | 'record_website_evidence';
+  | 'record_website_evidence'
+  | 'preview_enrich'
+  | 'enrich_places';
 
 export type McpToolAnnotations = {
   readOnlyHint: boolean;
@@ -78,6 +82,8 @@ const DEFAULT_LIBRARY: CliLibrary = {
   cancelCheckpoint,
   status,
   exportResults,
+  previewEnrich,
+  enrichCheckpoint,
 };
 
 const BBOX_SCHEMA: McpJsonSchema = {
@@ -164,6 +170,37 @@ const RESUME_COMMON_PROPERTIES: Record<string, Record<string, unknown>> = {
     minimum: 1,
     maximum: MAX_TIMER_MILLISECONDS,
     description: `Optional snapshot polling interval in milliseconds (1..${MAX_TIMER_MILLISECONDS}, default ${DEFAULT_WAIT_POLL_INTERVAL_MS}). Requires wait: true.`,
+  },
+};
+
+const ENRICH_COMMON_PROPERTIES: Record<string, Record<string, unknown>> = {
+  checkpoint: { type: 'string', minLength: 1, description: 'Path to local SQLite checkpoint file' },
+  verifyHttp: {
+    type: 'boolean',
+    description: 'Verify existing non-social candidate websites via direct local HTTP requests (free, no Bright Data credentials)',
+  },
+  webSearch: {
+    type: 'boolean',
+    description: 'Run opt-in paid Bright Data SERP web search ($1.50/1,000 requests) for unresolved places without a verified website',
+  },
+  serpZone: {
+    type: 'string',
+    minLength: 1,
+    description: 'Optional Bright Data SERP zone name (overrides BRIGHT_DATA_SERP_ZONE; requires webSearch: true)',
+  },
+  insideOnly: {
+    type: 'boolean',
+    description: 'Restrict enrichment to places classified as inside the crawl area',
+  },
+  maxPlaces: {
+    type: 'integer',
+    minimum: 1,
+    description: 'Optional maximum number of eligible places to process (>= 1)',
+  },
+  activeMs: {
+    type: 'integer',
+    minimum: 1,
+    description: 'Optional active time budget in milliseconds (>= 1)',
   },
 };
 
@@ -405,6 +442,50 @@ const TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
         verifyHttp: {
           type: 'boolean',
           description: 'Verify candidate_url entries via direct local HTTP request (default: true; set false to persist without network requests)',
+        },
+      },
+    },
+  },
+  {
+    name: 'preview_enrich',
+    description:
+      'Read-only cost and eligibility preview for enriching discovered places in a local SQLite checkpoint (local HTTP verification and/or opt-in paid Bright Data SERP web search at $1.50/1,000 requests). Uses zero credentials, makes zero network calls, and never modifies the checkpoint. Specify at least one of verifyHttp: true or webSearch: true.',
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['checkpoint'],
+      properties: { ...ENRICH_COMMON_PROPERTIES },
+    },
+  },
+  {
+    name: 'enrich_places',
+    description:
+      'Enrich discovered places in a local SQLite checkpoint with website verification (free local HTTP via verifyHttp: true) and/or opt-in paid Bright Data SERP web search (webSearch: true, $1.50/1,000 requests). Paid webSearch: true requires preview_enrich first and explicit operator spend approval (confirm: true); local-only verifyHttp: true runs without credentials and rejects confirm.',
+    // Keep destructiveHint: true to prompt spend confirmation in MCP clients, and omit
+    // confirm from required so omitted confirm returns explicit preview-first refusal
+    // rather than a raw schema error.
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: false,
+      openWorldHint: true,
+    },
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['checkpoint'],
+      properties: {
+        ...ENRICH_COMMON_PROPERTIES,
+        confirm: {
+          type: 'boolean',
+          description:
+            'Must be explicitly set to true after preview_enrich and operator spend approval when webSearch: true; forbidden when webSearch is omitted or false',
         },
       },
     },
@@ -732,6 +813,40 @@ function buildRecordWebsiteEvidenceOptions(record: Record<string, unknown>): Rec
   };
 }
 
+function buildEnrichArgv(record: Record<string, unknown>, mode: 'preview' | 'execute'): string[] {
+  const checkpoint = requireNonEmptyString(record, 'checkpoint');
+  const verifyHttp = optionalBoolean(record, 'verifyHttp') ?? false;
+  const webSearch = optionalBoolean(record, 'webSearch') ?? false;
+  const serpZone = optionalNonEmptyString(record, 'serpZone');
+  const insideOnly = optionalBoolean(record, 'insideOnly') ?? false;
+  const maxPlaces = optionalSafeInt(record, 'maxPlaces', 1);
+  const activeMs = optionalSafeInt(record, 'activeMs', 1);
+  const confirm = mode === 'execute' ? optionalBoolean(record, 'confirm') : undefined;
+
+  if (!verifyHttp && !webSearch) {
+    throw new ValidationError('Specify at least one of "verifyHttp": true or "webSearch": true');
+  }
+  if (serpZone !== undefined && !webSearch) {
+    throw new ValidationError('"serpZone" requires "webSearch": true');
+  }
+  if (mode === 'execute' && confirm !== undefined && !webSearch) {
+    throw new ValidationError('"confirm" is not supported when "webSearch" is omitted or false');
+  }
+
+  return [
+    'enrich',
+    '--checkpoint', checkpoint,
+    ...(verifyHttp ? ['--verify-http'] : []),
+    ...(webSearch ? ['--web-search'] : []),
+    ...(serpZone !== undefined ? ['--serp-zone', serpZone] : []),
+    ...(mode === 'preview' ? ['--preview'] : []),
+    ...(mode === 'execute' && confirm === true ? ['--confirm'] : []),
+    ...(insideOnly ? ['--inside-only'] : []),
+    ...(maxPlaces !== undefined ? ['--max-places', String(maxPlaces)] : []),
+    ...(activeMs !== undefined ? ['--active-ms', String(activeMs)] : []),
+  ];
+}
+
 function structuredToolSuccess(payload: Record<string, unknown>): McpToolCallResult {
   return {
     content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }],
@@ -764,6 +879,11 @@ export async function callMcpTool(
     if (name === 'resume_crawl' && args.confirm !== true) {
       return staticToolError(
         'Explicit operator spend confirmation required (confirm: true). Run preview_resume first, review the indicative cost estimate with the operator, and re-run resume_crawl with confirm: true after approval. No checkpoint was changed or provider called.',
+      );
+    }
+    if (name === 'enrich_places' && args.webSearch === true && args.confirm !== true) {
+      return staticToolError(
+        'Explicit operator spend confirmation required (confirm: true) for paid Bright Data SERP web search ($1.50/1,000 requests). Run preview_enrich first, review the indicative cost estimate with the operator, and re-run enrich_places with confirm: true after approval. No checkpoint was changed or provider called.',
       );
     }
 
@@ -812,6 +932,12 @@ export async function callMcpTool(
         exportFormat = built.format;
         break;
       }
+      case 'preview_enrich':
+        argv = buildEnrichArgv(args, 'preview');
+        break;
+      case 'enrich_places':
+        argv = buildEnrichArgv(args, 'execute');
+        break;
     }
 
     let stdout = '';
@@ -825,6 +951,28 @@ export async function callMcpTool(
 
     const exitCode = await runCliFn(argv, library, io);
     if (exitCode !== 0) {
+      if (definition.name === 'enrich_places') {
+        const trimmedOut = stdout.trim();
+        if (trimmedOut) {
+          try {
+            const parsed: unknown = JSON.parse(trimmedOut);
+            if (
+              isPlainRecord(parsed)
+              && isPlainRecord(parsed.summary)
+              && parsed.summary.stoppedByLimit === 'provider_error'
+            ) {
+              const message = stderr.trim() || 'Enrichment stopped due to SERP provider error. Partial progress was saved.';
+              return {
+                isError: true,
+                content: [{ type: 'text', text: scrubSecret(message) }],
+                structuredContent: parsed,
+              };
+            }
+          } catch {
+            // Fall through to standard toolError when stdout is not valid JSON
+          }
+        }
+      }
       const errorText = stderr.trim() || stdout.trim() || `CLI exited with code ${exitCode}`;
       return toolError(errorText);
     }

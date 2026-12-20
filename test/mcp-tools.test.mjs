@@ -15,7 +15,7 @@ import { DurableState } from '../dist/durable-state.js';
 import { MAPS_DATASET } from '../dist/bright-data-mapping.js';
 import { runCli } from '../dist/cli.js';
 import { MAX_TIMER_MILLISECONDS } from '../dist/durable-bright-data-submission.js';
-import { listWebsiteCandidates, recordWebsiteEvidence } from '../dist/enrichment.js';
+import { listWebsiteCandidates, previewEnrich, enrichCheckpoint, recordWebsiteEvidence } from '../dist/enrichment.js';
 import { callMcpTool, listMcpTools, UnknownMcpToolError } from '../dist/mcp-tools.js';
 import { cancelCheckpoint, exportResults, resume, start, status } from '../dist/operator.js';
 
@@ -30,6 +30,8 @@ const EXPECTED_TOOL_NAMES = [
   'export_results',
   'list_website_candidates',
   'record_website_evidence',
+  'preview_enrich',
+  'enrich_places',
 ];
 
 const PROVIDER_BINDING = {
@@ -110,7 +112,7 @@ function baseStartArgs(checkpoint) {
   };
 }
 
-test('listMcpTools returns all 10 expected tools', () => {
+test('listMcpTools returns all 12 expected tools', () => {
   const tools = listMcpTools();
   assert.deepEqual(
     tools.map(t => t.name),
@@ -129,7 +131,7 @@ function assertNoOneOfAnyOf(node, path) {
 
 test('listMcpTools schemas enforce additionalProperties: false (including bbox and entries.items) and omit oneOf/anyOf everywhere', () => {
   const tools = listMcpTools();
-  assert.equal(tools.length, 10);
+  assert.equal(tools.length, 12);
   for (const tool of tools) {
     assert.equal(tool.inputSchema.type, 'object', `${tool.name} schema must be object`);
     assert.equal(tool.inputSchema.additionalProperties, false, `${tool.name} must forbid additionalProperties`);
@@ -151,11 +153,19 @@ test('listMcpTools schemas enforce additionalProperties: false (including bbox a
     false,
     'record_website_evidence.entries.items must forbid additionalProperties',
   );
+  const enrichTool = tools.find(t => t.name === 'enrich_places');
+  assert.ok(enrichTool, 'enrich_places must exist');
+  assert.ok(enrichTool.inputSchema.properties.confirm, 'enrich_places must expose optional confirm');
+  assert.equal(
+    enrichTool.inputSchema.required?.includes('confirm') ?? false,
+    false,
+    'enrich_places must omit confirm from required so omitted confirm returns explicit refusal',
+  );
 });
 
 test('listMcpTools exposes expected MCP annotations and cancel_crawl remote-job warning', () => {
   const tools = listMcpTools();
-  assert.equal(tools.length, 10);
+  assert.equal(tools.length, 12);
   const byName = new Map(tools.map(t => [t.name, t]));
 
   assert.deepEqual(byName.get('lookup_location').annotations, {
@@ -164,7 +174,14 @@ test('listMcpTools exposes expected MCP annotations and cancel_crawl remote-job 
     idempotentHint: true,
     openWorldHint: true,
   });
-  for (const roLocal of ['preview_start', 'preview_resume', 'crawl_status', 'export_results', 'list_website_candidates']) {
+  for (const roLocal of [
+    'preview_start',
+    'preview_resume',
+    'crawl_status',
+    'export_results',
+    'list_website_candidates',
+    'preview_enrich',
+  ]) {
     assert.deepEqual(byName.get(roLocal).annotations, {
       readOnlyHint: true,
       destructiveHint: false,
@@ -172,7 +189,7 @@ test('listMcpTools exposes expected MCP annotations and cancel_crawl remote-job 
       openWorldHint: false,
     }, `${roLocal} annotations`);
   }
-  for (const paid of ['start_crawl', 'resume_crawl']) {
+  for (const paid of ['start_crawl', 'resume_crawl', 'enrich_places']) {
     assert.deepEqual(byName.get(paid).annotations, {
       readOnlyHint: false,
       destructiveHint: true,
@@ -1369,12 +1386,12 @@ test('record_website_evidence scrubs BRIGHT_DATA_API_KEY from thrown errors', as
   }
 });
 
-async function runCliCapture(argv) {
+async function runCliCapture(argv, libraryOverrides = {}) {
   let stdout = '';
   let stderr = '';
   const exitCode = await runCli(
     argv,
-    { start, resume, cancelCheckpoint, status, exportResults },
+    { start, resume, cancelCheckpoint, status, exportResults, previewEnrich, enrichCheckpoint, ...libraryOverrides },
     {
       stdout: chunk => { stdout += chunk; },
       stderr: chunk => { stderr += chunk; },
@@ -1546,4 +1563,424 @@ test('export_results CLI/MCP parity across json, jsonl, and csv includes 11 disc
       assert.ok(csvHeader.split(',').includes(col), `CSV header must include ${col}`);
     }
   });
+});
+
+test('preview_enrich validates arguments without invoking runCli and forwards valid flags', async () => {
+  const recordedArgvs = [];
+  const spyRunCli = async (argv, _lib, io) => {
+    recordedArgvs.push(argv);
+    io.stdout(`${JSON.stringify({ kind: 'enrich-preview', eligiblePlaces: 2 })}\n`);
+    return 0;
+  };
+
+  const invalidCases = [
+    {},
+    { checkpoint: '' },
+    { checkpoint: '/tmp/a.db' },
+    { checkpoint: '/tmp/a.db', verifyHttp: false, webSearch: false },
+    { checkpoint: '/tmp/a.db', verifyHttp: true, serpZone: 'serp_zone' },
+    { checkpoint: '/tmp/a.db', verifyHttp: true, maxPlaces: 0 },
+    { checkpoint: '/tmp/a.db', verifyHttp: true, maxPlaces: -1 },
+    { checkpoint: '/tmp/a.db', verifyHttp: true, maxPlaces: 1.5 },
+    { checkpoint: '/tmp/a.db', verifyHttp: true, activeMs: 0 },
+    { checkpoint: '/tmp/a.db', verifyHttp: true, activeMs: -10 },
+    { checkpoint: '/tmp/a.db', verifyHttp: true, activeMs: 12.5 },
+    { checkpoint: '/tmp/a.db', verifyHttp: true, confirm: true },
+    { checkpoint: '/tmp/a.db', verifyHttp: true, extraKey: true },
+  ];
+
+  for (const args of invalidCases) {
+    const res = await callMcpTool('preview_enrich', args, { runCli: spyRunCli });
+    assert.equal(res.isError, true, `expected rejection for ${JSON.stringify(args)}`);
+  }
+  assert.equal(recordedArgvs.length, 0, 'invalid inputs must never invoke runCli');
+
+  const valid = await callMcpTool(
+    'preview_enrich',
+    {
+      checkpoint: '/tmp/a.db',
+      verifyHttp: true,
+      webSearch: true,
+      serpZone: 'serp_api1',
+      insideOnly: true,
+      maxPlaces: 5,
+      activeMs: 30000,
+    },
+    { runCli: spyRunCli },
+  );
+  assert.notEqual(valid.isError, true, valid.content[0]?.text);
+  assert.deepEqual(recordedArgvs, [
+    [
+      'enrich',
+      '--checkpoint', '/tmp/a.db',
+      '--verify-http',
+      '--web-search',
+      '--serp-zone', 'serp_api1',
+      '--preview',
+      '--inside-only',
+      '--max-places', '5',
+      '--active-ms', '30000',
+    ],
+  ]);
+  assert.deepEqual(valid.structuredContent, { kind: 'enrich-preview', eligiblePlaces: 2 });
+});
+
+test('preview_enrich runs read-only without credentials, network, or checkpoint writes and matches CLI parity', async () => {
+  const savedKey = process.env.BRIGHT_DATA_API_KEY;
+  const savedZone = process.env.BRIGHT_DATA_SERP_ZONE;
+  const savedFetch = globalThis.fetch;
+  delete process.env.BRIGHT_DATA_API_KEY;
+  delete process.env.BRIGHT_DATA_SERP_ZONE;
+  globalThis.fetch = async () => {
+    throw new Error('preview_enrich must never make network calls');
+  };
+  try {
+    await withTempDirAsync(async dir => {
+      const checkpoint = createProviderCheckpoint(dir, [
+        [
+          {
+            id: 'place:with-site',
+            name: 'Site Cafe',
+            website: 'https://sitecafe.example',
+            coordinate: { latitude: 0, longitude: 0 },
+          },
+          {
+            id: 'place:no-site',
+            name: 'No Site Bakery',
+            coordinate: { latitude: 0.001, longitude: 0.001 },
+          },
+          {
+            id: 'place:out',
+            name: 'Outside Roasters',
+            coordinate: { latitude: 5, longitude: 5 },
+          },
+        ],
+      ]);
+
+      const beforeBytes = readFileSync(checkpoint);
+
+      const cliLocal = await runCliCapture(['enrich', '--checkpoint', checkpoint, '--verify-http', '--preview']);
+      assert.equal(cliLocal.exitCode, 0, cliLocal.stderr);
+      const mcpLocal = await callMcpTool('preview_enrich', { checkpoint, verifyHttp: true });
+      assert.notEqual(mcpLocal.isError, true, mcpLocal.content[0]?.text);
+      assert.deepEqual(mcpLocal.structuredContent, JSON.parse(cliLocal.stdout));
+
+      const cliSerp = await runCliCapture([
+        'enrich',
+        '--checkpoint', checkpoint,
+        '--verify-http',
+        '--web-search',
+        '--inside-only',
+        '--max-places', '2',
+        '--preview',
+      ]);
+      assert.equal(cliSerp.exitCode, 0, cliSerp.stderr);
+      const mcpSerp = await callMcpTool('preview_enrich', {
+        checkpoint,
+        verifyHttp: true,
+        webSearch: true,
+        insideOnly: true,
+        maxPlaces: 2,
+      });
+      assert.notEqual(mcpSerp.isError, true, mcpSerp.content[0]?.text);
+      assert.deepEqual(mcpSerp.structuredContent, JSON.parse(cliSerp.stdout));
+      assert.deepEqual(JSON.parse(mcpSerp.content[0].text), mcpSerp.structuredContent);
+
+      const afterBytes = readFileSync(checkpoint);
+      assert.deepEqual(afterBytes, beforeBytes, 'preview_enrich must not mutate checkpoint file');
+    });
+  } finally {
+    globalThis.fetch = savedFetch;
+    if (savedKey === undefined) delete process.env.BRIGHT_DATA_API_KEY;
+    else process.env.BRIGHT_DATA_API_KEY = savedKey;
+    if (savedZone === undefined) delete process.env.BRIGHT_DATA_SERP_ZONE;
+    else process.env.BRIGHT_DATA_SERP_ZONE = savedZone;
+  }
+});
+
+test('enrich_places with webSearch: true and omitted or false confirm fails closed before runCli with preview_enrich and $1.50/1,000 guidance', async () => {
+  const savedKey = process.env.BRIGHT_DATA_API_KEY;
+  const savedZone = process.env.BRIGHT_DATA_SERP_ZONE;
+  try {
+    await withTempDirAsync(async dir => {
+      const checkpoint = createProviderCheckpoint(dir, [
+        [{ id: 'place:no-site', name: 'No Site Cafe', coordinate: { latitude: 0, longitude: 0 } }],
+      ]);
+      const beforeBytes = readFileSync(checkpoint);
+
+      // Even if API key happens to equal 'preview_enrich', static refusal must not read or scrub it
+      process.env.BRIGHT_DATA_API_KEY = 'preview_enrich';
+      delete process.env.BRIGHT_DATA_SERP_ZONE;
+
+      let cliCalls = 0;
+      const spyRunCli = async () => {
+        cliCalls++;
+        return 0;
+      };
+
+      for (const args of [
+        { checkpoint, webSearch: true },
+        { checkpoint, webSearch: true, confirm: false },
+        { checkpoint, verifyHttp: true, webSearch: true },
+      ]) {
+        const res = await callMcpTool('enrich_places', args, { runCli: spyRunCli });
+        assert.equal(res.isError, true, `expected spend-gate refusal for ${JSON.stringify(args)}`);
+        assert.match(res.content[0].text, /preview_enrich/);
+        assert.match(res.content[0].text, /\$1\.50\/1,000/);
+        assert.match(res.content[0].text, /confirm:\s*true/);
+        assert.doesNotMatch(res.content[0].text, /\[REDACTED\]/);
+      }
+
+      assert.equal(cliCalls, 0, 'blocked enrich_places must never invoke runCli');
+      assert.deepEqual(readFileSync(checkpoint), beforeBytes, 'blocked enrich_places must not mutate checkpoint');
+    });
+  } finally {
+    if (savedKey === undefined) delete process.env.BRIGHT_DATA_API_KEY;
+    else process.env.BRIGHT_DATA_API_KEY = savedKey;
+    if (savedZone === undefined) delete process.env.BRIGHT_DATA_SERP_ZONE;
+    else process.env.BRIGHT_DATA_SERP_ZONE = savedZone;
+  }
+});
+
+test('enrich_places local-only mode (verifyHttp: true) succeeds without credentials or confirm and rejects confirm when webSearch is not true', async () => {
+  const savedKey = process.env.BRIGHT_DATA_API_KEY;
+  const savedZone = process.env.BRIGHT_DATA_SERP_ZONE;
+  delete process.env.BRIGHT_DATA_API_KEY;
+  delete process.env.BRIGHT_DATA_SERP_ZONE;
+  try {
+    let cliCalls = 0;
+    const spyRunCli = async () => {
+      cliCalls++;
+      return 0;
+    };
+
+    for (const args of [
+      { checkpoint: '/tmp/a.db', verifyHttp: true, confirm: true },
+      { checkpoint: '/tmp/a.db', verifyHttp: true, confirm: false },
+      { checkpoint: '/tmp/a.db', verifyHttp: true, webSearch: false, confirm: true },
+      { checkpoint: '/tmp/a.db', verifyHttp: true, webSearch: false, confirm: false },
+    ]) {
+      const rejected = await callMcpTool('enrich_places', args, { runCli: spyRunCli });
+      assert.equal(rejected.isError, true, `expected validation rejection for ${JSON.stringify(args)}`);
+      assert.match(rejected.content[0].text, /confirm/i);
+    }
+    assert.equal(cliCalls, 0, 'rejected local-only confirm must never invoke runCli');
+
+    await withTempDirAsync(async dir => {
+      const checkpoint = createProviderCheckpoint(dir, [
+        [{ id: 'place:site', name: 'Local Site Cafe', website: 'https://localsite.example', coordinate: { latitude: 0, longitude: 0 } }],
+      ]);
+
+      const stubLibrary = {
+        start,
+        resume,
+        cancelCheckpoint,
+        status,
+        exportResults,
+        previewEnrich,
+        enrichCheckpoint: opts =>
+          enrichCheckpoint({
+            ...opts,
+            verifier: async () => ({
+              websiteStatus: 'own_website',
+              verifiedWebsite: 'https://localsite.example/',
+              httpStatus: 200,
+              httpReason: 'ok',
+              pageTitle: 'Local Site Cafe',
+            }),
+            now: () => 1_700_000_000_000,
+          }),
+      };
+
+      const res = await callMcpTool('enrich_places', { checkpoint, verifyHttp: true }, { library: stubLibrary });
+      assert.notEqual(res.isError, true, res.content[0]?.text);
+      assert.equal(res.structuredContent?.version, 1);
+      assert.equal(res.structuredContent?.command, 'enrich');
+      assert.equal(res.structuredContent?.summary?.processed, 1);
+      assert.equal(res.structuredContent?.status?.enrichment?.ascertainedOwnWebsite, 1);
+      assert.deepEqual(JSON.parse(res.content[0].text), res.structuredContent);
+    });
+  } finally {
+    if (savedKey === undefined) delete process.env.BRIGHT_DATA_API_KEY;
+    else process.env.BRIGHT_DATA_API_KEY = savedKey;
+    if (savedZone === undefined) delete process.env.BRIGHT_DATA_SERP_ZONE;
+    else process.env.BRIGHT_DATA_SERP_ZONE = savedZone;
+  }
+});
+
+test('enrich_places with webSearch: true and confirm: true forwards flags through runCli with injectable deps.library and matches CLI parity', async () => {
+  const savedKey = process.env.BRIGHT_DATA_API_KEY;
+  const savedZone = process.env.BRIGHT_DATA_SERP_ZONE;
+  process.env.BRIGHT_DATA_API_KEY = 'synthetic-serp-key';
+  delete process.env.BRIGHT_DATA_SERP_ZONE;
+  try {
+    const recordedArgvs = [];
+    const spyRunCli = async (argv, _lib, io) => {
+      recordedArgvs.push(argv);
+      io.stdout(`${JSON.stringify({ version: 1, command: 'enrich', summary: { processed: 1 }, status: { version: 1 } })}\n`);
+      return 0;
+    };
+
+    const spied = await callMcpTool(
+      'enrich_places',
+      {
+        checkpoint: '/tmp/enrich.db',
+        verifyHttp: true,
+        webSearch: true,
+        serpZone: 'serp_api1',
+        insideOnly: true,
+        maxPlaces: 3,
+        activeMs: 45000,
+        confirm: true,
+      },
+      { runCli: spyRunCli },
+    );
+    assert.notEqual(spied.isError, true, spied.content[0]?.text);
+    assert.deepEqual(recordedArgvs, [
+      [
+        'enrich',
+        '--checkpoint', '/tmp/enrich.db',
+        '--verify-http',
+        '--web-search',
+        '--serp-zone', 'serp_api1',
+        '--confirm',
+        '--inside-only',
+        '--max-places', '3',
+        '--active-ms', '45000',
+      ],
+    ]);
+
+    await withTempDirAsync(async dir => {
+      const mcpDir = join(dir, 'mcp');
+      const cliDir = join(dir, 'cli');
+      mkdirSync(mcpDir);
+      mkdirSync(cliDir);
+      const candidates = [[{ id: 'place:no-site', name: 'Serp Bakery', address: '1 High St, York', coordinate: { latitude: 0, longitude: 0 } }]];
+      const cpMcp = createProviderCheckpoint(mcpDir, candidates);
+      const cpCli = createProviderCheckpoint(cliDir, candidates);
+
+      const makeLibrary = () => ({
+        start,
+        resume,
+        cancelCheckpoint,
+        status,
+        exportResults,
+        previewEnrich,
+        createSerpClient: () => ({
+          search: async () => ({
+            organic: [{ title: 'Serp Bakery', link: 'https://serpbakery.example', description: '1 High St, York' }],
+          }),
+        }),
+        enrichCheckpoint: opts =>
+          enrichCheckpoint({
+            ...opts,
+            verifier: async () => ({
+              websiteStatus: 'own_website',
+              verifiedWebsite: 'https://serpbakery.example/',
+              httpStatus: 200,
+              httpReason: 'ok',
+              pageTitle: 'Serp Bakery',
+            }),
+            now: () => 1_700_000_000_000,
+          }),
+      });
+
+      const mcpRes = await callMcpTool(
+        'enrich_places',
+        {
+          checkpoint: cpMcp,
+          webSearch: true,
+          serpZone: 'serp_api1',
+          insideOnly: true,
+          maxPlaces: 2,
+          confirm: true,
+        },
+        { library: makeLibrary() },
+      );
+      assert.notEqual(mcpRes.isError, true, mcpRes.content[0]?.text);
+
+      const cliRes = await runCliCapture(
+        ['enrich', '--checkpoint', cpCli, '--web-search', '--serp-zone', 'serp_api1', '--inside-only', '--max-places', '2', '--confirm'],
+        makeLibrary(),
+      );
+      assert.equal(cliRes.exitCode, 0, cliRes.stderr);
+      assert.deepEqual(mcpRes.structuredContent, JSON.parse(cliRes.stdout));
+      assert.equal(mcpRes.structuredContent.status.enrichment.ascertainedOwnWebsite, 1);
+    });
+  } finally {
+    if (savedKey === undefined) delete process.env.BRIGHT_DATA_API_KEY;
+    else process.env.BRIGHT_DATA_API_KEY = savedKey;
+    if (savedZone === undefined) delete process.env.BRIGHT_DATA_SERP_ZONE;
+    else process.env.BRIGHT_DATA_SERP_ZONE = savedZone;
+  }
+});
+
+test('enrich_places preserves structuredContent and scrubs secret from stderr on provider_error', async () => {
+  const savedKey = process.env.BRIGHT_DATA_API_KEY;
+  const secret = 'bd_secret_serp_err_123';
+  process.env.BRIGHT_DATA_API_KEY = secret;
+  try {
+    const partialPayload = {
+      version: 1,
+      command: 'enrich',
+      summary: {
+        processed: 1,
+        stoppedByLimit: 'provider_error',
+        providerError: { code: 'http_error', httpStatus: 429, message: 'rate limited' },
+      },
+      status: { version: 1, state: 'idle' },
+    };
+
+    const res = await callMcpTool(
+      'enrich_places',
+      { checkpoint: '/tmp/enrich.db', webSearch: true, confirm: true },
+      {
+        runCli: async (_argv, _lib, io) => {
+          io.stdout(`${JSON.stringify(partialPayload)}\n`);
+          io.stderr(`Enrichment stopped due to SERP provider error (auth ${secret}). Partial progress was saved.\n`);
+          return 1;
+        },
+      },
+    );
+    assert.equal(res.isError, true);
+    assert.equal(res.content[0].text.includes(secret), false, 'secret must be scrubbed from stderr');
+    assert.match(res.content[0].text, /\[REDACTED\]/);
+    assert.deepEqual(res.structuredContent, partialPayload);
+
+    // Fallback text when stderr is empty on provider_error
+    const emptyStderrRes = await callMcpTool(
+      'enrich_places',
+      { checkpoint: '/tmp/enrich.db', webSearch: true, confirm: true },
+      {
+        runCli: async (_argv, _lib, io) => {
+          io.stdout(`${JSON.stringify(partialPayload)}\n`);
+          return 1;
+        },
+      },
+    );
+    assert.equal(emptyStderrRes.isError, true);
+    assert.equal(emptyStderrRes.content[0].text, 'Enrichment stopped due to SERP provider error. Partial progress was saved.');
+    assert.deepEqual(emptyStderrRes.structuredContent, partialPayload);
+
+    // Non-provider_error or malformed stdout must NOT attach structuredContent
+    for (const badStdout of ['not-json', '[]', JSON.stringify({ summary: { stoppedByLimit: 'max_places' } })]) {
+      const nonProviderRes = await callMcpTool(
+        'enrich_places',
+        { checkpoint: '/tmp/enrich.db', webSearch: true, confirm: true },
+        {
+          runCli: async (_argv, _lib, io) => {
+            io.stdout(`${badStdout}\n`);
+            io.stderr('generic failure\n');
+            return 1;
+          },
+        },
+      );
+      assert.equal(nonProviderRes.isError, true);
+      assert.equal(nonProviderRes.structuredContent, undefined, `must not attach structuredContent for stdout=${badStdout}`);
+      assert.equal(nonProviderRes.content[0].text, 'generic failure');
+    }
+  } finally {
+    if (savedKey === undefined) delete process.env.BRIGHT_DATA_API_KEY;
+    else process.env.BRIGHT_DATA_API_KEY = savedKey;
+  }
 });
