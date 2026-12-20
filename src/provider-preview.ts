@@ -1,6 +1,14 @@
 import { readOnlyBoundSnapshot, validateProviderBinding, type ProviderBinding } from './durable-state.js';
 import { MAPS_DATASET } from './bright-data-mapping.js';
-import { classifyProviderRecovery, DEFAULT_WAIT_POLL_INTERVAL_MS, MAX_TIMER_MILLISECONDS, type ProviderRecoveryMode } from './durable-bright-data-submission.js';
+import {
+  classifyProviderRecovery,
+  describeProviderRecoveryBlock,
+  DEFAULT_WAIT_POLL_INTERVAL_MS,
+  MAX_TIMER_MILLISECONDS,
+  type ProviderRecoveryBlock,
+  type ProviderRecoveryMode,
+} from './durable-bright-data-submission.js';
+export type { ProviderRecoveryBlock } from './durable-bright-data-submission.js';
 import { isAssignedIsoCountry } from './iso-country.js';
 import type { ResolvedLocation } from './location.js';
 import { validateOperatorConfig, type OperatorConfig } from './operator.js';
@@ -108,6 +116,7 @@ export type ProviderResumePreview = {
   inFlightObservations: number;
   gaps: TraversalState['gaps'];
   recovery: ProviderRecoveryMode;
+  recoveryBlock?: ProviderRecoveryBlock;
   fingerprint: string;
   authorization: 'not-authorized';
 };
@@ -117,7 +126,21 @@ export function previewProviderResume(path: string, requested: Partial<Traversal
   const snapshot = readOnlyBoundSnapshot(path);
   if (snapshot.binding.version !== 2) throw new Error('Checkpoint is not provider-bound');
   const limits = effectiveResumeLimits(snapshot.traversal, requested);
-  const recovery = classifyProviderRecovery(snapshot.traversal, { pid: snapshot.ownerPid, alive: snapshot.ownerAlive });
+  const owner = { pid: snapshot.ownerPid, alive: snapshot.ownerAlive };
+  const recovery = classifyProviderRecovery(snapshot.traversal, owner);
+  const recoveryBlock = recovery === 'blocked' ? describeProviderRecoveryBlock(snapshot.traversal, owner) : undefined;
   const fingerprint = providerResumeFingerprint(snapshot.binding, snapshot.traversal, snapshot.checkpointPayload, snapshot.ownerPid, limits);
-  return { binding: snapshot.binding, geometry: snapshot.traversal.geometry, limits, knownIds: snapshot.traversal.attempts.filter(a => a.knownId !== undefined).map(a => ({ attemptId: a.id, id: a.knownId! })), submissionsUsed: snapshot.traversal.submissions, inFlightObservations: snapshot.traversal.attempts.filter(a => a.knownId !== undefined && a.status !== 'observed').length, gaps: snapshot.traversal.gaps, recovery, fingerprint, authorization: 'not-authorized' };
+  return {
+    binding: snapshot.binding,
+    geometry: snapshot.traversal.geometry,
+    limits,
+    knownIds: snapshot.traversal.attempts.filter(a => a.knownId !== undefined).map(a => ({ attemptId: a.id, id: a.knownId! })),
+    submissionsUsed: snapshot.traversal.submissions,
+    inFlightObservations: snapshot.traversal.attempts.filter(a => a.knownId !== undefined && a.status !== 'observed').length,
+    gaps: snapshot.traversal.gaps,
+    recovery,
+    ...(recoveryBlock !== undefined ? { recoveryBlock } : {}),
+    fingerprint,
+    authorization: 'not-authorized',
+  };
 }

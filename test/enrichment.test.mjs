@@ -3,15 +3,20 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { DatabaseSync } from 'node:sqlite';
 import {
   DurableState,
   readOnlyCheckpointSnapshot,
 } from '../dist/durable-state.js';
+import { previewProviderResume } from '../dist/provider-preview.js';
+import { runSyntheticBrightData } from '../dist/durable-bright-data-submission.js';
 import * as indexExports from '../dist/index.js';
 import { SerpProviderError } from '../dist/serp-search.js';
 import {
   admitNextCell,
   applyDiscoveryResult,
+  cancel as cancelCheckpoint,
   createTraversal,
   dispatchSubmission,
   enrichCheckpoint,
@@ -1903,5 +1908,122 @@ test('Slice B public index re-exports SERP search helpers and EnrichmentAcquisit
     }
   } finally {
     cleanup();
+  }
+});
+
+test('end-to-end blocked pre-ID crash: preview recoveryBlock -> openForEnrichment hint -> cancelCheckpoint -> enrichCheckpoint succeeds while resume stays blocked', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'crawler-e2e-preid-'));
+  const checkpoint = join(dir, 'state.db');
+  const providerBinding = {
+    version: 2,
+    mode: 'bright-data',
+    keyword: 'coffee',
+    country: 'US',
+    zoom: 14,
+    limitPerInput: 20,
+  };
+  try {
+    // Cell 0,0 collects places with historical knownId; cell 0,1 crashes pre-ID (work:0,1:attempt:1)
+    let state = createTraversal(GEOMETRY, { cells: 3, submissions: 3, activeTime: 10_000 });
+    state = admitNextCell(state);
+    state = reserveSubmission(state, '0,0');
+    state = dispatchSubmission(state, '0,0');
+    state = observeKnownId(state, '0,0', 'snap-cell-00', 100);
+    state = applyDiscoveryResult(state, '0,0', {
+      status: 'success',
+      candidates: [
+        { id: 'place-c00', name: 'Cell 0,0 Coffee', coordinate: INSIDE_COORD, website: 'https://cell00.example' },
+      ],
+    });
+    state = admitNextCell(state);
+    assert.equal(state.cells['0,1']?.outcome, 'running');
+    state = reserveSubmission(state, '0,1');
+    state = dispatchSubmission(state, '0,1');
+    state = { ...state, activeInterval: true };
+    DurableState.createBound(checkpoint, providerBinding, state);
+
+    // Simulate crashed dead owner PID
+    const deadChild = spawnSync(process.execPath, ['-e', 'process.exit(0)'], { encoding: 'utf8' });
+    assert.equal(deadChild.status, 0);
+    const raw = new DatabaseSync(checkpoint);
+    try {
+      raw.prepare('INSERT INTO owner(id, pid) VALUES(1, ?)').run(deadChild.pid);
+    } finally {
+      raw.close();
+    }
+
+    // 1. previewProviderResume reports blocked with pre-id-attempt naming work:0,1:attempt:1
+    const preview = previewProviderResume(checkpoint);
+    assert.equal(preview.recovery, 'blocked');
+    assert.deepEqual(preview.knownIds, [{ attemptId: 'work:0,0:attempt:1', id: 'snap-cell-00' }]);
+    assert.equal(preview.recoveryBlock?.reason, 'pre-id-attempt');
+    assert.deepEqual(preview.recoveryBlock?.blockingAttempts, [
+      { attemptId: 'work:0,1:attempt:1', cellKey: '0,1', status: 'dispatched', hasKnownId: false },
+    ]);
+    assert.match(preview.recoveryBlock.summary, /work:0,1:attempt:1/);
+    assert.doesNotMatch(preview.recoveryBlock.summary, /snap-cell-00/);
+
+    // 2. openForEnrichment fails closed with actionable hint
+    assert.throws(
+      () => DurableState.openForEnrichment(checkpoint),
+      err => {
+        assert.ok(err instanceof Error);
+        assert.ok(err.message.startsWith('Checkpoint has unresolved crash recovery; cannot open for enrichment'));
+        assert.match(err.message, /cancel\/cancel_crawl/);
+        assert.match(err.message, /export\/export_results/);
+        return true;
+      },
+    );
+
+    // 3. cancelCheckpoint succeeds and releases stale ownership / activeInterval
+    const cancelled = cancelCheckpoint({ checkpoint });
+    assert.equal(cancelled.command, 'cancel');
+    assert.ok(cancelled.status.conditions.includes('cancelled'));
+    const afterCancelSnap = readOnlyCheckpointSnapshot(checkpoint);
+    assert.equal(afterCancelSnap.traversal.cancelled, true);
+    assert.equal(afterCancelSnap.ownerPid, null);
+
+    // 4. enrichCheckpoint succeeds on cell 0,0 places
+    const enriched = await enrichCheckpoint({
+      checkpoint,
+      verifyHttp: true,
+      verifier: async () =>
+        makeVerifyResult({
+          websiteStatus: 'own_website',
+          verifiedWebsite: 'https://cell00.example/',
+        }),
+    });
+    assert.equal(enriched.summary.processed, 1);
+    assert.equal(enriched.records[0].providerPlaceId, 'place-c00');
+    assert.equal(enriched.records[0].websiteStatus, 'own_website');
+
+    // 5. resume remains blocked (preview shows blocked; runner returns unavailable with zero transport calls)
+    const afterCancelPreview = previewProviderResume(checkpoint);
+    assert.equal(afterCancelPreview.recovery, 'blocked');
+    assert.equal(afterCancelPreview.recoveryBlock?.reason, 'paused-or-cancelled');
+    const reopened = DurableState.openBound(checkpoint, providerBinding);
+    try {
+      let calls = 0;
+      const runResult = await runSyntheticBrightData(
+        reopened,
+        {
+          submit: async () => { calls++; throw new Error('unexpected submit'); },
+          observe: async () => { calls++; throw new Error('unexpected observe'); },
+          retrieve: async () => { calls++; throw new Error('unexpected retrieve'); },
+        },
+        {
+          requestMilliseconds: 1000,
+          activeUntil: Date.now() + 10_000,
+          maxObservations: 2,
+          observationDeadline: Date.now() + 10_000,
+        },
+      );
+      assert.equal(runResult.reason, 'unavailable');
+      assert.equal(calls, 0);
+    } finally {
+      reopened.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

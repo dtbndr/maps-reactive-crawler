@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { createTraversal, validateGeometry, admitNextCell, reserveSubmission, observeKnownId, applyDiscoveryResult } from '../dist/index.js';
 import { DurableState } from '../dist/durable-state.js';
 import { exportResults, status } from '../dist/operator.js';
@@ -77,6 +78,51 @@ test('owner metadata is identical to status and inspection remains read-only', (
     const before = readFileSync(checkpoint);
     assert.deepEqual(projectV2Checkpoint({ checkpoint }).status, status({ checkpoint }));
     assert.equal(projectV2Checkpoint({ checkpoint }).status.state, 'potentially_interrupted');
+    assert.deepEqual(readFileSync(checkpoint), before);
+  }
+}));
+
+test('clean-pause owner liveness parity distinguishes live (potentially_interrupted) vs stale (paused) owner', () => fixture(({ checkpoint, state }) => {
+  const cleanPaused = {
+    ...state,
+    paused: true,
+    recoveryPending: false,
+    activeInterval: false,
+    cleanPauseEvidence: { evidence: 'operator-clean-pause' },
+  };
+  const durable = DurableState.openBound(checkpoint, 'a'.repeat(64));
+  durable.writeTraversal(cleanPaused);
+  durable.close();
+
+  const deadChild = spawnSync(process.execPath, ['-e', 'process.exit(0)'], { encoding: 'utf8' });
+  assert.equal(deadChild.status, 0);
+  const deadPid = deadChild.pid;
+
+  // Live owner -> potentially_interrupted
+  {
+    const db = new DatabaseSync(checkpoint);
+    try { db.prepare('INSERT OR REPLACE INTO owner(id,pid) VALUES(1,?)').run(process.pid); } finally { db.close(); }
+    const before = readFileSync(checkpoint);
+    const projected = projectV2Checkpoint({ checkpoint }).status;
+    const direct = status({ checkpoint });
+    assert.deepEqual(projected, direct);
+    assert.equal(projected.state, 'potentially_interrupted');
+    assert.equal(projected.headline, 'recovery_pending');
+    assert.ok(projected.conditions.includes('recovery_pending'));
+    assert.deepEqual(readFileSync(checkpoint), before);
+  }
+
+  // Stale (dead) owner with cleanPauseEvidence -> paused
+  {
+    const db = new DatabaseSync(checkpoint);
+    try { db.prepare('INSERT OR REPLACE INTO owner(id,pid) VALUES(1,?)').run(deadPid); } finally { db.close(); }
+    const before = readFileSync(checkpoint);
+    const projected = projectV2Checkpoint({ checkpoint }).status;
+    const direct = status({ checkpoint });
+    assert.deepEqual(projected, direct);
+    assert.equal(projected.state, 'paused');
+    assert.equal(projected.headline, 'paused');
+    assert.equal(projected.conditions.includes('recovery_pending'), false);
     assert.deepEqual(readFileSync(checkpoint), before);
   }
 }));

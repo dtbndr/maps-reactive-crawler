@@ -5,13 +5,52 @@ import { admitNextCell, reserveSubmission, dispatchSubmission, confirmNoSend, ma
 
 export type ProviderRecoveryMode = 'none' | 'known-snapshot' | 'blocked';
 
+export type ProviderRecoveryBlockReason =
+  | 'live-owner'
+  | 'paused-or-cancelled'
+  | 'submission-blocked'
+  | 'pre-id-attempt'
+  | 'multiple-open-attempts'
+  | 'no-open-attempt'
+  | 'ambiguous-recovery-state';
+
+export type ProviderRecoveryBlockingAttempt = {
+  attemptId: string;
+  cellKey: string;
+  status: string;
+  hasKnownId: boolean;
+};
+
+export type ProviderRecoveryBlock = {
+  reason: ProviderRecoveryBlockReason;
+  summary: string;
+  blockingAttempts: ProviderRecoveryBlockingAttempt[];
+};
+
+const OPEN_ATTEMPT_STATUSES = ['reserved', 'dispatched', 'uncertain', 'observing'];
+
 const hasTrimmedKnownId = (knownId: string | undefined): boolean =>
   typeof knownId === 'string' && knownId.trim().length > 0;
+
+const toBlockingAttempt = (attempt: Attempt): ProviderRecoveryBlockingAttempt => ({
+  attemptId: attempt.id,
+  cellKey: attempt.cellKey,
+  status: attempt.status,
+  hasKnownId: hasTrimmedKnownId(attempt.knownId),
+});
+
+const formatBlockingAttempts = (attempts: ProviderRecoveryBlockingAttempt[]): string =>
+  attempts
+    .map(a => `${a.attemptId} (cell ${a.cellKey}, status=${a.status}, knownId=${a.hasKnownId ? 'present' : 'absent'})`)
+    .join('; ');
+
+const BLOCKED_RECOVERY_GUIDANCE =
+  'Read-only export/export_results still works; run cancel/cancel_crawl if abandoning discovery to unlock enrichment on already-collected places.';
 
 export function canAutoRecoverKnownSnapshot(state: TraversalState): boolean {
   if (state.paused || state.cancelled) return false;
   if (unresolvedSubmissionBlock(state) !== undefined) return false;
-  const openAttempts = state.attempts.filter(a => ['reserved', 'dispatched', 'uncertain', 'observing'].includes(a.status));
+  const openAttempts = state.attempts.filter(a => OPEN_ATTEMPT_STATUSES.includes(a.status));
   if (openAttempts.length !== 1) return false;
   const attempt = openAttempts[0]!;
   if (!hasTrimmedKnownId(attempt.knownId)) return false;
@@ -48,6 +87,82 @@ export function classifyProviderRecovery(
   const interrupted = state.recoveryPending === true || state.activeInterval === true || staleOwnerWithoutCleanPause;
   if (!interrupted) return 'none';
   return canAutoRecoverKnownSnapshot(state) ? 'known-snapshot' : 'blocked';
+}
+
+export function describeProviderRecoveryBlock(
+  state: TraversalState,
+  owner: { pid: number | null; alive: boolean } = { pid: null, alive: false },
+): ProviderRecoveryBlock | undefined {
+  if (classifyProviderRecovery(state, owner) !== 'blocked') return undefined;
+
+  const openAttempts = state.attempts.filter(a => OPEN_ATTEMPT_STATUSES.includes(a.status));
+  const openBlocking = openAttempts.map(toBlockingAttempt);
+
+  if (owner.alive === true) {
+    const attemptDetail = openBlocking.length
+      ? `open attempt(s): ${formatBlockingAttempts(openBlocking)}; historical knownIds are separate from active ownership`
+      : 'historical knownIds do not override active ownership';
+    return {
+      reason: 'live-owner',
+      summary: `Recovery blocked: checkpoint is currently owned by a live process (${attemptDetail}). Wait for the active process to finish before resuming; read-only export/export_results still works.`,
+      blockingAttempts: openBlocking,
+    };
+  }
+
+  if (state.paused || state.cancelled) {
+    const stateLabel = state.paused && state.cancelled ? 'paused and cancelled' : state.cancelled ? 'cancelled' : 'paused';
+    const attemptDetail = openBlocking.length
+      ? `open attempt(s): ${formatBlockingAttempts(openBlocking)}; distinct from historical knownIds`
+      : 'historical knownIds cannot be auto-recovered';
+    return {
+      reason: 'paused-or-cancelled',
+      summary: `Recovery blocked: interrupted checkpoint is ${stateLabel} (${attemptDetail}). ${BLOCKED_RECOVERY_GUIDANCE}`,
+      blockingAttempts: openBlocking,
+    };
+  }
+
+  const submissionBlock = unresolvedSubmissionBlock(state);
+  if (submissionBlock !== undefined) {
+    const blockedAttempts = state.attempts
+      .filter(a => ['dispatched', 'observing', 'uncertain'].includes(a.status) && a.submissionBlockReason !== undefined)
+      .map(toBlockingAttempt);
+    return {
+      reason: 'submission-blocked',
+      summary: `Recovery blocked: unresolved submission block (${submissionBlock}) on ${formatBlockingAttempts(blockedAttempts)} (distinct from historical knownIds). ${BLOCKED_RECOVERY_GUIDANCE}`,
+      blockingAttempts: blockedAttempts,
+    };
+  }
+
+  if (openAttempts.length === 0) {
+    return {
+      reason: 'no-open-attempt',
+      summary: `Recovery blocked: interrupted checkpoint has no open attempt to auto-recover (any entries in knownIds are historical). ${BLOCKED_RECOVERY_GUIDANCE}`,
+      blockingAttempts: [],
+    };
+  }
+
+  if (openAttempts.length > 1) {
+    return {
+      reason: 'multiple-open-attempts',
+      summary: `Recovery blocked: multiple open attempts present (${formatBlockingAttempts(openBlocking)}; distinct from historical knownIds). ${BLOCKED_RECOVERY_GUIDANCE}`,
+      blockingAttempts: openBlocking,
+    };
+  }
+
+  const single = openBlocking[0]!;
+  if (!single.hasKnownId) {
+    return {
+      reason: 'pre-id-attempt',
+      summary: `Recovery blocked: open attempt ${formatBlockingAttempts([single])} has no acknowledged snapshot ID (any entries in knownIds are historical from other attempts) and cannot be auto-resent. ${BLOCKED_RECOVERY_GUIDANCE}`,
+      blockingAttempts: [single],
+    };
+  }
+
+  return {
+    reason: 'ambiguous-recovery-state',
+    summary: `Recovery blocked: ambiguous recovery state for ${formatBlockingAttempts([single])} (cannot safely auto-recover despite knownIds). ${BLOCKED_RECOVERY_GUIDANCE}`,
+    blockingAttempts: [single],
+  };
 }
 
 export const DEFAULT_WAIT_POLL_INTERVAL_MS = 5000;

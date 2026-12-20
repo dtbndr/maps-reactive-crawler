@@ -4,7 +4,10 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { DurableState } from '../dist/durable-state.js';
+import { DatabaseSync } from 'node:sqlite';
+import { DurableState, readOnlyBoundSnapshot } from '../dist/durable-state.js';
+import { previewProviderResume } from '../dist/provider-preview.js';
+import { effectiveResumeLimits, providerResumeFingerprint } from '../dist/provider-resume-fingerprint.js';
 import {
   admitNextCell,
   applyDiscoveryResult,
@@ -746,4 +749,227 @@ test('fail-closed crashed checkpoints return unavailable, preserve recoveryPendi
       }
     });
   }
+});
+
+// ============================================================================
+// previewProviderResume recoveryBlock diagnostics & priority order
+// ============================================================================
+
+test('previewProviderResume omits recoveryBlock when recovery is none or known-snapshot', async () => {
+  await withTempDb('recovery-block-omit-none-', async path => {
+    DurableState.createBound(path, binding, makeBaseTraversal());
+    const preview = previewProviderResume(path);
+    assert.equal(preview.recovery, 'none');
+    assert.equal(Object.hasOwn(preview, 'recoveryBlock'), false);
+  });
+
+  await withTempDb('recovery-block-omit-known-', async path => {
+    DurableState.createBound(path, binding, makeObservingState({ recoveryPending: true }));
+    const preview = previewProviderResume(path);
+    assert.equal(preview.recovery, 'known-snapshot');
+    assert.equal(Object.hasOwn(preview, 'recoveryBlock'), false);
+  });
+});
+
+test('previewProviderResume classifies all 7 recoveryBlock reasons with secret-free summaries and preserves knownIds/fingerprint', async () => {
+  const buildCell00ObservedThenCell01Open = (cell01Attempt) => {
+    let state = makeBaseTraversal({ cells: 3, submissions: 3, activeTime: 10000 });
+    state = admitNextCell(state);
+    state = reserveSubmission(state, '0,0');
+    state = dispatchSubmission(state, '0,0');
+    state = {
+      ...state,
+      attempts: state.attempts.map(a => ({ ...a, status: 'observed', knownId: 'secret-snap-hist-00' })),
+    };
+    state = applyDiscoveryResult(state, '0,0', {
+      status: 'success',
+      candidates: [{ id: 'p1', name: 'Seed Place', coordinate: { latitude: 51, longitude: -1 } }],
+    });
+    state = admitNextCell(state);
+    const nextCell = Object.entries(state.cells).find(([, c]) => c.outcome === 'running')[0];
+    state = reserveSubmission(state, nextCell);
+    state = dispatchSubmission(state, nextCell);
+    state = {
+      ...state,
+      attempts: state.attempts.map(a => (a.cellKey === nextCell ? { ...a, ...cell01Attempt } : a)),
+    };
+    return { state, nextCell };
+  };
+
+  // 1. live-owner
+  await withTempDb('rb-live-owner-', async path => {
+    DurableState.createBound(path, binding, makeObservingState());
+    const db = new DatabaseSync(path);
+    try { db.prepare('INSERT OR REPLACE INTO owner(id,pid) VALUES(1,?)').run(process.pid); } finally { db.close(); }
+    const snap = readOnlyBoundSnapshot(path);
+    const expectedFp = providerResumeFingerprint(snap.binding, snap.traversal, snap.checkpointPayload, snap.ownerPid, effectiveResumeLimits(snap.traversal, {}));
+
+    const preview = previewProviderResume(path);
+    assert.equal(preview.recovery, 'blocked');
+    assert.equal(preview.fingerprint, expectedFp);
+    assert.deepEqual(preview.knownIds, [{ attemptId: 'work:0,0:attempt:1', id: 'snap-1' }]);
+    assert.equal(preview.recoveryBlock?.reason, 'live-owner');
+    assert.deepEqual(preview.recoveryBlock?.blockingAttempts, [
+      { attemptId: 'work:0,0:attempt:1', cellKey: '0,0', status: 'observing', hasKnownId: true },
+    ]);
+    assert.match(preview.recoveryBlock.summary, /wait|active process/i);
+    assert.match(preview.recoveryBlock.summary, /export/);
+    assert.doesNotMatch(preview.recoveryBlock.summary, /cancel/i);
+    assert.doesNotMatch(preview.recoveryBlock.summary, /snap-1/);
+  });
+
+  // 2. paused-or-cancelled
+  await withTempDb('rb-paused-cancelled-', async path => {
+    DurableState.createBound(path, binding, makeObservingState({ recoveryPending: true, paused: true }));
+    const preview = previewProviderResume(path);
+    assert.equal(preview.recovery, 'blocked');
+    assert.equal(preview.recoveryBlock?.reason, 'paused-or-cancelled');
+    assert.deepEqual(preview.recoveryBlock?.blockingAttempts, [
+      { attemptId: 'work:0,0:attempt:1', cellKey: '0,0', status: 'observing', hasKnownId: true },
+    ]);
+    assert.match(preview.recoveryBlock.summary, /work:0,0:attempt:1/);
+    assert.match(preview.recoveryBlock.summary, /export/);
+    assert.match(preview.recoveryBlock.summary, /cancel/);
+    assert.doesNotMatch(preview.recoveryBlock.summary, /snap-1/);
+  });
+
+  // 3. submission-blocked
+  await withTempDb('rb-submission-blocked-', async path => {
+    const blocked = makeObservingState({ recoveryPending: true });
+    blocked.attempts[0] = { ...blocked.attempts[0], submissionBlockReason: 'invalid-retry-after' };
+    DurableState.createBound(path, binding, blocked);
+    const preview = previewProviderResume(path);
+    assert.equal(preview.recovery, 'blocked');
+    assert.equal(preview.recoveryBlock?.reason, 'submission-blocked');
+    assert.deepEqual(preview.recoveryBlock?.blockingAttempts, [
+      { attemptId: 'work:0,0:attempt:1', cellKey: '0,0', status: 'observing', hasKnownId: true },
+    ]);
+    assert.match(preview.recoveryBlock.summary, /invalid-retry-after/);
+    assert.match(preview.recoveryBlock.summary, /work:0,0:attempt:1/);
+    assert.match(preview.recoveryBlock.summary, /export/);
+    assert.match(preview.recoveryBlock.summary, /cancel/);
+    assert.doesNotMatch(preview.recoveryBlock.summary, /snap-1/);
+  });
+
+  // 4. no-open-attempt
+  await withTempDb('rb-no-open-attempt-', async path => {
+    DurableState.createBound(path, binding, { ...makeBaseTraversal(), recoveryPending: true });
+    const preview = previewProviderResume(path);
+    assert.equal(preview.recovery, 'blocked');
+    assert.equal(preview.recoveryBlock?.reason, 'no-open-attempt');
+    assert.deepEqual(preview.recoveryBlock?.blockingAttempts, []);
+    assert.match(preview.recoveryBlock.summary, /no open attempt/i);
+    assert.match(preview.recoveryBlock.summary, /knownIds/);
+    assert.match(preview.recoveryBlock.summary, /export/);
+    assert.match(preview.recoveryBlock.summary, /cancel/);
+  });
+
+  // 5. multiple-open-attempts
+  await withTempDb('rb-multiple-open-', async path => {
+    let state = makeObservingState({ recoveryPending: true });
+    state = {
+      ...state,
+      submissions: 2,
+      admitted: ['0,0', '0,1'],
+      cells: { '0,0': { outcome: 'running' }, '0,1': { outcome: 'running' } },
+      attempts: [
+        ...state.attempts,
+        { id: 'work:0,1:attempt:1', workId: 'work:0,1', cellKey: '0,1', status: 'reserved' },
+      ],
+    };
+    DurableState.createBound(path, binding, state);
+    const preview = previewProviderResume(path);
+    assert.equal(preview.recovery, 'blocked');
+    assert.equal(preview.recoveryBlock?.reason, 'multiple-open-attempts');
+    assert.deepEqual(preview.recoveryBlock?.blockingAttempts, [
+      { attemptId: 'work:0,0:attempt:1', cellKey: '0,0', status: 'observing', hasKnownId: true },
+      { attemptId: 'work:0,1:attempt:1', cellKey: '0,1', status: 'reserved', hasKnownId: false },
+    ]);
+    assert.match(preview.recoveryBlock.summary, /work:0,0:attempt:1/);
+    assert.match(preview.recoveryBlock.summary, /work:0,1:attempt:1/);
+    assert.match(preview.recoveryBlock.summary, /export/);
+    assert.match(preview.recoveryBlock.summary, /cancel/);
+    assert.doesNotMatch(preview.recoveryBlock.summary, /snap-1/);
+  });
+
+  // 6. pre-id-attempt (with historical knownId on cell 0,0)
+  await withTempDb('rb-pre-id-', async path => {
+    const { state, nextCell } = buildCell00ObservedThenCell01Open({ status: 'dispatched' });
+    DurableState.createBound(path, binding, { ...state, recoveryPending: true });
+    const preview = previewProviderResume(path);
+    assert.equal(preview.recovery, 'blocked');
+    assert.deepEqual(preview.knownIds, [{ attemptId: 'work:0,0:attempt:1', id: 'secret-snap-hist-00' }]);
+    assert.equal(preview.recoveryBlock?.reason, 'pre-id-attempt');
+    assert.deepEqual(preview.recoveryBlock?.blockingAttempts, [
+      { attemptId: `work:${nextCell}:attempt:1`, cellKey: nextCell, status: 'dispatched', hasKnownId: false },
+    ]);
+    assert.match(preview.recoveryBlock.summary, new RegExp(`work:${nextCell}:attempt:1`));
+    assert.match(preview.recoveryBlock.summary, /historical|knownIds/i);
+    assert.match(preview.recoveryBlock.summary, /export/);
+    assert.match(preview.recoveryBlock.summary, /cancel/);
+    assert.doesNotMatch(preview.recoveryBlock.summary, /secret-snap-hist-00/);
+  });
+
+  // 7. ambiguous-recovery-state
+  await withTempDb('rb-ambiguous-', async path => {
+    const state = makeObservingState({
+      recoveryPending: true,
+      gaps: [{ cellKey: '0,0', cause: 'partial', scope: 'global', status: 'unresolved' }],
+    });
+    DurableState.createBound(path, binding, state);
+    const preview = previewProviderResume(path);
+    assert.equal(preview.recovery, 'blocked');
+    assert.equal(preview.recoveryBlock?.reason, 'ambiguous-recovery-state');
+    assert.deepEqual(preview.recoveryBlock?.blockingAttempts, [
+      { attemptId: 'work:0,0:attempt:1', cellKey: '0,0', status: 'observing', hasKnownId: true },
+    ]);
+    assert.match(preview.recoveryBlock.summary, /work:0,0:attempt:1/);
+    assert.match(preview.recoveryBlock.summary, /export/);
+    assert.match(preview.recoveryBlock.summary, /cancel/);
+    assert.doesNotMatch(preview.recoveryBlock.summary, /snap-1/);
+  });
+});
+
+test('previewProviderResume follows deterministic recoveryBlock priority order', async () => {
+  // live-owner beats paused-or-cancelled + submission-blocked
+  await withTempDb('rb-prio-1-', async path => {
+    const s = makeObservingState({ recoveryPending: true, paused: true });
+    s.attempts[0] = { ...s.attempts[0], submissionBlockReason: 'invalid-retry-after' };
+    DurableState.createBound(path, binding, s);
+    const db = new DatabaseSync(path);
+    try { db.prepare('INSERT OR REPLACE INTO owner(id,pid) VALUES(1,?)').run(process.pid); } finally { db.close(); }
+    assert.equal(previewProviderResume(path).recoveryBlock?.reason, 'live-owner');
+  });
+
+  // paused-or-cancelled beats submission-blocked + no-open-attempt
+  await withTempDb('rb-prio-2-', async path => {
+    const s = makeObservingState({ recoveryPending: true, cancelled: true });
+    s.attempts[0] = { ...s.attempts[0], submissionBlockReason: 'invalid-retry-after' };
+    DurableState.createBound(path, binding, s);
+    assert.equal(previewProviderResume(path).recoveryBlock?.reason, 'paused-or-cancelled');
+  });
+
+  // submission-blocked beats multiple-open-attempts
+  await withTempDb('rb-prio-3-', async path => {
+    let s = makeObservingState({ recoveryPending: true });
+    s.attempts[0] = { ...s.attempts[0], submissionBlockReason: 'invalid-retry-after' };
+    s = {
+      ...s,
+      submissions: 2,
+      admitted: ['0,0', '0,1'],
+      cells: { '0,0': { outcome: 'running' }, '0,1': { outcome: 'running' } },
+      attempts: [...s.attempts, { id: 'work:0,1:attempt:1', workId: 'work:0,1', cellKey: '0,1', status: 'reserved' }],
+    };
+    DurableState.createBound(path, binding, s);
+    assert.equal(previewProviderResume(path).recoveryBlock?.reason, 'submission-blocked');
+  });
+
+  // pre-id-attempt beats ambiguous-recovery-state (e.g. pre-ID attempt + global gap)
+  await withTempDb('rb-prio-4-', async path => {
+    let s = admitNextCell(makeBaseTraversal());
+    s = reserveSubmission(s, '0,0');
+    s = { ...s, recoveryPending: true, gaps: [{ cellKey: '0,0', cause: 'partial', scope: 'global', status: 'unresolved' }] };
+    DurableState.createBound(path, binding, s);
+    assert.equal(previewProviderResume(path).recoveryBlock?.reason, 'pre-id-attempt');
+  });
 });

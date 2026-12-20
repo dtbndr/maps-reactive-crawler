@@ -995,3 +995,54 @@ test('openForEnrichment writes do not mutate traversal JSON or invalidate provid
     guarded.close();
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('openForEnrichment errors preserve prefixes and include actionable export/resume/cancel hints without mutating checkpoint', () => {
+  // 1. Unresolved crash recovery (stale dead PID without cleanPauseEvidence)
+  {
+    const { dir, path } = temp();
+    try {
+      const deadPid = getDeadPid();
+      const state = createTraversalWithCandidates([{ id: 'place-1', name: 'Place One' }]);
+      DurableState.createBound(path, '9'.repeat(64), state);
+      const raw = new DatabaseSync(path);
+      try { raw.prepare('INSERT INTO owner(id, pid) VALUES(1, ?)').run(deadPid); } finally { raw.close(); }
+      const before = readOnlyCheckpointSnapshot(path);
+
+      assert.throws(
+        () => DurableState.openForEnrichment(path),
+        err => {
+          assert.ok(err instanceof Error);
+          assert.ok(err.message.startsWith('Checkpoint has unresolved crash recovery; cannot open for enrichment'));
+          assert.match(err.message, /export\/export_results/);
+          assert.match(err.message, /resume.*known-snapshot|known-snapshot.*resume/);
+          assert.match(err.message, /cancel\/cancel_crawl/);
+          return true;
+        },
+      );
+      assert.deepEqual(readOnlyCheckpointSnapshot(path), before);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }
+
+  // 2. Active discovery interval
+  {
+    const { dir, path } = temp();
+    try {
+      const state = { ...createTraversalWithCandidates([{ id: 'place-1', name: 'Place One' }]), activeInterval: true };
+      DurableState.createBound(path, 'a'.repeat(64), state);
+      const before = readOnlyCheckpointSnapshot(path);
+
+      assert.throws(
+        () => DurableState.openForEnrichment(path),
+        err => {
+          assert.ok(err instanceof Error);
+          assert.ok(err.message.startsWith('Checkpoint has an active discovery interval; cannot open for enrichment'));
+          assert.match(err.message, /export\/export_results/);
+          assert.match(err.message, /resume.*known-snapshot|known-snapshot.*resume/);
+          assert.match(err.message, /cancel\/cancel_crawl/);
+          return true;
+        },
+      );
+      assert.deepEqual(readOnlyCheckpointSnapshot(path), before);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }
+});

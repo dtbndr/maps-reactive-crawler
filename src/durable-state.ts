@@ -1339,11 +1339,17 @@ export class DurableState {
         }
         if (isAlive(pid)) throw new Error('Database is already owned');
         if (!traversal.cleanPauseEvidence) {
-          throw new Error('Checkpoint has unresolved crash recovery; cannot open for enrichment');
+          throw new Error(
+            'Checkpoint has unresolved crash recovery; cannot open for enrichment. ' +
+              'Read-only export/export_results still works; run resume if preview recovery is known-snapshot, or run cancel/cancel_crawl if abandoning discovery to release stale ownership and unlock enrichment on already-collected places.',
+          );
         }
       }
       if (traversal.activeInterval === true) {
-        throw new Error('Checkpoint has an active discovery interval; cannot open for enrichment');
+        throw new Error(
+          'Checkpoint has an active discovery interval; cannot open for enrichment. ' +
+            'Read-only export/export_results still works; run resume if preview recovery is known-snapshot, or run cancel/cancel_crawl if abandoning discovery to release stale ownership and unlock enrichment on already-collected places.',
+        );
       }
       db.prepare('INSERT OR REPLACE INTO owner(id,pid) VALUES(1,?)').run(process.pid);
       db.exec('COMMIT');

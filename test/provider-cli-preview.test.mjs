@@ -299,3 +299,39 @@ test('--preview --wait --max-wait-ms 250 on resume echoes maxWaitMs without muta
   assert.equal(shown.invocation.limits.activeTime, 10000);
  } finally { rmSync(dir, {recursive:true, force:true}); }
 });
+
+test('--preview on blocked resume surfaces recoveryBlock without leaking knownIds or API key', () => {
+ const dir = mkdtempSync(join(tmpdir(), 'cli-resume-preview-blocked-'));
+ try {
+  const checkpoint = join(dir, 'checkpoint.db');
+  let state = createTraversal(geometry, { cells: 5, submissions: 5, activeTime: 10000 });
+  state = reserveSubmission(admitNextCell(state), '0,0');
+  state = {
+   ...state,
+   recoveryPending: true,
+   submissions: 2,
+   admitted: ['0,0', '0,1'],
+   cells: { '0,0': { outcome: 'nonempty' }, '0,1': { outcome: 'running' } },
+   attempts: [
+    { id: 'work:0,0:attempt:1', workId: 'work:0,0', cellKey: '0,0', status: 'observed', knownId: 'hist-secret-snap-00' },
+    { id: 'work:0,1:attempt:1', workId: 'work:0,1', cellKey: '0,1', status: 'dispatched' },
+   ],
+  };
+  DurableState.createBound(checkpoint, resumeBinding, state);
+  const before = tables(checkpoint);
+  const result = cli(dir, ['dist/cli.js','resume','--provider','bright-data','--checkpoint',checkpoint,'--account','synthetic','--dataset',DATASET,'--preview']);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.credentialRead, false); assert.equal(result.networkCalled, false);
+  assert.deepEqual(tables(checkpoint), before);
+  const shown = JSON.parse(result.stdout);
+  assert.equal(shown.resume.recovery, 'blocked');
+  assert.deepEqual(shown.resume.knownIds, [{ attemptId: 'work:0,0:attempt:1', id: 'hist-secret-snap-00' }]);
+  assert.equal(shown.resume.recoveryBlock?.reason, 'pre-id-attempt');
+  assert.deepEqual(shown.resume.recoveryBlock?.blockingAttempts, [
+   { attemptId: 'work:0,1:attempt:1', cellKey: '0,1', status: 'dispatched', hasKnownId: false },
+  ]);
+  assert.match(shown.resume.recoveryBlock.summary, /work:0,1:attempt:1/);
+  assert.doesNotMatch(shown.resume.recoveryBlock.summary, /hist-secret-snap-00/);
+  assert.doesNotMatch(result.stdout, /synthetic-key/);
+ } finally { rmSync(dir, {recursive:true, force:true}); }
+});
