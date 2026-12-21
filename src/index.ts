@@ -1,6 +1,11 @@
+import type { GeoJsonMultiPolygon, GeoJsonPolygon } from './polygon.js';
+
 export const EARTH_RADIUS_METERS = 6_371_008.8;
 export type Coordinate = { latitude: number; longitude: number };
-export type Area = { type: 'bbox'; south: number; north: number; west: number; east: number } | { type: 'radius'; radius: number };
+export type Area =
+  | { type: 'bbox'; south: number; north: number; west: number; east: number }
+  | { type: 'radius'; radius: number }
+  | { type: 'polygon'; polygon: GeoJsonPolygon | GeoJsonMultiPolygon };
 export type GeometryInput = { seed: Coordinate; spacing: number; area: Area };
 export type Geometry = GeometryInput;
 export type CandidateClass = 'inside' | 'outside' | 'unverified';
@@ -24,6 +29,8 @@ export function validateGeometry(input: GeometryInput): Geometry {
     const ratio = Math.sin(delta) / Math.cos(phi);
     const longitudeReach = Math.asin(ratio);
     if (!Number.isFinite(ratio) || !Number.isFinite(longitudeReach) || longitudeReach >= Math.PI - Math.abs(lambda)) throw new Error('Radius reaches longitude seam');
+  } else if (area.type === 'polygon') {
+    return input;
   } else throw new Error('Invalid area');
   return input;
 }
@@ -51,6 +58,7 @@ export function isCellEligible(geometry: Geometry, column: number, row: number):
   }
   const area = geometry.area;
   if (area.type === 'bbox') return point.latitude >= area.south && point.latitude <= area.north && point.longitude >= area.west && point.longitude <= area.east;
+  if (area.type === 'polygon') return false;
   return haversineDistance(geometry.seed, point) <= area.radius;
 }
 
@@ -64,6 +72,7 @@ export function classifyCandidate(geometry: Geometry, candidate: Coordinate | nu
   if (!candidate || !finiteCoordinate(candidate)) return 'unverified';
   const area = geometry.area;
   if (area.type === 'bbox') return candidate.latitude >= area.south && candidate.latitude <= area.north && candidate.longitude >= area.west && candidate.longitude <= area.east ? 'inside' : 'outside';
+  if (area.type === 'polygon') return 'outside';
   return haversineDistance(geometry.seed, candidate) <= area.radius ? 'inside' : 'outside';
 }
 
@@ -72,6 +81,25 @@ export function neighbors(_geometry: Geometry, column: number, row: number): [nu
   return [[column,row+1],[column,row-1],[column+1,row],[column-1,row]];
 }
 
+export {
+  PolygonValidationError,
+  MAX_POLYGON_VERTICES,
+  MAX_POLYGON_RINGS,
+  MAX_POLYGON_BYTES,
+  MAX_POLYGON_FILE_BYTES,
+  validateGeoJsonPolygon,
+  parseGeoJsonPolygon,
+  pointInPolygonInclusive,
+  polygonAreaKm2,
+  summarizePolygonArea,
+} from './polygon.js';
+export type {
+  GeoJsonPosition,
+  GeoJsonRing,
+  GeoJsonPolygon,
+  GeoJsonMultiPolygon,
+  PolygonAreaSummary,
+} from './polygon.js';
 export { validateOperatorConfig, parseSyntheticFixture, start, resume, status, exportResults, cancelCheckpoint as cancel } from './operator.js';
 export type { OperatorConfig, SyntheticFixture, ParsedSyntheticFixture, OperatorRunResult, OperatorStartOptions, OperatorResumeOptions, OperatorStatus, OperatorExport, OperatorDedupedExport, OperatorOccurrence, ProviderPlaceIdGroup, ExportProjection, ExportCounts, ExportCaveats, ExportDedupeInfo, ExportFormat, FormattedExport, ExportSummary } from './operator.js';
 export { createTraversal, admitNextCell, applyDiscoveryResult, reserveSubmission, dispatchSubmission, debitActiveTime, markUncertain, observeKnownId, cancelTraversal, reportTraversal, skipAttempt, authorizeResend, retryKnownIdObservation, pauseTraversal, resumeTraversal, updateTraversalLimits, promoteCellsBlocked } from './traversal.js';
