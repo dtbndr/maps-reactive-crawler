@@ -4,12 +4,21 @@ import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { isAssignedIsoCountry } from './iso-country.js';
+import {
+  PolygonValidationError,
+  validateGeoJsonPolygon,
+  type GeoJsonMultiPolygon,
+  type GeoJsonPolygon,
+} from './polygon.js';
 
 export type LocationCandidate = {
   label: string;
   country: string;
   latitude: number;
   longitude: number;
+  boundingbox?: [number, number, number, number];
+  boundary?: GeoJsonPolygon | GeoJsonMultiPolygon;
+  boundaryError?: string;
 };
 
 export type ResolvedLocation = {
@@ -19,6 +28,9 @@ export type ResolvedLocation = {
   latitude: number;
   longitude: number;
   attribution: string;
+  boundingbox?: [number, number, number, number];
+  boundary?: GeoJsonPolygon | GeoJsonMultiPolygon;
+  boundaryError?: string;
 };
 
 export type ResolveStartLocationOptions = {
@@ -60,7 +72,102 @@ export class LocationBoundaryError extends Error {
 const MAX_RESPONSE_BYTES = 1024 * 1024;
 const DEFAULT_TIMEOUT_MS = 15_000;
 const DEFAULT_MIN_INTERVAL_MS = 1000;
+const DEFAULT_POLYGON_THRESHOLD = 0.001;
 const OSM_ATTRIBUTION = '© OpenStreetMap contributors';
+
+function resolveBoundaryOptions(config: {
+  includeBoundary?: boolean;
+  polygonThreshold?: number;
+}): { includeBoundary: boolean; polygonThreshold: number } {
+  const includeBoundary = config.includeBoundary ?? true;
+  if (!includeBoundary && config.polygonThreshold !== undefined) {
+    throw new Error('polygonThreshold cannot be set when includeBoundary is false');
+  }
+  const polygonThreshold = config.polygonThreshold ?? DEFAULT_POLYGON_THRESHOLD;
+  if (
+    typeof polygonThreshold !== 'number' ||
+    !Number.isFinite(polygonThreshold) ||
+    polygonThreshold <= 0 ||
+    polygonThreshold > 1
+  ) {
+    throw new Error('Invalid polygonThreshold: expected a finite number in (0, 1]');
+  }
+  return { includeBoundary, polygonThreshold };
+}
+
+function parseBoundingBox(raw: unknown): [number, number, number, number] | undefined {
+  if (!Array.isArray(raw) || raw.length !== 4) return undefined;
+  const parsed: number[] = [];
+  for (const item of raw) {
+    let n: number;
+    if (typeof item === 'number') {
+      n = item;
+    } else if (typeof item === 'string' && item.trim().length > 0) {
+      n = Number(item);
+    } else {
+      return undefined;
+    }
+    if (!Number.isFinite(n)) return undefined;
+    parsed.push(n);
+  }
+  const [south, north, west, east] = parsed as [number, number, number, number];
+  if (south <= -90 || north >= 90 || south >= north) return undefined;
+  if (west <= -180 || east >= 180 || west >= east) return undefined;
+  return [south, north, west, east];
+}
+
+function parseNominatimBoundary(
+  raw: unknown,
+): { boundary?: GeoJsonPolygon | GeoJsonMultiPolygon; boundaryError?: string } {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const geoType = (raw as Record<string, unknown>).type;
+  if (geoType !== 'Polygon' && geoType !== 'MultiPolygon') return {};
+  try {
+    return { boundary: validateGeoJsonPolygon(raw) };
+  } catch (error) {
+    const reason =
+      error instanceof PolygonValidationError ? error.message : 'Invalid polygon geometry';
+    return {
+      boundaryError: `Candidate boundary rejected: ${reason}. Retry with a larger --polygon-threshold (e.g. 0.005) or specify an explicit --bbox.`,
+    };
+  }
+}
+
+function formatSelectionDisplay(
+  country: string,
+  attribution: string,
+  candidates: LocationCandidate[],
+): string {
+  const compactCandidates = candidates.map((c) => ({
+    label: c.label,
+    country: c.country,
+    latitude: c.latitude,
+    longitude: c.longitude,
+    ...(c.boundingbox !== undefined ? { boundingbox: c.boundingbox } : {}),
+    ...(c.boundary !== undefined ? { hasBoundary: true } : {}),
+    ...(c.boundaryError !== undefined ? { boundaryError: c.boundaryError } : {}),
+  }));
+  return JSON.stringify({ country, attribution, candidates: compactCandidates }, null, 2);
+}
+
+function toResolvedLocation(
+  text: string,
+  country: string,
+  attribution: string,
+  chosen: LocationCandidate,
+): ResolvedLocation {
+  return {
+    text,
+    label: chosen.label,
+    country,
+    latitude: chosen.latitude,
+    longitude: chosen.longitude,
+    attribution,
+    ...(chosen.boundingbox !== undefined ? { boundingbox: chosen.boundingbox } : {}),
+    ...(chosen.boundary !== undefined ? { boundary: chosen.boundary } : {}),
+    ...(chosen.boundaryError !== undefined ? { boundaryError: chosen.boundaryError } : {}),
+  };
+}
 
 function parseEndpoint(endpoint: string): URL {
   const url = new URL(endpoint);
@@ -107,7 +214,24 @@ function validateResult(
     ) {
       throw new Error('Invalid candidate or country mismatch');
     }
-    return { label: c.label, country, latitude: c.latitude, longitude: c.longitude };
+    const boundingbox = parseBoundingBox(c.boundingbox);
+    const boundary = c.boundary !== undefined ? validateGeoJsonPolygon(c.boundary) : undefined;
+    let boundaryError: string | undefined;
+    if (c.boundaryError !== undefined) {
+      if (typeof c.boundaryError !== 'string' || !c.boundaryError.trim()) {
+        throw new Error('Invalid candidate or country mismatch');
+      }
+      boundaryError = c.boundaryError;
+    }
+    return {
+      label: c.label,
+      country,
+      latitude: c.latitude,
+      longitude: c.longitude,
+      ...(boundingbox !== undefined ? { boundingbox } : {}),
+      ...(boundary !== undefined ? { boundary } : {}),
+      ...(boundaryError !== undefined ? { boundaryError } : {}),
+    };
   });
   return { candidates, attribution: result.attribution };
 }
@@ -132,6 +256,9 @@ export async function lookupLocation(
           : 'Location search HTTP 403: denied',
       );
     }
+    if (error instanceof LocationBoundaryError) {
+      throw error;
+    }
     throw new Error('Location resolver failed');
   }
   const { attribution, candidates } = validateResult(raw, country);
@@ -146,7 +273,7 @@ export async function resolveLocation(
   select: LocationSelection,
 ): Promise<{ country: string; latitude: number; longitude: number }> {
   const { attribution, candidates } = await lookupLocation(query, country, resolver);
-  const display = JSON.stringify({ country, attribution, candidates }, null, 2);
+  const display = formatSelectionDisplay(country, attribution, candidates);
   const selected = await select(display, candidates);
   if (selected === null) throw new Error('Location selection cancelled');
   if (!Number.isInteger(selected) || selected < 0 || selected >= candidates.length) {
@@ -178,25 +305,11 @@ export async function resolveStartLocation(
         `--location-select ${options.selectNumber} exceeds the ${candidates.length} candidates returned`,
       );
     }
-    return {
-      text: normalizedText,
-      label: chosen.label,
-      country,
-      latitude: chosen.latitude,
-      longitude: chosen.longitude,
-      attribution,
-    };
+    return toResolvedLocation(normalizedText, country, attribution, chosen);
   }
   if (candidates.length === 1) {
     const chosen = candidates[0]!;
-    return {
-      text: normalizedText,
-      label: chosen.label,
-      country,
-      latitude: chosen.latitude,
-      longitude: chosen.longitude,
-      attribution,
-    };
+    return toResolvedLocation(normalizedText, country, attribution, chosen);
   }
   if (!options.interactive) {
     const lines = candidates
@@ -207,21 +320,14 @@ export async function resolveStartLocation(
     );
   }
   const select = options.select ?? selectLocationOnTerminal;
-  const display = JSON.stringify({ country, attribution, candidates }, null, 2);
+  const display = formatSelectionDisplay(country, attribution, candidates);
   const selected = await select(display, candidates);
   if (selected === null) throw new Error('Location selection cancelled');
   if (!Number.isInteger(selected) || selected < 0 || selected >= candidates.length) {
     throw new Error('Invalid candidate selection');
   }
   const chosen = candidates[selected]!;
-  return {
-    text: normalizedText,
-    label: chosen.label,
-    country,
-    latitude: chosen.latitude,
-    longitude: chosen.longitude,
-    attribution,
-  };
+  return toResolvedLocation(normalizedText, country, attribution, chosen);
 }
 
 const terminalHelper = String.raw`
@@ -275,11 +381,18 @@ export const selectLocationOnTerminal: LocationSelection = async (display, candi
   });
 };
 
-async function readBoundedText(response: Response): Promise<string> {
+async function readBoundedText(response: Response, includeBoundary: boolean): Promise<string> {
+  const makeOversizeError = (): Error =>
+    includeBoundary
+      ? new LocationBoundaryError(
+          'Location search response too large (> 1 MiB) with boundary geometry; retry with a larger --polygon-threshold (e.g. 0.005) or --no-boundary',
+        )
+      : new Error('Search response too large');
+
   if (!response.body) {
     const text = await response.text();
     if (Buffer.byteLength(text, 'utf8') > MAX_RESPONSE_BYTES) {
-      throw new Error('Search response too large');
+      throw makeOversizeError();
     }
     return text;
   }
@@ -293,7 +406,7 @@ async function readBoundedText(response: Response): Promise<string> {
       total += value.byteLength;
       if (total > MAX_RESPONSE_BYTES) {
         await reader.cancel().catch(() => {});
-        throw new Error('Search response too large');
+        throw makeOversizeError();
       }
       chunks.push(value);
     }
@@ -308,9 +421,12 @@ export function createNominatimResolver(config: {
   identification: string;
   fetchFn?: typeof fetch;
   timeoutMs?: number;
+  includeBoundary?: boolean;
+  polygonThreshold?: number;
 }): LocationResolver {
   const endpoint = parseEndpoint(config.endpoint);
   if (!config.identification.trim()) throw new Error('Identification required');
+  const { includeBoundary, polygonThreshold } = resolveBoundaryOptions(config);
   const fetchImpl = config.fetchFn ?? fetch;
   const timeoutMs = config.timeoutMs ?? DEFAULT_TIMEOUT_MS;
 
@@ -323,6 +439,10 @@ export function createNominatimResolver(config: {
     url.searchParams.set('countrycodes', country.toLowerCase());
     url.searchParams.set('format', 'jsonv2');
     url.searchParams.set('addressdetails', '1');
+    if (includeBoundary) {
+      url.searchParams.set('polygon_geojson', '1');
+      url.searchParams.set('polygon_threshold', String(polygonThreshold));
+    }
 
     const response = await fetchImpl(url.toString(), {
       method: 'GET',
@@ -339,7 +459,7 @@ export function createNominatimResolver(config: {
       throw new Error('Search request failed');
     }
 
-    const body: unknown = JSON.parse(await readBoundedText(response));
+    const body: unknown = JSON.parse(await readBoundedText(response, includeBoundary));
     if (!Array.isArray(body)) throw new Error('Invalid Search response');
 
     const candidates: LocationCandidate[] = body.map((value: unknown) => {
@@ -373,7 +493,19 @@ export function createNominatimResolver(config: {
       ) {
         throw new Error('Invalid Search candidate');
       }
-      return { label: item.display_name, country: code.toUpperCase(), latitude, longitude };
+      const boundingbox = parseBoundingBox(item.boundingbox);
+      const { boundary, boundaryError } = includeBoundary
+        ? parseNominatimBoundary(item.geojson)
+        : {};
+      return {
+        label: item.display_name,
+        country: code.toUpperCase(),
+        latitude,
+        longitude,
+        ...(boundingbox !== undefined ? { boundingbox } : {}),
+        ...(boundary !== undefined ? { boundary } : {}),
+        ...(boundaryError !== undefined ? { boundaryError } : {}),
+      };
     });
 
     return { candidates, attribution: OSM_ATTRIBUTION };
@@ -415,8 +547,11 @@ export function createLocationResolver(config: {
   fetchFn?: typeof fetch;
   timeoutMs?: number;
   minIntervalMs?: number;
+  includeBoundary?: boolean;
+  polygonThreshold?: number;
 }): LocationResolver {
   const endpoint = parseEndpoint(config.endpoint);
+  const { includeBoundary, polygonThreshold } = resolveBoundaryOptions(config);
   const nominatim = createNominatimResolver(config);
   const minIntervalMs = config.minIntervalMs ?? DEFAULT_MIN_INTERVAL_MS;
   const timingPath = join(config.directory, 'last-request.json');
@@ -437,8 +572,11 @@ export function createLocationResolver(config: {
       throw new Error('Explicit query and country required');
     }
     const normalizedQuery = query.trim();
+    const keyPayload = includeBoundary
+      ? [endpoint.href, normalizedQuery, country, 'boundary', polygonThreshold]
+      : [endpoint.href, normalizedQuery, country];
     const key = createHash('sha256')
-      .update(JSON.stringify([endpoint.href, normalizedQuery, country]))
+      .update(JSON.stringify(keyPayload))
       .digest('hex');
     const cachePath = join(config.directory, `${key}.json`);
 
