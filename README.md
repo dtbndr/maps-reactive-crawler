@@ -1,6 +1,6 @@
 # Maps Reactive Crawler
 
-An early-stage, MIT-licensed, operator-run Google Maps spatial crawler (`v0.6.0`) built as a TypeScript library, CLI, Agent Skill, and local `stdio` MCP server with SQLite checkpoints. A crawl starts from one operator-supplied coordinate or resolved location and reactively expands to neighboring cells based on results, within explicit geographic and work limits.
+An early-stage, MIT-licensed, operator-run Google Maps spatial crawler (`v0.7.0`) built as a TypeScript library, CLI, Agent Skill, and local `stdio` MCP server with SQLite checkpoints. A crawl starts from one operator-supplied coordinate or resolved location and reactively expands to neighboring cells based on results, within explicit geographic and work limits.
 
 **Contents**
 
@@ -59,13 +59,15 @@ An early-stage, MIT-licensed, operator-run Google Maps spatial crawler (`v0.6.0`
 | 2026-12-20 | Bounded `$0`-Bright-Data-spend local `stdio` MCP enrichment chat-app probe over `dist/mcp.js` (12 tools, empty-env `preview_enrich`, blocked `enrich_places(webSearch: true)`, live `enrich_places(verifyHttp: true)`, `list_website_candidates` → host web search → `record_website_evidence` with default live `verifyHttp: true`, `crawl_status`, `export_results`, and settled idempotency) |
 | 2026-12-20 | Claude Desktop `v0.5.1` local `stdio` MCP dogfooding probe (`$0` `preview_start` echoing default `maxWaitMs: 90000`, blocked `preview_resume` `recoveryBlock` diagnostics on a pre-ID crash, `openForEnrichment` hint + `cancel_crawl` enrichment unlock; plus a 2-cell bounded live crawl exercising `wait-slice-reached` between cells, `observation-pending` at the 90 s slice, zero-resend `resume_crawl` completion, and `insideOnly`/`dedupe` CSV export) |
 | 2026-12-21 | Bounded `$0`-spend live `harvest --max-places 3` probe on a simulated `v0.5.1` SQLite checkpoint (Stage 1 `enrich --verify-http`, `12/12` live HTTPS pages `ok` across 2 verified UK sites, idempotent repeat `harvest`, CSV/JSONL export without `cleanText` leakage, and 14-tool `stdio` MCP `crawl_status` + `get_website_pages`) |
+| 2026-12-21 | Claude Desktop `v0.6.0` `$0`-spend live harvest dogfooding probe on a pre-`v0.5.1` (`v0.5.0`) checkpoint (`11/11` inside `own_website` places harvested in ~44 s, `0%` WAF blocking, `38/40` pages `ok`; identified empty-body script-driven `js_shell` classifier gap fixed in `v0.7.0`) |
+| 2026-12-21 | Bounded `$0`-spend live Nominatim CLI smoke and Claude Desktop `v0.7.0` MCP polygon boundary dogfooding probe (`York, GB`: default `polygon_geojson=1&polygon_threshold=0.001` returning 161-vertex `Polygon` + `areaSummary` `271.09 km²` / `68` estimated grid cells, per-candidate point fallback, verbatim `Seed outside polygon` fail-closed guard, `includeBoundary: false` cache isolation, and `polygonThreshold: 0.005` ~39-point tolerance tuning) |
 
 ---
 
 ## Installation and setup
 
 > [!NOTE]
-> `v0.6.0` is packaged for local/Git checkout use only (`"private": true` in [package.json](package.json); not published to npm—do not run `npx maps-reactive-crawler`).
+> `v0.7.0` is packaged for local/Git checkout use only (`"private": true` in [package.json](package.json); not published to npm—do not run `npx maps-reactive-crawler`).
 
 Install [mise](https://mise.jdx.dev/) (`mise.toml` pins Node `26.13.1`, `engines.node: ">=26 <27"`), then install and verify:
 
