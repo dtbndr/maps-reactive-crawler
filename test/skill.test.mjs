@@ -235,6 +235,11 @@ test('SKILL.md documents required safety, export_summary, and fail-closed anchor
     'wait-slice-reached',
     'recoveryBlock',
     'cancel_crawl',
+    '--no-boundary',
+    '--polygon-threshold',
+    '--polygon-file',
+    '--polygon-json',
+    'areaSummary',
   ]) {
     assert.ok(raw.includes(anchor), `expected SKILL.md to include "${anchor}"`);
   }

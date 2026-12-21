@@ -2154,3 +2154,290 @@ test('record_website_evidence prefixes entries[index].providerPlaceId and entrie
   assert.equal(emptyUrl1.isError, true);
   assert.match(emptyUrl1.content[0].text, /Invalid "entries\[1\]\.url":/);
 });
+
+const SAMPLE_YORK_POLYGON = {
+  type: 'Polygon',
+  coordinates: [[
+    [-1.15, 53.92],
+    [-1.02, 53.92],
+    [-1.02, 54.0],
+    [-1.15, 54.0],
+    [-1.15, 53.92],
+  ]],
+};
+
+test('listMcpTools exposes boundary/polygon schemas on lookup_location, preview_start, and start_crawl while keeping 14 tools, coordinates-only start, openWorldHint: false, and no oneOf/anyOf', () => {
+  const tools = listMcpTools();
+  assert.equal(tools.length, 14);
+  const byName = new Map(tools.map(t => [t.name, t]));
+
+  const lookup = byName.get('lookup_location');
+  assert.ok(lookup.inputSchema.properties.includeBoundary, 'lookup_location must expose includeBoundary');
+  assert.equal(lookup.inputSchema.properties.includeBoundary.type, 'boolean');
+  assert.ok(lookup.inputSchema.properties.polygonThreshold, 'lookup_location must expose polygonThreshold');
+  assert.equal(lookup.inputSchema.properties.polygonThreshold.type, 'number');
+  assert.equal(lookup.inputSchema.properties.polygonThreshold.exclusiveMinimum, 0);
+  assert.equal(lookup.inputSchema.properties.polygonThreshold.maximum, 1);
+  assert.equal(lookup.inputSchema.required?.includes('includeBoundary') ?? false, false);
+  assert.equal(lookup.inputSchema.required?.includes('polygonThreshold') ?? false, false);
+  assert.match(lookup.description, /boundary/i);
+  assert.match(lookup.description, /polygon/i);
+
+  for (const name of ['preview_start', 'start_crawl']) {
+    const tool = byName.get(name);
+    assert.ok(tool.inputSchema.properties.polygon, `${name} must expose optional polygon`);
+    assert.equal(tool.inputSchema.properties.polygon.type, 'object');
+    assert.equal(tool.inputSchema.properties.polygon.additionalProperties, false);
+    assert.deepEqual(tool.inputSchema.properties.polygon.required, ['type', 'coordinates']);
+    assert.deepEqual(tool.inputSchema.properties.polygon.properties.type, {
+      type: 'string',
+      enum: ['Polygon', 'MultiPolygon'],
+    });
+    assert.equal(tool.inputSchema.properties.polygon.properties.coordinates.type, 'array');
+    assert.ok(tool.inputSchema.properties.polygonFile, `${name} must expose optional polygonFile`);
+    assert.equal(tool.inputSchema.properties.polygonFile.type, 'string');
+    assert.equal(tool.inputSchema.properties.polygonFile.minLength, 1);
+    assert.equal(tool.inputSchema.required?.includes('polygon') ?? false, false);
+    assert.equal(tool.inputSchema.required?.includes('polygonFile') ?? false, false);
+    assert.equal(tool.inputSchema.required?.includes('lat'), true, `${name} must keep lat required`);
+    assert.equal(tool.inputSchema.required?.includes('lon'), true, `${name} must keep lon required`);
+    assert.equal('location' in tool.inputSchema.properties, false, `${name} must remain coordinates-only`);
+    assert.match(tool.description, /polygon/i);
+    assert.match(tool.description, /areaSummary\.estimatedGridCells/);
+  }
+  assert.equal(byName.get('preview_start').annotations.openWorldHint, false);
+});
+
+test('lookup_location maps includeBoundary and polygonThreshold to CLI flags and rejects invalid combinations without invoking runCli', async () => {
+  const recordedArgvs = [];
+  const spyRunCli = async (argv, _lib, io) => {
+    recordedArgvs.push(argv);
+    io.stdout(`${JSON.stringify({ country: 'GB', attribution: 'Test', candidates: [] })}\n`);
+    return 0;
+  };
+
+  const noBoundaryRes = await callMcpTool(
+    'lookup_location',
+    { text: 'York', country: 'GB', fixture: '/tmp/loc.json', includeBoundary: false },
+    { runCli: spyRunCli },
+  );
+  assert.notEqual(noBoundaryRes.isError, true, noBoundaryRes.content[0]?.text);
+
+  const thresholdRes = await callMcpTool(
+    'lookup_location',
+    {
+      text: 'York',
+      country: 'GB',
+      endpoint: 'https://nominatim.example/search',
+      cache: '/tmp/cache',
+      userAgent: 'test-agent/1.0',
+      includeBoundary: true,
+      polygonThreshold: 0.005,
+    },
+    { runCli: spyRunCli },
+  );
+  assert.notEqual(thresholdRes.isError, true, thresholdRes.content[0]?.text);
+
+  assert.equal(recordedArgvs.length, 2);
+  assert.deepEqual(recordedArgvs[0], [
+    'location', '--text', 'York', '--country', 'GB', '--fixture', '/tmp/loc.json', '--no-boundary', '--json',
+  ]);
+  assert.deepEqual(recordedArgvs[1], [
+    'location',
+    '--text', 'York',
+    '--country', 'GB',
+    '--endpoint', 'https://nominatim.example/search',
+    '--cache', '/tmp/cache',
+    '--user-agent', 'test-agent/1.0',
+    '--polygon-threshold', '0.005',
+    '--json',
+  ]);
+
+  let blockedCalls = 0;
+  const blockedSpy = async () => {
+    blockedCalls++;
+    return 0;
+  };
+
+  const conflictRes = await callMcpTool(
+    'lookup_location',
+    { text: 'York', country: 'GB', fixture: '/tmp/loc.json', includeBoundary: false, polygonThreshold: 0.01 },
+    { runCli: blockedSpy },
+  );
+  assert.equal(conflictRes.isError, true);
+  assert.match(conflictRes.content[0].text, /polygonThreshold.*includeBoundary/i);
+
+  for (const badThreshold of [0, -0.1, 1.01, Number.NaN, Number.POSITIVE_INFINITY, '0.01']) {
+    const res = await callMcpTool(
+      'lookup_location',
+      { text: 'York', country: 'GB', fixture: '/tmp/loc.json', polygonThreshold: badThreshold },
+      { runCli: blockedSpy },
+    );
+    assert.equal(res.isError, true, `expected rejection for polygonThreshold=${String(badThreshold)}`);
+    assert.match(res.content[0].text, /Invalid "polygonThreshold"/);
+  }
+  assert.equal(blockedCalls, 0);
+});
+
+test('lookup_location returns boundary, boundingbox, and boundaryError from fixture candidates and strips boundary when includeBoundary: false', async () => {
+  await withTempDirAsync(async dir => {
+    const fixturePath = join(dir, 'boundary-fixture.json');
+    writeFileSync(
+      fixturePath,
+      JSON.stringify({
+        attribution: 'Synthetic boundary source',
+        candidates: [
+          {
+            label: 'York, England',
+            country: 'GB',
+            latitude: 53.9591,
+            longitude: -1.0815,
+            boundingbox: [53.92, 54.0, -1.15, -1.02],
+            boundary: SAMPLE_YORK_POLYGON,
+          },
+          {
+            label: 'Broken City, England',
+            country: 'GB',
+            latitude: 53.96,
+            longitude: -1.08,
+            boundingbox: [53.92, 54.0, -1.15, -1.02],
+            boundaryError: 'Candidate boundary rejected: too many vertices',
+          },
+        ],
+      }),
+    );
+
+    const listed = await callMcpTool('lookup_location', {
+      text: 'York',
+      country: 'GB',
+      fixture: fixturePath,
+    });
+    assert.notEqual(listed.isError, true, listed.content[0]?.text);
+    assert.deepEqual(listed.structuredContent?.candidates?.[0]?.boundary, SAMPLE_YORK_POLYGON);
+    assert.deepEqual(listed.structuredContent?.candidates?.[0]?.boundingbox, [53.92, 54.0, -1.15, -1.02]);
+    assert.equal(listed.structuredContent?.candidates?.[1]?.boundaryError, 'Candidate boundary rejected: too many vertices');
+
+    const selected = await callMcpTool('lookup_location', {
+      text: 'York',
+      country: 'GB',
+      fixture: fixturePath,
+      select: 1,
+    });
+    assert.notEqual(selected.isError, true, selected.content[0]?.text);
+    assert.deepEqual(selected.structuredContent?.boundary, SAMPLE_YORK_POLYGON);
+    assert.deepEqual(selected.structuredContent?.boundingbox, [53.92, 54.0, -1.15, -1.02]);
+
+    const stripped = await callMcpTool('lookup_location', {
+      text: 'York',
+      country: 'GB',
+      fixture: fixturePath,
+      includeBoundary: false,
+    });
+    assert.notEqual(stripped.isError, true, stripped.content[0]?.text);
+    assert.equal('boundary' in (stripped.structuredContent?.candidates?.[0] ?? {}), false);
+    assert.equal('boundaryError' in (stripped.structuredContent?.candidates?.[1] ?? {}), false);
+  });
+});
+
+test('preview_start and start_crawl enforce exactly-one among radiusMeters, bbox, polygon, and polygonFile and map polygon/polygonFile to CLI flags', async () => {
+  const recordedArgvs = [];
+  const spyRunCli = async (argv, _lib, io) => {
+    recordedArgvs.push(argv);
+    io.stdout(`${JSON.stringify({ ok: true })}\n`);
+    return 0;
+  };
+
+  const { radiusMeters: _omitted, ...baseNoArea } = baseStartArgs('/tmp/poly.db');
+
+  const previewPoly = await callMcpTool(
+    'preview_start',
+    { ...baseNoArea, polygon: SAMPLE_YORK_POLYGON },
+    { runCli: spyRunCli },
+  );
+  assert.notEqual(previewPoly.isError, true, previewPoly.content[0]?.text);
+
+  const startPolyFile = await callMcpTool(
+    'start_crawl',
+    { ...baseNoArea, polygonFile: '/tmp/york.geojson', confirm: true },
+    { runCli: spyRunCli },
+  );
+  assert.notEqual(startPolyFile.isError, true, startPolyFile.content[0]?.text);
+
+  assert.equal(recordedArgvs.length, 2);
+  const polyFlagIdx = recordedArgvs[0].indexOf('--polygon-json');
+  assert.notEqual(polyFlagIdx, -1, 'expected --polygon-json flag');
+  assert.deepEqual(JSON.parse(recordedArgvs[0][polyFlagIdx + 1]), SAMPLE_YORK_POLYGON);
+
+  const fileFlagIdx = recordedArgvs[1].indexOf('--polygon-file');
+  assert.notEqual(fileFlagIdx, -1, 'expected --polygon-file flag');
+  assert.equal(recordedArgvs[1][fileFlagIdx + 1], '/tmp/york.geojson');
+
+  let blockedCalls = 0;
+  const blockedSpy = async () => {
+    blockedCalls++;
+    return 0;
+  };
+
+  const invalidAreaCombos = [
+    baseNoArea,
+    { ...baseNoArea, radiusMeters: 1000, polygon: SAMPLE_YORK_POLYGON },
+    { ...baseNoArea, radiusMeters: 1000, polygonFile: '/tmp/york.geojson' },
+    { ...baseNoArea, bbox: { south: 53.9, north: 54.0, west: -1.15, east: -1.0 }, polygon: SAMPLE_YORK_POLYGON },
+    { ...baseNoArea, bbox: { south: 53.9, north: 54.0, west: -1.15, east: -1.0 }, polygonFile: '/tmp/york.geojson' },
+    { ...baseNoArea, polygon: SAMPLE_YORK_POLYGON, polygonFile: '/tmp/york.geojson' },
+  ];
+  for (const args of invalidAreaCombos) {
+    const res = await callMcpTool('preview_start', args, { runCli: blockedSpy });
+    assert.equal(res.isError, true, `expected area exclusivity rejection for keys ${Object.keys(args).join(',')}`);
+    assert.match(res.content[0].text, /exactly one/i);
+  }
+  assert.equal(blockedCalls, 0);
+});
+
+test('preview_start with inline polygon returns areaSummary with zero credentials, zero network calls, and zero checkpoint writes', async () => {
+  const savedKey = process.env.BRIGHT_DATA_API_KEY;
+  const savedFetch = globalThis.fetch;
+  delete process.env.BRIGHT_DATA_API_KEY;
+  globalThis.fetch = async () => {
+    throw new Error('preview_start must not call fetch');
+  };
+  try {
+    await withTempDirAsync(async dir => {
+      const checkpoint = join(dir, 'not-created-polygon.db');
+      const { radiusMeters: _omitted, ...baseNoArea } = baseStartArgs(checkpoint);
+      const result = await callMcpTool('preview_start', {
+        ...baseNoArea,
+        polygon: SAMPLE_YORK_POLYGON,
+      });
+      assert.notEqual(result.isError, true, result.content[0]?.text);
+      assert.equal(result.structuredContent?.kind, 'preview');
+      assert.equal(result.structuredContent?.authorization, 'not-authorized');
+      assert.equal(result.structuredContent?.invocation?.geometry?.area?.type, 'polygon');
+      assert.ok(result.structuredContent?.areaSummary, 'expected areaSummary on polygon preview');
+      assert.equal(result.structuredContent.areaSummary.polygonType, 'Polygon');
+      assert.ok(result.structuredContent.areaSummary.areaKm2 > 0);
+      assert.ok(result.structuredContent.areaSummary.estimatedGridCells > 0);
+      assert.equal(existsSync(checkpoint), false, 'preview_start with polygon must not create checkpoint');
+    });
+  } finally {
+    globalThis.fetch = savedFetch;
+    if (savedKey === undefined) delete process.env.BRIGHT_DATA_API_KEY;
+    else process.env.BRIGHT_DATA_API_KEY = savedKey;
+  }
+});
+
+test('preview_start with polygon rejects seed outside polygon with verbatim Seed outside polygon error', async () => {
+  await withTempDirAsync(async dir => {
+    const checkpoint = join(dir, 'outside-seed.db');
+    const { radiusMeters: _omitted, ...baseNoArea } = baseStartArgs(checkpoint);
+    const result = await callMcpTool('preview_start', {
+      ...baseNoArea,
+      lat: 51.5,
+      lon: -0.1,
+      polygon: SAMPLE_YORK_POLYGON,
+    });
+    assert.equal(result.isError, true);
+    assert.match(result.content[0].text, /Seed outside polygon/);
+    assert.equal(existsSync(checkpoint), false);
+  });
+});
