@@ -513,7 +513,7 @@ test('get_website_pages works read-only on v0.5.1 checkpoints without harvest ta
 
     const db = new DatabaseSync(checkpoint);
     try {
-      db.exec('DROP TABLE IF EXISTS website_pages; DROP TABLE IF EXISTS place_harvest;');
+      db.exec('DROP TABLE IF EXISTS website_pages; DROP TABLE IF EXISTS website_harvest;');
     } finally {
       db.close();
     }
@@ -533,7 +533,7 @@ test('get_website_pages works read-only on v0.5.1 checkpoints without harvest ta
     const verifyDb = new DatabaseSync(checkpoint, { readOnly: true });
     try {
       const tables = verifyDb
-        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('place_harvest', 'website_pages')")
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('website_harvest', 'website_pages')")
         .all();
       assert.equal(tables.length, 0, 'get_website_pages must remain read-only on v0.5.1 checkpoints');
     } finally {

@@ -536,7 +536,7 @@ const TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
           type: 'integer',
           minimum: 1,
           maximum: 10,
-          description: 'Optional maximum pages to fetch per site including homepage (1..10, default 4)',
+          description: 'Optional maximum pages to fetch per site including homepage (1..10, default 6)',
         },
         force: { type: 'boolean', description: 'Re-harvest places that already have a harvest record (default: false)' },
       },

@@ -312,13 +312,13 @@ mise exec -- node dist/cli.js enrich \
 
 `harvest --checkpoint PATH` deterministically fetches the homepage plus top scored 1-hop same-origin subpages over free direct local HTTP (`$0` API spend, no Bright Data credentials or `--confirm` gate) for already-verified (`websiteStatus === 'own_website'` with non-null `verifiedWebsite`) places in a local SQLite checkpoint. It reuses the per-hop DNS/IP SSRF guard from `enrich --verify-http`, extracts structured business signals (emails, phones, social profiles, JSON-LD `LocalBusiness`/`Organization` metadata, and ad/tracking/booking/CMS tech fingerprints), and persists bounded clean page text (`cleanText`, capped at `5,000` chars/page) in SQLite for on-demand inspection via `getWebsitePages` / MCP `get_website_pages`.
 
-- Supports `--inside-only`, `--max-places N` (`>= 1`), `--max-pages-per-site N` (`1..10`, default `4`), `--active-ms N` (`> 0`), and `--force` (re-harvest already harvested places).
+- Supports `--inside-only`, `--max-places N` (`>= 1`), `--max-pages-per-site N` (`1..10`, default `6`), `--active-ms N` (`> 0`), and `--force` (re-harvest already harvested places).
 - Refuses to open checkpoints with an active discovery interval or unresolved crash recovery (identical lock rules to `enrich`; read-only `export` and `get_website_pages` still work, or run `cancel` if abandoning discovery to unlock harvesting).
 - Emits `{ version: 1, command: "harvest", summary, status }` including `status.harvest` (`eligibleOwnWebsite`, `harvested`, `byStatus`: `ok`, `blocked`, `js_shell`, `fetch_error`).
 
 ```sh
 mise exec -- node dist/cli.js harvest \
-  --checkpoint ./crawl.db --inside-only --max-places 10 --max-pages-per-site 4
+  --checkpoint ./crawl.db --inside-only --max-places 10 --max-pages-per-site 6
 ```
 
 ---
