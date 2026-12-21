@@ -730,11 +730,316 @@ export type ReadOnlyWebsitePagesResult = {
   websitePages: Record<string, WebsitePageRecord[]>;
 };
 
+const HARVEST_STATUSES = new Set<string>(['ok', 'blocked', 'js_shell', 'fetch_error']);
+const HARVEST_PAGE_BUCKETS = new Set<string>(['homepage', 'contact', 'prospect', 'offering']);
+const PLACE_HARVEST_KEYS = new Set<string>([
+  'providerPlaceId',
+  'verifiedWebsite',
+  'harvestStatus',
+  'pagesAttempted',
+  'pagesOk',
+  'emails',
+  'phones',
+  'socials',
+  'techSignals',
+  'jsonLd',
+  'errorReason',
+  'harvestedAt',
+]);
+const HARVEST_JSONLD_KEYS = new Set<string>([
+  'types',
+  'name',
+  'email',
+  'telephone',
+  'address',
+  'sameAs',
+]);
+const WEBSITE_PAGE_KEYS = new Set<string>([
+  'providerPlaceId',
+  'normalizedUrl',
+  'finalUrl',
+  'isHomepage',
+  'bucket',
+  'httpStatus',
+  'pageStatus',
+  'errorReason',
+  'title',
+  'metaDescription',
+  'cleanText',
+  'fetchedAt',
+]);
+
+function corruptPlaceHarvest(): never {
+  throw new Error('Corrupt place harvest record');
+}
+
+function corruptWebsitePage(): never {
+  throw new Error('Corrupt website page record');
+}
+
+function isStringArrayOfNonEmptyTrimmed(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every(isNonEmptyTrimmedString);
+}
+
+function validateHarvestJsonLdSummary(value: unknown): asserts value is HarvestJsonLdSummary {
+  if (!isPlainObject(value) || Object.getOwnPropertySymbols(value).length > 0) {
+    corruptPlaceHarvest();
+  }
+  const keys = Object.getOwnPropertyNames(value);
+  if (keys.length !== HARVEST_JSONLD_KEYS.size || !keys.every(key => HARVEST_JSONLD_KEYS.has(key))) {
+    corruptPlaceHarvest();
+  }
+  if (
+    !isStringArrayOfNonEmptyTrimmed(value.types) ||
+    !isStringArrayOfNonEmptyTrimmed(value.sameAs)
+  ) {
+    corruptPlaceHarvest();
+  }
+  for (const key of ['name', 'email', 'telephone', 'address'] as const) {
+    if (value[key] !== null && !isNonEmptyTrimmedString(value[key])) {
+      corruptPlaceHarvest();
+    }
+  }
+}
+
+function validatePlaceHarvestRecord(value: unknown): asserts value is PlaceHarvestRecord {
+  if (!isPlainObject(value) || Object.getOwnPropertySymbols(value).length > 0) {
+    corruptPlaceHarvest();
+  }
+  const keys = Object.getOwnPropertyNames(value);
+  if (keys.length !== PLACE_HARVEST_KEYS.size || !keys.every(key => PLACE_HARVEST_KEYS.has(key))) {
+    corruptPlaceHarvest();
+  }
+  if (
+    !isNonEmptyTrimmedString(value.providerPlaceId) ||
+    PROTOTYPE_POLLUTING_KEYS.has(value.providerPlaceId as string) ||
+    !isNonEmptyTrimmedString(value.verifiedWebsite) ||
+    typeof value.harvestStatus !== 'string' ||
+    !HARVEST_STATUSES.has(value.harvestStatus) ||
+    !isNonNegativeSafeInt(value.pagesAttempted) ||
+    !isNonNegativeSafeInt(value.pagesOk) ||
+    (value.pagesOk as number) > (value.pagesAttempted as number) ||
+    !isStringArrayOfNonEmptyTrimmed(value.emails) ||
+    !isStringArrayOfNonEmptyTrimmed(value.phones) ||
+    !isStringArrayOfNonEmptyTrimmed(value.socials) ||
+    !isStringArrayOfNonEmptyTrimmed(value.techSignals) ||
+    !Array.isArray(value.jsonLd) ||
+    (value.errorReason !== null && !isNonEmptyTrimmedString(value.errorReason)) ||
+    !isNonEmptyTrimmedString(value.harvestedAt)
+  ) {
+    corruptPlaceHarvest();
+  }
+  for (const node of value.jsonLd) {
+    validateHarvestJsonLdSummary(node);
+  }
+}
+
+function validateWebsitePageRecord(value: unknown): asserts value is WebsitePageRecord {
+  if (!isPlainObject(value) || Object.getOwnPropertySymbols(value).length > 0) {
+    corruptWebsitePage();
+  }
+  const keys = Object.getOwnPropertyNames(value);
+  if (keys.length !== WEBSITE_PAGE_KEYS.size || !keys.every(key => WEBSITE_PAGE_KEYS.has(key))) {
+    corruptWebsitePage();
+  }
+  if (
+    !isNonEmptyTrimmedString(value.providerPlaceId) ||
+    PROTOTYPE_POLLUTING_KEYS.has(value.providerPlaceId as string) ||
+    !isNonEmptyTrimmedString(value.normalizedUrl) ||
+    (value.finalUrl !== null && !isNonEmptyTrimmedString(value.finalUrl)) ||
+    typeof value.isHomepage !== 'boolean' ||
+    typeof value.bucket !== 'string' ||
+    !HARVEST_PAGE_BUCKETS.has(value.bucket) ||
+    (value.isHomepage && value.bucket !== 'homepage') ||
+    (!value.isHomepage && value.bucket === 'homepage') ||
+    typeof value.pageStatus !== 'string' ||
+    !HARVEST_STATUSES.has(value.pageStatus) ||
+    (value.errorReason !== null && !isNonEmptyTrimmedString(value.errorReason)) ||
+    (value.title !== null && !isNonEmptyTrimmedString(value.title)) ||
+    (value.metaDescription !== null && !isNonEmptyTrimmedString(value.metaDescription)) ||
+    typeof value.cleanText !== 'string' ||
+    !isNonEmptyTrimmedString(value.fetchedAt)
+  ) {
+    corruptWebsitePage();
+  }
+  if (
+    value.httpStatus !== null &&
+    (!Number.isSafeInteger(value.httpStatus) ||
+      (value.httpStatus as number) < 100 ||
+      (value.httpStatus as number) > 599)
+  ) {
+    corruptWebsitePage();
+  }
+}
+
+function hasTable(db: DatabaseSync, tableName: string): boolean {
+  return Boolean(
+    db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(tableName),
+  );
+}
+
+function readPlaceHarvestRows(db: DatabaseSync): Record<string, PlaceHarvestRecord> {
+  if (!hasTable(db, 'website_harvest')) {
+    return {};
+  }
+  const rows = db
+    .prepare('SELECT provider_place_id, payload FROM website_harvest ORDER BY provider_place_id ASC')
+    .all();
+  const records: Record<string, PlaceHarvestRecord> = {};
+  for (const row of rows as Array<{ provider_place_id: unknown; payload: unknown }>) {
+    if (typeof row.provider_place_id !== 'string' || typeof row.payload !== 'string') {
+      corruptPlaceHarvest();
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(row.payload);
+    } catch {
+      corruptPlaceHarvest();
+    }
+    validatePlaceHarvestRecord(parsed);
+    if (row.provider_place_id !== parsed.providerPlaceId) {
+      corruptPlaceHarvest();
+    }
+    records[parsed.providerPlaceId] = parsed;
+  }
+  return records;
+}
+
+function compareWebsitePages(a: WebsitePageRecord, b: WebsitePageRecord): number {
+  if (a.isHomepage !== b.isHomepage) return a.isHomepage ? -1 : 1;
+  return a.normalizedUrl < b.normalizedUrl ? -1 : a.normalizedUrl > b.normalizedUrl ? 1 : 0;
+}
+
 export function readOnlyWebsitePages(
-  _path: string,
-  _providerPlaceIds: readonly string[],
+  path: string,
+  providerPlaceIds: readonly string[],
 ): ReadOnlyWebsitePagesResult {
-  return { placeHarvest: {}, websitePages: {} };
+  const db = new DatabaseSync(path, { readOnly: true });
+  try {
+    db.exec('BEGIN');
+    const tables = new Set(
+      db
+        .prepare("SELECT name FROM sqlite_master WHERE type='table'")
+        .all()
+        .map((row: any) => row.name),
+    );
+    if (
+      !tables.has('checkpoint') ||
+      !tables.has('owner') ||
+      !tables.has('operator_binding') ||
+      !tables.has('traversal') ||
+      !tables.has('place_enrichment')
+    ) {
+      throw new Error('Corrupt state: missing bound checkpoint schema');
+    }
+    const checkpoint = db.prepare('SELECT version, payload FROM checkpoint WHERE id=1').get();
+    if (!checkpoint || checkpoint.version !== 1) {
+      throw new Error('Unsupported or missing checkpoint schema version');
+    }
+    validate(JSON.parse(String(checkpoint.payload)));
+    const binding = db.prepare('SELECT payload FROM operator_binding WHERE id=1').get();
+    if (!binding) throw new Error('Corrupt state: missing operator binding');
+    storedBinding(binding.payload);
+    const row = db.prepare('SELECT payload FROM traversal WHERE id=1').get();
+    if (!row) throw new Error('Corrupt state: missing traversal');
+    const traversal = JSON.parse(String(row.payload));
+    validateTraversal(traversal);
+    if (traversal.timeUnit !== 'milliseconds') {
+      throw new Error('Durable traversal time unit is unmarked; explicit migration required');
+    }
+    const owner = db.prepare('SELECT pid FROM owner WHERE id=1').get();
+    const ownerPid = owner ? Number(owner.pid) : null;
+    if (ownerPid !== null && (!Number.isSafeInteger(ownerPid) || ownerPid < 1 || ownerPid > 2147483647)) {
+      throw new Error('Corrupt state: invalid owner PID');
+    }
+
+    const uniqueIds = [...new Set(providerPlaceIds)];
+    const placeHarvest: Record<string, PlaceHarvestRecord> = {};
+    const websitePages: Record<string, WebsitePageRecord[]> = {};
+
+    if (uniqueIds.length > 0) {
+      const placeholders = uniqueIds.map(() => '?').join(', ');
+
+      if (tables.has('website_harvest')) {
+        const harvestRows = db
+          .prepare(
+            `SELECT provider_place_id, payload FROM website_harvest WHERE provider_place_id IN (${placeholders}) ORDER BY provider_place_id ASC`,
+          )
+          .all(...uniqueIds);
+        for (const harvestRow of harvestRows as Array<{
+          provider_place_id: unknown;
+          payload: unknown;
+        }>) {
+          if (typeof harvestRow.provider_place_id !== 'string' || typeof harvestRow.payload !== 'string') {
+            corruptPlaceHarvest();
+          }
+          let parsed: unknown;
+          try {
+            parsed = JSON.parse(harvestRow.payload);
+          } catch {
+            corruptPlaceHarvest();
+          }
+          validatePlaceHarvestRecord(parsed);
+          if (harvestRow.provider_place_id !== parsed.providerPlaceId) {
+            corruptPlaceHarvest();
+          }
+          placeHarvest[parsed.providerPlaceId] = parsed;
+        }
+      }
+
+      if (tables.has('website_pages')) {
+        const pageRows = db
+          .prepare(
+            `SELECT provider_place_id, normalized_url, payload FROM website_pages WHERE provider_place_id IN (${placeholders}) ORDER BY provider_place_id ASC, normalized_url ASC`,
+          )
+          .all(...uniqueIds);
+        for (const pageRow of pageRows as Array<{
+          provider_place_id: unknown;
+          normalized_url: unknown;
+          payload: unknown;
+        }>) {
+          if (
+            typeof pageRow.provider_place_id !== 'string' ||
+            typeof pageRow.normalized_url !== 'string' ||
+            typeof pageRow.payload !== 'string'
+          ) {
+            corruptWebsitePage();
+          }
+          let parsed: unknown;
+          try {
+            parsed = JSON.parse(pageRow.payload);
+          } catch {
+            corruptWebsitePage();
+          }
+          validateWebsitePageRecord(parsed);
+          if (
+            pageRow.provider_place_id !== parsed.providerPlaceId ||
+            pageRow.normalized_url !== parsed.normalizedUrl
+          ) {
+            corruptWebsitePage();
+          }
+          const list = websitePages[parsed.providerPlaceId] ?? [];
+          list.push(parsed);
+          websitePages[parsed.providerPlaceId] = list;
+        }
+        for (const list of Object.values(websitePages)) {
+          list.sort(compareWebsitePages);
+        }
+      }
+    }
+
+    db.exec('COMMIT');
+    return { placeHarvest, websitePages };
+  } catch (error) {
+    try {
+      db.exec('ROLLBACK');
+    } catch {
+      /* Preserve read error. */
+    }
+    throw error;
+  } finally {
+    db.close();
+  }
 }
 
 /** Durable checkpoint foundation; this does not implement restartable discovery. */
@@ -789,6 +1094,7 @@ export function readOnlyBoundSnapshot(
       throw new Error('Durable traversal time unit is unmarked; explicit migration required');
     }
     const placeEnrichment = readPlaceEnrichmentRows(db);
+    const placeHarvest = readPlaceHarvestRows(db);
     const owner = db.prepare('SELECT pid FROM owner WHERE id=1').get();
     const ownerPid = owner ? Number(owner.pid) : null;
     if (ownerPid !== null && (!Number.isSafeInteger(ownerPid) || ownerPid < 1 || ownerPid > 2147483647)) {
@@ -799,7 +1105,7 @@ export function readOnlyBoundSnapshot(
     return {
       traversal,
       placeEnrichment,
-      placeHarvest: {},
+      placeHarvest,
       ownerPid,
       ownerAlive,
       binding: parsedBinding,
@@ -866,7 +1172,9 @@ export class DurableState {
             ' CREATE TABLE owner (id INTEGER PRIMARY KEY CHECK(id=1), pid INTEGER NOT NULL);' +
             ' CREATE TABLE operator_binding (id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL);' +
             ' CREATE TABLE traversal (id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL);' +
-            ' CREATE TABLE place_enrichment (provider_place_id TEXT PRIMARY KEY, payload TEXT NOT NULL);',
+            ' CREATE TABLE place_enrichment (provider_place_id TEXT PRIMARY KEY, payload TEXT NOT NULL);' +
+            ' CREATE TABLE website_harvest (provider_place_id TEXT PRIMARY KEY, payload TEXT NOT NULL);' +
+            ' CREATE TABLE website_pages (provider_place_id TEXT NOT NULL, normalized_url TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY (provider_place_id, normalized_url));',
         );
         staged
           .prepare('INSERT INTO checkpoint VALUES(1,1,?)')
@@ -1141,6 +1449,8 @@ export class DurableState {
         'PRAGMA journal_mode=WAL;' +
           ' CREATE TABLE IF NOT EXISTS traversal (id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL);' +
           ' CREATE TABLE IF NOT EXISTS place_enrichment (provider_place_id TEXT PRIMARY KEY, payload TEXT NOT NULL);' +
+          ' CREATE TABLE IF NOT EXISTS website_harvest (provider_place_id TEXT PRIMARY KEY, payload TEXT NOT NULL);' +
+          ' CREATE TABLE IF NOT EXISTS website_pages (provider_place_id TEXT NOT NULL, normalized_url TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY (provider_place_id, normalized_url));' +
           ' BEGIN IMMEDIATE',
       );
       const tables = db
@@ -1397,6 +1707,10 @@ export class DurableState {
             'Read-only export/export_results still works; run resume if preview recovery is known-snapshot, or run cancel/cancel_crawl if abandoning discovery to release stale ownership and unlock enrichment on already-collected places.',
         );
       }
+      db.exec(
+        'CREATE TABLE IF NOT EXISTS website_harvest (provider_place_id TEXT PRIMARY KEY, payload TEXT NOT NULL);' +
+          ' CREATE TABLE IF NOT EXISTS website_pages (provider_place_id TEXT NOT NULL, normalized_url TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY (provider_place_id, normalized_url));',
+      );
       db.prepare('INSERT OR REPLACE INTO owner(id,pid) VALUES(1,?)').run(process.pid);
       db.exec('COMMIT');
       return new EnrichmentAcquisition(db);
@@ -1428,7 +1742,15 @@ export class DurableState {
   }
 
   readPlaceHarvest(): Record<string, PlaceHarvestRecord> {
-    return {};
+    this.db.exec('BEGIN');
+    try {
+      const records = readPlaceHarvestRows(this.db);
+      this.db.exec('COMMIT');
+      return records;
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
   }
 
   releaseOwner(): void {
@@ -1502,7 +1824,15 @@ export class CancelOnlyAcquisition {
   }
 
   readPlaceHarvest(): Record<string, PlaceHarvestRecord> {
-    return {};
+    this.#db.exec('BEGIN');
+    try {
+      const records = readPlaceHarvestRows(this.#db);
+      this.#db.exec('COMMIT');
+      return records;
+    } catch (error) {
+      this.#db.exec('ROLLBACK');
+      throw error;
+    }
   }
 
   releaseOwner(): void {
@@ -1606,11 +1936,78 @@ export class EnrichmentAcquisition {
   }
 
   readPlaceHarvest(): Record<string, PlaceHarvestRecord> {
-    return {};
+    this.#db.exec('BEGIN');
+    try {
+      const records = readPlaceHarvestRows(this.#db);
+      this.#db.exec('COMMIT');
+      return records;
+    } catch (error) {
+      this.#db.exec('ROLLBACK');
+      throw error;
+    }
   }
 
-  upsertPlaceHarvest(_record: PlaceHarvestRecord, _pages: readonly WebsitePageRecord[]): void {
-    // Stub for RED phase
+  upsertPlaceHarvest(record: PlaceHarvestRecord, pages: readonly WebsitePageRecord[]): void {
+    if (this.#ownerReleased) throw new Error('Writer ownership has been released');
+    validatePlaceHarvestRecord(record);
+    const recordPayload = JSON.stringify(record);
+    let serializedRecord: unknown;
+    try {
+      serializedRecord = JSON.parse(recordPayload);
+    } catch {
+      corruptPlaceHarvest();
+    }
+    validatePlaceHarvestRecord(serializedRecord);
+
+    if (!Array.isArray(pages)) {
+      corruptWebsitePage();
+    }
+    const serializedPages: Array<{ normalizedUrl: string; payload: string }> = [];
+    const seenUrls = new Set<string>();
+    for (const page of pages) {
+      validateWebsitePageRecord(page);
+      const pagePayload = JSON.stringify(page);
+      let serializedPage: unknown;
+      try {
+        serializedPage = JSON.parse(pagePayload);
+      } catch {
+        corruptWebsitePage();
+      }
+      validateWebsitePageRecord(serializedPage);
+      if (serializedPage.providerPlaceId !== serializedRecord.providerPlaceId) {
+        throw new Error('Corrupt website page record: providerPlaceId mismatch');
+      }
+      if (seenUrls.has(serializedPage.normalizedUrl)) {
+        throw new Error('Corrupt website page record: duplicate normalizedUrl');
+      }
+      seenUrls.add(serializedPage.normalizedUrl);
+      serializedPages.push({
+        normalizedUrl: serializedPage.normalizedUrl,
+        payload: pagePayload,
+      });
+    }
+
+    this.#db.exec('BEGIN IMMEDIATE');
+    try {
+      this.#db
+        .prepare(
+          'INSERT INTO website_harvest(provider_place_id, payload) VALUES(?, ?) ON CONFLICT(provider_place_id) DO UPDATE SET payload=excluded.payload',
+        )
+        .run(serializedRecord.providerPlaceId, recordPayload);
+      this.#db
+        .prepare('DELETE FROM website_pages WHERE provider_place_id = ?')
+        .run(serializedRecord.providerPlaceId);
+      const insertPage = this.#db.prepare(
+        'INSERT INTO website_pages(provider_place_id, normalized_url, payload) VALUES(?, ?, ?)',
+      );
+      for (const page of serializedPages) {
+        insertPage.run(serializedRecord.providerPlaceId, page.normalizedUrl, page.payload);
+      }
+      this.#db.exec('COMMIT');
+    } catch (error) {
+      this.#db.exec('ROLLBACK');
+      throw error;
+    }
   }
 
   upsertPlaceEnrichment(record: PlaceEnrichmentRecord): void {
