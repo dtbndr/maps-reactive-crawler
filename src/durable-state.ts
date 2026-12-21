@@ -5,6 +5,8 @@ import type { TraversalLimits, TraversalState } from './traversal.js';
 import { cancelTraversal } from './traversal.js';
 import { effectiveResumeLimits, providerResumeFingerprint } from './provider-resume-fingerprint.js';
 import { cellKey, isCellEligible, validateGeometry } from './index.js';
+import type { HarvestPageBucket, HarvestStatus } from './website-harvest-html.js';
+import type { HarvestJsonLdSummary } from './website-harvest-signals.js';
 
 type Snapshot = {
   version: 1;
@@ -693,17 +695,60 @@ function readPlaceEnrichmentRows(db: DatabaseSync): Record<string, PlaceEnrichme
   return records;
 }
 
+export type PlaceHarvestRecord = {
+  providerPlaceId: string;
+  verifiedWebsite: string;
+  harvestStatus: HarvestStatus;
+  pagesAttempted: number;
+  pagesOk: number;
+  emails: string[];
+  phones: string[];
+  socials: string[];
+  techSignals: string[];
+  jsonLd: HarvestJsonLdSummary[];
+  errorReason: string | null;
+  harvestedAt: string;
+};
+
+export type WebsitePageRecord = {
+  providerPlaceId: string;
+  normalizedUrl: string;
+  finalUrl: string | null;
+  isHomepage: boolean;
+  bucket: HarvestPageBucket;
+  httpStatus: number | null;
+  pageStatus: HarvestStatus;
+  errorReason: string | null;
+  title: string | null;
+  metaDescription: string | null;
+  cleanText: string;
+  fetchedAt: string;
+};
+
+export type ReadOnlyWebsitePagesResult = {
+  placeHarvest: Record<string, PlaceHarvestRecord>;
+  websitePages: Record<string, WebsitePageRecord[]>;
+};
+
+export function readOnlyWebsitePages(
+  _path: string,
+  _providerPlaceIds: readonly string[],
+): ReadOnlyWebsitePagesResult {
+  return { placeHarvest: {}, websitePages: {} };
+}
+
 /** Durable checkpoint foundation; this does not implement restartable discovery. */
 export type ReadOnlyCheckpointSnapshot = {
   traversal: TraversalState;
   placeEnrichment: Record<string, PlaceEnrichmentRecord>;
+  placeHarvest: Record<string, PlaceHarvestRecord>;
   ownerPid: number | null;
   ownerAlive: boolean;
 };
 
 export function readOnlyCheckpointSnapshot(path: string): ReadOnlyCheckpointSnapshot {
-  const { traversal, placeEnrichment, ownerPid, ownerAlive } = readOnlyBoundSnapshot(path);
-  return { traversal, placeEnrichment, ownerPid, ownerAlive };
+  const { traversal, placeEnrichment, placeHarvest, ownerPid, ownerAlive } = readOnlyBoundSnapshot(path);
+  return { traversal, placeEnrichment, placeHarvest, ownerPid, ownerAlive };
 }
 
 /** A single SQLite read transaction captures all checkpoint rows for later revalidation. */
@@ -754,6 +799,7 @@ export function readOnlyBoundSnapshot(
     return {
       traversal,
       placeEnrichment,
+      placeHarvest: {},
       ownerPid,
       ownerAlive,
       binding: parsedBinding,
@@ -1381,6 +1427,10 @@ export class DurableState {
     }
   }
 
+  readPlaceHarvest(): Record<string, PlaceHarvestRecord> {
+    return {};
+  }
+
   releaseOwner(): void {
     if (this.#ownerReleased) return;
     this.db.exec('BEGIN IMMEDIATE');
@@ -1449,6 +1499,10 @@ export class CancelOnlyAcquisition {
       this.#db.exec('ROLLBACK');
       throw error;
     }
+  }
+
+  readPlaceHarvest(): Record<string, PlaceHarvestRecord> {
+    return {};
   }
 
   releaseOwner(): void {
@@ -1549,6 +1603,14 @@ export class EnrichmentAcquisition {
       this.#db.exec('ROLLBACK');
       throw error;
     }
+  }
+
+  readPlaceHarvest(): Record<string, PlaceHarvestRecord> {
+    return {};
+  }
+
+  upsertPlaceHarvest(_record: PlaceHarvestRecord, _pages: readonly WebsitePageRecord[]): void {
+    // Stub for RED phase
   }
 
   upsertPlaceEnrichment(record: PlaceEnrichmentRecord): void {

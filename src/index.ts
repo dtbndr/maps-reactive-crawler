@@ -113,6 +113,31 @@ export type {
   SerpCorroborateOptions,
   SerpCorroborationResult,
 } from './serp-search.js';
+export {
+  harvestCheckpoint,
+  getWebsitePages,
+  DEFAULT_HARVEST_DELAY_MS,
+} from './harvest.js';
+export type {
+  HarvestStatusCounts,
+  HarvestStopReason,
+  HarvestSummary,
+  WebsitePageFetcher,
+  HarvestCheckpointOptions,
+  HarvestCheckpointResult,
+  GetWebsitePagesOptions,
+  WebsitePageView,
+  WebsitePagesPlaceEntry,
+  GetWebsitePagesResult,
+} from './harvest.js';
+export type {
+  HarvestStatus,
+  HarvestPageBucket,
+  SubpageBucket,
+} from './website-harvest-html.js';
+export type {
+  HarvestJsonLdSummary,
+} from './website-harvest-signals.js';
 export type {
   OperatorBinding,
   ProviderBinding,
@@ -120,4 +145,7 @@ export type {
   WebsiteEvidenceSource,
   PlaceEnrichmentRecord,
   WebsiteStatusCounts,
+  PlaceHarvestRecord,
+  WebsitePageRecord,
+  ReadOnlyWebsitePagesResult,
 } from './durable-state.js';
