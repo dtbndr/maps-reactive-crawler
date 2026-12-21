@@ -152,6 +152,47 @@ test('detectJsShell returns false for rich SSR page with __NEXT_DATA__ and >= 20
   assert.equal(detectJsShell(ssrHtml), false);
 });
 
+test('detectJsShell returns true for script-driven empty-body pages without standard SPA markers', () => {
+  const emptyBodyWithMetaAndScript =
+    '<html><head><meta name="description" content="Local HVAC services."><script src="https://www.googletagmanager.com/gtm.js?id=GTM-TEST"></script></head><body><div id="custom-mount"></div></body></html>';
+  assert.equal(detectJsShell(emptyBodyWithMetaAndScript), true);
+  assert.deepEqual(classifyHarvestPage(makeOkFetch({ body: emptyBodyWithMetaAndScript })), {
+    status: 'js_shell',
+    errorReason: 'js_shell',
+  });
+
+  const titledEmptyBodyCustomMount =
+    '<html><head><title>Acme HVAC</title></head><body><app-root></app-root><script src="/main.js"></script></body></html>';
+  assert.equal(detectJsShell(titledEmptyBodyCustomMount), true);
+});
+
+test('detectJsShell returns false for scriptless empty pages, JSON-LD-only empty pages, and short non-empty body pages', () => {
+  assert.equal(
+    detectJsShell('<html><head><title>Blank</title></head><body></body></html>'),
+    false,
+  );
+  assert.equal(
+    detectJsShell(
+      '<html><head><script type="application/ld+json">{"@type":"Organization"}</script></head><body></body></html>',
+    ),
+    false,
+  );
+  assert.equal(
+    detectJsShell(
+      '<html><head><script type="application/ld+json; charset=utf-8">{"@type":"LocalBusiness"}</script></head><body></body></html>',
+    ),
+    false,
+  );
+
+  const shortNonEmptyBody =
+    '<html><head><title>Contact</title><script src="https://www.googletagmanager.com/gtm.js?id=GTM-TEST"></script></head><body><h1>Call 555-0100</h1></body></html>';
+  assert.equal(detectJsShell(shortNonEmptyBody), false);
+  assert.deepEqual(classifyHarvestPage(makeOkFetch({ body: shortNonEmptyBody })), {
+    status: 'ok',
+    errorReason: null,
+  });
+});
+
 // --- classifyHarvestPage ---
 
 test('classifyHarvestPage classifies clean 2xx HTML as ok', () => {

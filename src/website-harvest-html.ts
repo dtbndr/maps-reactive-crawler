@@ -360,6 +360,9 @@ export function extractPageMetadata(html: string): PageMetadata {
 const SPA_ROOT_ID_PATTERN = /\bid\s*=\s*["'](?:root|app|__next)["']/i;
 const NOSCRIPT_BLOCK_PATTERN = /<noscript\b[^>]*>([\s\S]*?)<\/noscript>/gi;
 const JS_REQUIRED_TEXT_PATTERN = /(?:javascript|enable\s+js)/i;
+const SCRIPT_TAG_PATTERN = /<script\b([^>]*)>/gi;
+const NON_EXECUTABLE_SCRIPT_TYPE_PATTERN =
+  /\btype\s*=\s*(?:["']\s*application\/(?:ld\+json|json)(?:\s*;[^"']*)?\s*["']|application\/(?:ld\+json|json)(?=[\s/>]|$))/i;
 
 function hasJsRequiredNoscript(html: string): boolean {
   for (const match of html.matchAll(NOSCRIPT_BLOCK_PATTERN)) {
@@ -368,6 +371,30 @@ function hasJsRequiredNoscript(html: string): boolean {
     }
   }
   return false;
+}
+
+function hasExecutableScriptTag(html: string): boolean {
+  for (const match of html.matchAll(SCRIPT_TAG_PATTERN)) {
+    if (!NON_EXECUTABLE_SCRIPT_TYPE_PATTERN.test(match[1])) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasEmptyBodyText(html: string, cleanText: string): boolean {
+  if (cleanText.length === 0) {
+    return true;
+  }
+  const root = parse(html);
+  const body = root.querySelector('body');
+  if (!body) {
+    return false;
+  }
+  for (const el of body.querySelectorAll(STRIPPED_ELEMENT_SELECTOR)) {
+    el.remove();
+  }
+  return extractNormalizedTextFromNode(body).length === 0;
 }
 
 export function detectJsShell(html: string, cleanText?: string): boolean {
@@ -380,7 +407,8 @@ export function detectJsShell(html: string, cleanText?: string): boolean {
     SPA_ROOT_ID_PATTERN.test(html) ||
     html.includes('__NEXT_DATA__') ||
     html.includes('__NUXT__') ||
-    hasJsRequiredNoscript(html)
+    hasJsRequiredNoscript(html) ||
+    (hasExecutableScriptTag(html) && hasEmptyBodyText(html, text))
   );
 }
 
