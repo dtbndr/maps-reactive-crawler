@@ -10,6 +10,11 @@ import {
   type RecordWebsiteEvidenceOptions,
   type WebsiteEvidenceInput,
 } from './enrichment.js';
+import {
+  getWebsitePages as defaultGetWebsitePages,
+  harvestCheckpoint,
+  type GetWebsitePagesOptions,
+} from './harvest.js';
 import { cancelCheckpoint, exportResults, resume, start, status } from './operator.js';
 
 export const DEFAULT_MCP_WAIT_SLICE_MS = 90_000;
@@ -26,7 +31,9 @@ export type McpToolName =
   | 'list_website_candidates'
   | 'record_website_evidence'
   | 'preview_enrich'
-  | 'enrich_places';
+  | 'enrich_places'
+  | 'harvest_websites'
+  | 'get_website_pages';
 
 export type McpToolAnnotations = {
   readOnlyHint: boolean;
@@ -65,6 +72,7 @@ export type McpToolDeps = {
   library?: CliLibrary;
   listWebsiteCandidates?: typeof defaultListWebsiteCandidates;
   recordWebsiteEvidence?: typeof defaultRecordWebsiteEvidence;
+  getWebsitePages?: typeof defaultGetWebsitePages;
 };
 
 export class UnknownMcpToolError extends Error {
@@ -86,6 +94,7 @@ const DEFAULT_LIBRARY: CliLibrary = {
   exportResults,
   previewEnrich,
   enrichCheckpoint,
+  harvestCheckpoint,
 };
 
 const BBOX_SCHEMA: McpJsonSchema = {
@@ -332,7 +341,7 @@ const TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
   {
     name: 'crawl_status',
     description:
-      'Read-only inspection of a local SQLite checkpoint status, counters, frontier, gaps, and website enrichment summary (status.enrichment). Uses zero credentials and makes zero network calls. Discovered places with discovery-detail and website-enrichment fields are exportable via export_results.',
+      'Read-only inspection of a local SQLite checkpoint status, counters, frontier, gaps, website enrichment summary (status.enrichment), and website harvest summary (status.harvest). Uses zero credentials and makes zero network calls. Discovered places with discovery-detail, website-enrichment, and flat harvest signal fields are exportable via export_results.',
     annotations: {
       readOnlyHint: true,
       destructiveHint: false,
@@ -370,7 +379,7 @@ const TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
   {
     name: 'export_results',
     description:
-      'Read-only export of discovered places from a local SQLite checkpoint in json, jsonl, or csv format with optional insideOnly filtering and unverified provider_place_id dedupe grouping (verifiedIdentity: false). Includes curated discovery-detail fields (openHours, permanentlyClosed, temporarilyClosed, isClaimed, allCategories, cid, reservationLink, webResults, description, about, servicesProvided), website enrichment fields (websiteStatus, websiteEvidenceSource, verifiedWebsite, httpStatus, httpReason, websiteCheckedAt), and export_summary.status.enrichment for jsonl/csv. Uses zero credentials and makes zero network calls.',
+      'Read-only export of discovered places from a local SQLite checkpoint in json, jsonl, or csv format with optional insideOnly filtering and unverified provider_place_id dedupe grouping (verifiedIdentity: false). Includes curated discovery-detail fields (openHours, permanentlyClosed, temporarilyClosed, isClaimed, allCategories, cid, reservationLink, webResults, description, about, servicesProvided), website enrichment fields (websiteStatus, websiteEvidenceSource, verifiedWebsite, httpStatus, httpReason, websiteCheckedAt), flat website harvest signal fields (harvestStatus, harvestedPagesCount, harvestedEmails, harvestedPhones, harvestedSocials, harvestedTechSignals, harvestedAt, plus harvestJsonLd in json/jsonl), and export_summary.status.enrichment / export_summary.status.harvest for jsonl/csv. Harvested cleanText is never exported and is served on demand via get_website_pages. Uses zero credentials and makes zero network calls.',
     annotations: {
       readOnlyHint: true,
       destructiveHint: false,
@@ -500,6 +509,71 @@ const TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
           type: 'boolean',
           description:
             'Must be explicitly set to true after preview_enrich and operator spend approval when webSearch: true; forbidden when webSearch is omitted or false',
+        },
+      },
+    },
+  },
+  {
+    name: 'harvest_websites',
+    description:
+      'Deterministically fetch the homepage plus top scored 1-hop same-origin subpages over free direct local HTTP ($0 API spend, no Bright Data credentials or confirm gate) for verified own_website places in a local SQLite checkpoint, extracting structured business signals (emails, phones, social profiles, JSON-LD, tech fingerprints) and persisting bounded clean page text for on-demand inspection via get_website_pages.',
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: true,
+    },
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['checkpoint'],
+      properties: {
+        checkpoint: { type: 'string', minLength: 1, description: 'Path to local SQLite checkpoint file' },
+        insideOnly: { type: 'boolean', description: 'Restrict harvesting to places classified as inside the crawl area' },
+        maxPlaces: { type: 'integer', minimum: 1, description: 'Optional maximum number of eligible places to harvest (>= 1)' },
+        activeMs: { type: 'number', exclusiveMinimum: 0, description: 'Optional active time budget in milliseconds (> 0)' },
+        maxPagesPerSite: {
+          type: 'integer',
+          minimum: 1,
+          maximum: 10,
+          description: 'Optional maximum pages to fetch per site including homepage (1..10, default 4)',
+        },
+        force: { type: 'boolean', description: 'Re-harvest places that already have a harvest record (default: false)' },
+      },
+    },
+  },
+  {
+    name: 'get_website_pages',
+    description:
+      'Read-only inspection of persisted website harvest records and bounded clean page text (cleanText) for 1..20 providerPlaceIds in a local SQLite checkpoint. Uses zero credentials, makes zero network calls, never mutates checkpoints (including v0.5.1 checkpoints without harvest tables), and returns empty entries for unknown or unharvested IDs.',
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['checkpoint', 'providerPlaceIds'],
+      properties: {
+        checkpoint: { type: 'string', minLength: 1, description: 'Path to local SQLite checkpoint file' },
+        providerPlaceIds: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 20,
+          items: { type: 'string', minLength: 1 },
+          description: 'Non-empty array of 1..20 provider place_ids to inspect',
+        },
+        includeText: {
+          type: 'boolean',
+          description: 'Include bounded cleanText on each page (default: true; set false to omit cleanText)',
+        },
+        maxCharsPerPage: {
+          type: 'integer',
+          minimum: 1,
+          maximum: 5000,
+          description: 'Optional maximum cleanText characters per page (1..5000, default 5000)',
         },
       },
     },
@@ -876,6 +950,48 @@ function buildEnrichArgv(record: Record<string, unknown>, mode: 'preview' | 'exe
   ];
 }
 
+function buildHarvestArgv(record: Record<string, unknown>): string[] {
+  const checkpoint = requireNonEmptyString(record, 'checkpoint');
+  const insideOnly = optionalBoolean(record, 'insideOnly') ?? false;
+  const maxPlaces = optionalSafeInt(record, 'maxPlaces', 1);
+  const activeMs = record.activeMs !== undefined
+    ? requireFiniteNumber(record, 'activeMs', { exclusiveMin: 0 })
+    : undefined;
+  const maxPagesPerSite = optionalSafeInt(record, 'maxPagesPerSite', 1, 10);
+  const force = optionalBoolean(record, 'force') ?? false;
+
+  return [
+    'harvest',
+    '--checkpoint', checkpoint,
+    ...(insideOnly ? ['--inside-only'] : []),
+    ...(maxPlaces !== undefined ? ['--max-places', String(maxPlaces)] : []),
+    ...(activeMs !== undefined ? ['--active-ms', String(activeMs)] : []),
+    ...(maxPagesPerSite !== undefined ? ['--max-pages-per-site', String(maxPagesPerSite)] : []),
+    ...(force ? ['--force'] : []),
+  ];
+}
+
+function buildGetWebsitePagesOptions(record: Record<string, unknown>): GetWebsitePagesOptions {
+  const checkpoint = requireNonEmptyString(record, 'checkpoint');
+  const rawIds = record.providerPlaceIds;
+  if (
+    !Array.isArray(rawIds)
+    || rawIds.length < 1
+    || rawIds.length > 20
+    || !rawIds.every((id): id is string => typeof id === 'string' && id.trim().length > 0)
+  ) {
+    throw new ValidationError('Invalid "providerPlaceIds": expected array of 1..20 non-empty strings');
+  }
+  const includeText = optionalBoolean(record, 'includeText');
+  const maxCharsPerPage = optionalSafeInt(record, 'maxCharsPerPage', 1, 5000);
+  return {
+    checkpoint,
+    providerPlaceIds: rawIds,
+    ...(includeText !== undefined ? { includeText } : {}),
+    ...(maxCharsPerPage !== undefined ? { maxCharsPerPage } : {}),
+  };
+}
+
 function structuredToolSuccess(payload: Record<string, unknown>): McpToolCallResult {
   return {
     content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }],
@@ -930,6 +1046,13 @@ export async function callMcpTool(
       return structuredToolSuccess(result as unknown as Record<string, unknown>);
     }
 
+    if (definition.name === 'get_website_pages') {
+      const options = buildGetWebsitePagesOptions(args);
+      const getPagesFn = deps?.getWebsitePages ?? defaultGetWebsitePages;
+      const result = getPagesFn(options);
+      return structuredToolSuccess(result as unknown as Record<string, unknown>);
+    }
+
     let argv: string[];
     let exportFormat: 'json' | 'jsonl' | 'csv' | undefined;
 
@@ -966,6 +1089,9 @@ export async function callMcpTool(
         break;
       case 'enrich_places':
         argv = buildEnrichArgv(args, 'execute');
+        break;
+      case 'harvest_websites':
+        argv = buildHarvestArgv(args);
         break;
     }
 

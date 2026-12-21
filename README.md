@@ -10,6 +10,7 @@ An early-stage, MIT-licensed, operator-run Google Maps spatial crawler (`v0.5.1`
 - [Provider CLI (Bright Data)](#provider-cli-bright-data)
 - [Standalone location selection](#standalone-location-selection)
 - [Website enrichment (`enrich`)](#website-enrichment-enrich)
+- [Website harvesting (`harvest`)](#website-harvesting-harvest)
 - [Result export](#result-export)
 - [Agent Skill](#agent-skill)
 - [Local MCP server (stdio)](#local-mcp-server-stdio)
@@ -33,7 +34,8 @@ An early-stage, MIT-licensed, operator-run Google Maps spatial crawler (`v0.5.1`
 - Standalone location selection (`--fixture` or explicitly configured Nominatim-compatible endpoint).
 - Discovery metadata extraction (7 core discovery fields plus 11 curated discovery detail fields captured free during `discover_by_location`) and tabular export (`json`, `jsonl`, `csv`, `--inside-only`, `--dedupe`).
 - Website ascertainment and enrichment (`enrich` CLI with free direct local HTTP verification `--verify-http` and opt-in paid Bright Data SERP `--web-search`, canonical 5-state `websiteStatus` + `websiteEvidenceSource` model, plus host-assisted candidate listing and evidence recording).
-- Repo-root Agent Skill ([SKILL.md](SKILL.md)) and zero-dependency local `stdio` MCP server (`maps-reactive-crawler-mcp` / `dist/mcp.js`, 12 tools).
+- Website subpage and signal harvesting (`harvest` CLI and `harvestCheckpoint` / `getWebsitePages` library helpers: free direct local HTTP fetching of the homepage plus top scored 1-hop same-origin subpages for verified `own_website` places with per-hop SSRF guard, structured business signal extraction for emails/phones/socials/JSON-LD/tech fingerprints, and bounded SQLite `cleanText` served on demand via `get_website_pages`).
+- Repo-root Agent Skill ([SKILL.md](SKILL.md)) and thin local `stdio` MCP server (`maps-reactive-crawler-mcp` / `dist/mcp.js`, 14 tools; single allowlisted MIT runtime dependency `node-html-parser`).
 
 ### Not yet implemented / unvalidated
 
@@ -306,6 +308,21 @@ mise exec -- node dist/cli.js enrich \
 
 ---
 
+## Website harvesting (`harvest`)
+
+`harvest --checkpoint PATH` deterministically fetches the homepage plus top scored 1-hop same-origin subpages over free direct local HTTP (`$0` API spend, no Bright Data credentials or `--confirm` gate) for already-verified (`websiteStatus === 'own_website'` with non-null `verifiedWebsite`) places in a local SQLite checkpoint. It reuses the per-hop DNS/IP SSRF guard from `enrich --verify-http`, extracts structured business signals (emails, phones, social profiles, JSON-LD `LocalBusiness`/`Organization` metadata, and ad/tracking/booking/CMS tech fingerprints), and persists bounded clean page text (`cleanText`, capped at `5,000` chars/page) in SQLite for on-demand inspection via `getWebsitePages` / MCP `get_website_pages`.
+
+- Supports `--inside-only`, `--max-places N` (`>= 1`), `--max-pages-per-site N` (`1..10`, default `4`), `--active-ms N` (`> 0`), and `--force` (re-harvest already harvested places).
+- Refuses to open checkpoints with an active discovery interval or unresolved crash recovery (identical lock rules to `enrich`; read-only `export` and `get_website_pages` still work, or run `cancel` if abandoning discovery to unlock harvesting).
+- Emits `{ version: 1, command: "harvest", summary, status }` including `status.harvest` (`eligibleOwnWebsite`, `harvested`, `byStatus`: `ok`, `blocked`, `js_shell`, `fetch_error`).
+
+```sh
+mise exec -- node dist/cli.js harvest \
+  --checkpoint ./crawl.db --inside-only --max-places 10 --max-pages-per-site 4
+```
+
+---
+
 ## Result export
 
 `export --checkpoint PATH` and `exportResults({ checkpoint })` project stored checkpoint fields with zero extra detail requests (default `--format json`, emitting the `version: 2` JSON projection; legacy `v1`/`v2` format flags were removed).
@@ -321,7 +338,7 @@ mise exec -- node dist/cli.js enrich \
 - **Boundary filtering (`--inside-only` / `insideOnly: true`):** Default export retains all returned places (`returnedPlacesFiltered: false`). `--inside-only` filters rows to `classification === 'inside'` (excluding `outside` and `unverified`), reports `rawObservations`, `insideObservations`, `outsideObservations`, `unverifiedObservations`, and `exportedObservations` in `projection.counts`, and sets `projection.caveats.returnedPlacesFiltered: true`. Raw checkpoint rows and `OperatorStatus` remain unchanged.
 - **Provider place-ID grouping (`--dedupe` / `dedupe: true`):** Groups rows by provider-reported `place_id` (`candidateId`), labeled `mode: "provider_place_id"` with `verifiedIdentity: false` and per-cell provenance (`observationCount`, `sourceCells`, `observationIds`). This is a convenience grouping, not verified canonical identity.
 - **Discovery metadata & curated detail fields:** Missing names and coordinates export as `null` with `not_present` field status. Seven core discovery fields (`address`, `url`, `category`, `rating`, `reviewsCount`, `phoneNumber`, `website`) plus 11 curated discovery detail fields captured free during `discover_by_location` (`openHours`, `permanentlyClosed`, `temporarilyClosed`, `isClaimed`, `allCategories`, `cid`, `reservationLink`, `webResults`, `description`, `about`, `servicesProvided`) are projected as unverified discovery metadata (not a completeness guarantee or rights grant). Scalar and serialized list fields appear as CSV columns, while nested structured fields (`openHours`, `about`, `webResults`) are emitted in JSON and JSONL only.
-- **Website enrichment fields & summary:** Exported places include canonical website-ascertainment fields (`websiteStatus`, `websiteEvidenceSource`, `verifiedWebsite`, `httpStatus`, `httpReason`, `websiteCheckedAt`). Both `status` (`status.enrichment`) and tabular `export_summary` (`export_summary.status.enrichment`) report per-status enrichment counts.
+- **Website enrichment & harvest fields & summary:** Exported places include canonical website-ascertainment fields (`websiteStatus`, `websiteEvidenceSource`, `verifiedWebsite`, `httpStatus`, `httpReason`, `websiteCheckedAt`) and flat website-harvest signal fields (`harvestStatus`, `harvestedPagesCount`, `harvestedEmails`, `harvestedPhones`, `harvestedSocials`, `harvestedTechSignals`, `harvestedAt`, plus `harvestJsonLd` in JSON/JSONL only). Persisted page `cleanText` is **never** exported and is served on demand via `getWebsitePages` / MCP `get_website_pages`. Both `status` (`status.enrichment`, `status.harvest`) and tabular `export_summary` (`export_summary.status.enrichment`, `export_summary.status.harvest`) report per-status counts.
 - **Provenance & detail state:** Each occurrence retains provenance, and its detail state reflects persisted work (`pending` → `not_attempted`, legacy absent metadata → `unknown`; paid `collect_by_url` detail lookup is not implemented). Discovery gaps can include detail-origin blockers also listed in detail gaps.
 
 ---
@@ -344,7 +361,7 @@ mise exec -- node dist/cli.js export \
 
 ## Local MCP server (stdio)
 
-For non-shell MCP-enabled AI chat apps, the package ships a thin, zero-dependency local `stdio` MCP server (`maps-reactive-crawler-mcp` at `dist/mcp.js`) wrapping the CLI workflow in-process.
+For non-shell MCP-enabled AI chat apps, the package ships a thin local `stdio` MCP server (`maps-reactive-crawler-mcp` at `dist/mcp.js`, with only the single allowlisted MIT runtime dependency `node-html-parser` for HTML harvesting) wrapping the CLI workflow in-process.
 
 ### Starting the server
 
@@ -371,7 +388,7 @@ Pass `BRIGHT_DATA_API_KEY` via client `env` (never in tool arguments or checkpoi
 }
 ```
 
-### Exposed tools (12 total)
+### Exposed tools (14 total)
 
 | Tool | Access | Description |
 | --- | --- | --- |
@@ -380,17 +397,19 @@ Pass `BRIGHT_DATA_API_KEY` via client `env` (never in tool arguments or checkpoi
 | `preview_resume` | Read-only | Resume cost/limit preview (`--preview`, optional `wait`, `pollIntervalMs`, and `maxWaitMs` defaulting to `90_000` ms when `wait: true`) against an existing checkpoint. Reports `resume.recovery` (`none` / `known-snapshot` / `blocked`) and structured `resume.recoveryBlock` diagnostics (`reason`, secret-free `summary`, `blockingAttempts`) when blocked. |
 | `start_crawl` | Paid / mutating | Coordinates-only (`lat`/`lon` required) provider `start` (`--confirm`, optional `wait: true` with `maxWaitMs` defaulting to a `90_000` ms bounded wait slice and optional `pollIntervalMs` `1`–`2147483647`, or `wait: false` for step-by-step polling). Note: MCP hosts with a 60 s tool-call timeout can still time out during an initial 38–61 s Bright Data submit. When a wait slice expires, in-flight 1–30 min snapshots pause cleanly with `observation-pending` / `retry-after-pending` and multi-cell pauses between submissions return `wait-slice-reached`; continue cleanly via `resume_crawl` in all three cases. Resolve text locations first with `lookup_location`; gated on explicit `confirm: true` after `preview_start` and operator approval. |
 | `resume_crawl` | Paid / mutating | Runs provider `resume` (`--confirm`, optional `wait: true`/`false`, `pollIntervalMs`, and `maxWaitMs` defaulting to `90_000` ms when `wait: true` to continue across `observation-pending` / `retry-after-pending` on 1–30 min snapshots and `wait-slice-reached` between cells; raising `cells` promotes strictly `cells`-blocked neighbors FIFO when gates allow). Gated on explicit `confirm: true`. |
-| `crawl_status` | Read-only | Local checkpoint status inspection including counters, frontier, gaps, and website enrichment summary (`status.enrichment`). |
-| `cancel_crawl` | Local mutating | Cancels local checkpoint state only; does **not** cancel already-submitted remote provider jobs. Also releases stale ownership on abandoned crash-pending checkpoints to unlock enrichment on already-collected places (read-only `export_results` works without cancelling). |
-| `export_results` | Read-only | Local export supporting `json`, `jsonl`, and `csv` (with `insideOnly`, `dedupe`), including curated discovery detail fields and website enrichment fields. For `jsonl` and `csv`, returns `{ format, content, summary }` with both records and parsed `export_summary` (including `export_summary.status.enrichment`). |
+| `crawl_status` | Read-only | Local checkpoint status inspection including counters, frontier, gaps, website enrichment summary (`status.enrichment`), and website harvest summary (`status.harvest`). |
+| `cancel_crawl` | Local mutating | Cancels local checkpoint state only; does **not** cancel already-submitted remote provider jobs. Also releases stale ownership on abandoned crash-pending checkpoints to unlock enrichment and harvesting on already-collected places (read-only `export_results` and `get_website_pages` work without cancelling). |
+| `export_results` | Read-only | Local export supporting `json`, `jsonl`, and `csv` (with `insideOnly`, `dedupe`), including curated discovery detail fields, website enrichment fields, and flat harvest signal fields (never `cleanText`, which is served on demand via `get_website_pages`). For `jsonl` and `csv`, returns `{ format, content, summary }` with both records and parsed `export_summary` (including `export_summary.status.enrichment` and `export_summary.status.harvest`). |
 | `list_website_candidates` | Read-only | Lists unresolved discovered places from a local checkpoint with suggested search queries for host-assisted web search (`openWorldHint: false`, zero network/credentials/writes). |
 | `record_website_evidence` | Local mutating / HTTP | Persists host-assisted web search verdicts (`candidate_url`, `no_website_found`, `unverified`) into a local checkpoint; verifies `candidate_url` via direct local HTTP by default (`verifyHttp: true`, set `false` to skip). |
 | `preview_enrich` | Read-only | Cost and eligibility preview for `verifyHttp` and/or opt-in paid Bright Data SERP `webSearch` (`$1.50/1,000` indicative); `openWorldHint: false` with zero credentials, network calls, or checkpoint writes. |
 | `enrich_places` | Local HTTP / paid | Runs free local HTTP verification (`verifyHttp: true`, rejects `confirm`) and/or opt-in paid Bright Data SERP web search (`webSearch: true`, gated on `preview_enrich`, operator approval, and `confirm: true`). |
+| `harvest_websites` | Local mutating / HTTP | Deterministically fetches the homepage plus top scored 1-hop same-origin subpages over free direct local HTTP (`$0` API spend, no `confirm` gate) for verified `own_website` places, extracting structured signals and persisting bounded `cleanText` in SQLite. |
+| `get_website_pages` | Read-only | Reads persisted website harvest records and bounded `cleanText` (`includeText`, `maxCharsPerPage` `1..5000`) for `1..20` `providerPlaceIds` from a local checkpoint (`openWorldHint: false`, zero network/credentials/writes; works read-only on `v0.5.1` checkpoints). |
 
-**Chat-app default search guidance:** In MCP chat apps (such as Claude Desktop), run free local `enrich_places` (`verifyHttp: true`) first, then **default to the host chat app's own built-in web search** via `list_website_candidates` → host web search → `record_website_evidence`. Keep Bright Data SERP (`preview_enrich` → operator approval → `enrich_places` with `webSearch: true, confirm: true`) as an opt-in fallback for unattended batches or explicit operator request.
+**Chat-app default search guidance:** In MCP chat apps (such as Claude Desktop), run free local `enrich_places` (`verifyHttp: true`) first, then **default to the host chat app's own built-in web search** via `list_website_candidates` → host web search → `record_website_evidence`. Keep Bright Data SERP (`preview_enrich` → operator approval → `enrich_places` with `webSearch: true, confirm: true`) as an opt-in fallback for unattended batches or explicit operator request. Once `own_website` places are verified, run free `harvest_websites` and inspect page text on demand with `get_website_pages`.
 
-**Boundaries:** Local `stdio`-only (no HTTP/SSE listener, no hosted/multi-tenant mode, zero runtime dependencies). MCP `preview_start` and `start_crawl` stay coordinates-only (`lookup_location` → `preview_start` → `start_crawl`) so `preview_start` preserves `openWorldHint: false` and strict zero-network/zero-disk behavior. Paid calls remain gated on explicit `confirm: true` and operator approval.
+**Boundaries:** Local `stdio`-only (no HTTP/SSE listener, no hosted/multi-tenant mode; uses only the single allowlisted MIT runtime dependency `node-html-parser`). MCP `preview_start` and `start_crawl` stay coordinates-only (`lookup_location` → `preview_start` → `start_crawl`) so `preview_start` preserves `openWorldHint: false` and strict zero-network/zero-disk behavior. Paid calls remain gated on explicit `confirm: true` and operator approval.
 
 ---
 
@@ -439,7 +458,7 @@ const exportedCsv = exportResults({ checkpoint: './crawl.db', format: 'csv', ins
 const cancelled = cancel({ checkpoint: './crawl.db' });
 ```
 
-[src/index.ts](src/index.ts) also exports `validateOperatorConfig`, `parseSyntheticFixture`, `cellKey`, `neighbors`, `haversineDistance`, low-level traversal helpers (`createTraversal`, `admitNextCell`, `applyDiscoveryResult`, `reportTraversal`, etc.), and website-enrichment helpers (`previewEnrich`, `enrichCheckpoint`, `listWebsiteCandidates`, `recordWebsiteEvidence`, `validateSerpZone`, `buildSerpQuery`, `createBrightDataSerpClient`, `corroborateSerpResult`). Library `start` and `resume` operate on synthetic fixture files only; guarded Bright Data direct-API execution runs through the CLI (`--provider bright-data`).
+[src/index.ts](src/index.ts) also exports `validateOperatorConfig`, `parseSyntheticFixture`, `cellKey`, `neighbors`, `haversineDistance`, low-level traversal helpers (`createTraversal`, `admitNextCell`, `applyDiscoveryResult`, `reportTraversal`, etc.), website-enrichment helpers (`previewEnrich`, `enrichCheckpoint`, `listWebsiteCandidates`, `recordWebsiteEvidence`, `validateSerpZone`, `buildSerpQuery`, `createBrightDataSerpClient`, `corroborateSerpResult`), and website-harvesting helpers (`harvestCheckpoint`, `getWebsitePages`). Library `start` and `resume` operate on synthetic fixture files only; guarded Bright Data direct-API execution runs through the CLI (`--provider bright-data`).
 
 ---
 

@@ -159,7 +159,7 @@ test('post-initialize tools/list and tools/call succeed before notifications/ini
   assert.equal(responses.length, 3);
   assert.equal(responses[0].id, 1);
   assert.equal(responses[1].id, 2);
-  assert.equal(responses[1].result?.tools?.length, 12);
+  assert.equal(responses[1].result?.tools?.length, 14);
   assert.equal(responses[2].id, 3);
   assert.deepEqual(responses[2].result?.structuredContent, { ok: true });
 });
@@ -187,7 +187,7 @@ test('notifications without id emit zero responses (verified with trailing ping 
   assert.deepEqual(responses[0], { jsonrpc: '2.0', id: 'after-notifications', result: {} });
 });
 
-test('tools/list returns all 12 tools from listMcpTools()', async () => {
+test('tools/list returns all 14 tools from listMcpTools()', async () => {
   const { responses } = await runInProcess([
     { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18' } },
     { jsonrpc: '2.0', id: 2, method: 'tools/list' },
@@ -651,7 +651,7 @@ test('end-to-end offline subprocess test spawning node dist/mcp.js over real std
     assert.equal(byId.get(0)?.result?.protocolVersion, '2025-06-18');
     assert.equal(byId.get(0)?.result?.serverInfo?.version, PACKAGE_JSON.version);
     assert.deepEqual(byId.get(1)?.result, {});
-    assert.equal(byId.get(2)?.result?.tools?.length, 12);
+    assert.equal(byId.get(2)?.result?.tools?.length, 14);
 
     const loc = byId.get(3)?.result;
     assert.notEqual(loc?.isError, true);

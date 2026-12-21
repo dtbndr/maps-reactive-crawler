@@ -33,6 +33,8 @@ const EXPECTED_TOOL_NAMES = [
   'record_website_evidence',
   'preview_enrich',
   'enrich_places',
+  'harvest_websites',
+  'get_website_pages',
 ];
 
 const PROVIDER_BINDING = {
@@ -113,7 +115,7 @@ function baseStartArgs(checkpoint) {
   };
 }
 
-test('listMcpTools returns all 12 expected tools', () => {
+test('listMcpTools returns all 14 expected tools', () => {
   const tools = listMcpTools();
   assert.deepEqual(
     tools.map(t => t.name),
@@ -132,7 +134,7 @@ function assertNoOneOfAnyOf(node, path) {
 
 test('listMcpTools schemas enforce additionalProperties: false (including bbox and entries.items) and omit oneOf/anyOf everywhere', () => {
   const tools = listMcpTools();
-  assert.equal(tools.length, 12);
+  assert.equal(tools.length, 14);
   for (const tool of tools) {
     assert.equal(tool.inputSchema.type, 'object', `${tool.name} schema must be object`);
     assert.equal(tool.inputSchema.additionalProperties, false, `${tool.name} must forbid additionalProperties`);
@@ -166,7 +168,7 @@ test('listMcpTools schemas enforce additionalProperties: false (including bbox a
 
 test('listMcpTools exposes expected MCP annotations and cancel_crawl remote-job warning', () => {
   const tools = listMcpTools();
-  assert.equal(tools.length, 12);
+  assert.equal(tools.length, 14);
   const byName = new Map(tools.map(t => [t.name, t]));
 
   assert.deepEqual(byName.get('lookup_location').annotations, {
@@ -182,6 +184,7 @@ test('listMcpTools exposes expected MCP annotations and cancel_crawl remote-job 
     'export_results',
     'list_website_candidates',
     'preview_enrich',
+    'get_website_pages',
   ]) {
     assert.deepEqual(byName.get(roLocal).annotations, {
       readOnlyHint: true,
@@ -208,6 +211,12 @@ test('listMcpTools exposes expected MCP annotations and cancel_crawl remote-job 
     readOnlyHint: false,
     destructiveHint: false,
     idempotentHint: true,
+    openWorldHint: true,
+  });
+  assert.deepEqual(byName.get('harvest_websites').annotations, {
+    readOnlyHint: false,
+    destructiveHint: false,
+    idempotentHint: false,
     openWorldHint: true,
   });
   assert.match(byName.get('cancel_crawl').description, /remote.*not cancel|does not cancel.*remote|not cancelled/i);
