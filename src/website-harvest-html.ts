@@ -358,8 +358,17 @@ export function extractPageMetadata(html: string): PageMetadata {
 }
 
 const SPA_ROOT_ID_PATTERN = /\bid\s*=\s*["'](?:root|app|__next)["']/i;
-const NOSCRIPT_JS_REQUIRED_PATTERN =
-  /<noscript\b[^>]*>[\s\S]*?(?:javascript|enable\s+js)[\s\S]*?<\/noscript>/i;
+const NOSCRIPT_BLOCK_PATTERN = /<noscript\b[^>]*>([\s\S]*?)<\/noscript>/gi;
+const JS_REQUIRED_TEXT_PATTERN = /(?:javascript|enable\s+js)/i;
+
+function hasJsRequiredNoscript(html: string): boolean {
+  for (const match of html.matchAll(NOSCRIPT_BLOCK_PATTERN)) {
+    if (JS_REQUIRED_TEXT_PATTERN.test(match[1])) {
+      return true;
+    }
+  }
+  return false;
+}
 
 export function detectJsShell(html: string, cleanText?: string): boolean {
   if (!html) return false;
@@ -371,7 +380,7 @@ export function detectJsShell(html: string, cleanText?: string): boolean {
     SPA_ROOT_ID_PATTERN.test(html) ||
     html.includes('__NEXT_DATA__') ||
     html.includes('__NUXT__') ||
-    NOSCRIPT_JS_REQUIRED_PATTERN.test(html)
+    hasJsRequiredNoscript(html)
   );
 }
 
@@ -550,12 +559,12 @@ function extractNearbyText(anchor: HTMLElement, containerHint: LinkContainerHint
 }
 
 function scoreBuckets(
-  normalizedUrl: string,
+  urlPathAndQuery: string,
   anchorText: string,
   nearbyText: string,
   containerHint: LinkContainerHint,
 ): { bucket: SubpageBucket; score: number } | null {
-  const tokens = new Set(tokenizeLower(`${normalizedUrl} ${anchorText} ${nearbyText}`));
+  const tokens = new Set(tokenizeLower(`${urlPathAndQuery} ${anchorText} ${nearbyText}`));
   const hasPrimaryContainerBonus =
     containerHint === 'nav' || containerHint === 'header' || containerHint === 'main';
 
@@ -664,7 +673,12 @@ export function extractAndScoreSubpageLinks(
 
     const containerHint = detectContainerHint(anchor);
     const nearbyText = extractNearbyText(anchor, containerHint);
-    const scored = scoreBuckets(normalizedHref, anchorText, nearbyText, containerHint);
+    const scored = scoreBuckets(
+      `${normalized.pathname} ${normalized.search}`,
+      anchorText,
+      nearbyText,
+      containerHint,
+    );
     if (!scored) {
       continue;
     }

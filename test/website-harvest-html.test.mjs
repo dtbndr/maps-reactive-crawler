@@ -452,3 +452,51 @@ test('extractAndScoreSubpageLinks scores buckets, penalizes non-contact footer l
     ],
   );
 });
+
+test('extractAndScoreSubpageLinks ignores bucket keywords in the homepage hostname when scoring links', () => {
+  const html = `
+    <html><body>
+      <nav>
+        <a href="/unrelated">Random</a>
+        <a href="/about">About</a>
+        <a href="/team">Team</a>
+        <a href="/contact">Contact</a>
+      </nav>
+    </body></html>
+  `;
+
+  const links = extractAndScoreSubpageLinks(html, 'https://acme-support.com/');
+  assert.deepEqual(
+    links.map((l) => ({ url: l.url, bucket: l.bucket, score: l.score })),
+    [
+      { url: 'https://acme-support.com/team', bucket: 'prospect', score: 4 },
+      { url: 'https://acme-support.com/about', bucket: 'prospect', score: 4 },
+      { url: 'https://acme-support.com/contact', bucket: 'contact', score: 4 },
+    ],
+  );
+});
+
+test('detectJsShell does not match across separate noscript blocks separated by script type="text/javascript"', () => {
+  const conciseValidHtml = `
+    <html>
+      <head><title>Contact</title></head>
+      <body>
+        <noscript><iframe src="https://www.googletagmanager.com/ns.html?id=GTM-123"></iframe></noscript>
+        <script type="text/javascript">window.init = true;</script>
+        <noscript><img src="/logo.png" alt="Logo" /></noscript>
+        <main><p>Call us at 555-0100 or visit 123 Main St.</p></main>
+      </body>
+    </html>
+  `;
+  assert.ok(extractCleanText(conciseValidHtml).length < 200);
+  assert.equal(detectJsShell(conciseValidHtml), false);
+  assert.deepEqual(classifyHarvestPage(makeOkFetch({ body: conciseValidHtml })), {
+    status: 'ok',
+    errorReason: null,
+  });
+
+  // Positive control: a single noscript block mentioning JavaScript still triggers js_shell.
+  const realNoscriptShell =
+    '<html><body><noscript>Please enable JavaScript to continue.</noscript></body></html>';
+  assert.equal(detectJsShell(realNoscriptShell), true);
+});
