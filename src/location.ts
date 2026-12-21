@@ -50,6 +50,13 @@ export class LocationSearchRefusal extends Error {
   }
 }
 
+export class LocationBoundaryError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'LocationBoundaryError';
+  }
+}
+
 const MAX_RESPONSE_BYTES = 1024 * 1024;
 const DEFAULT_TIMEOUT_MS = 15_000;
 const DEFAULT_MIN_INTERVAL_MS = 1000;

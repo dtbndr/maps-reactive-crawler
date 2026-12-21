@@ -197,3 +197,35 @@ test('live malformed --select makes zero network requests', async () => {
     assert.equal(live.requests.length, 0);
   } finally { await live.close(); rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('production fixture location accepts valid boundary/boundingbox and fails closed on invalid boundary', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'location-agent-boundary-'));
+  try {
+    const validFixture = join(dir, 'valid.json');
+    writeFileSync(validFixture, JSON.stringify({
+      attribution: 'Synthetic source',
+      candidates: [{
+        ...first,
+        boundingbox: [51.0, 51.2, -0.2, 0.0],
+        boundary: {
+          type: 'Polygon',
+          coordinates: [[[-0.2, 51.0], [0.0, 51.0], [0.0, 51.2], [-0.2, 51.2], [-0.2, 51.0]]],
+        },
+      }],
+    }));
+    const ok = cli(['--text', 'place', '--country', 'GB', '--fixture', validFixture]);
+    assert.equal(ok.status, 0, ok.stderr);
+
+    const invalidFixture = join(dir, 'invalid.json');
+    writeFileSync(invalidFixture, JSON.stringify({
+      attribution: 'Synthetic source',
+      candidates: [{
+        ...first,
+        boundary: { type: 'Polygon', coordinates: [[[-0.2, 51.0], [0.0, 51.0], [0.0, 51.2]]] },
+      }],
+    }));
+    const bad = cli(['--text', 'place', '--country', 'GB', '--fixture', invalidFixture]);
+    assert.equal(bad.status, 1);
+    assert.match(bad.stderr, /polygon|ring/i);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
