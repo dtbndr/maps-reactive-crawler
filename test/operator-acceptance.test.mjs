@@ -5,7 +5,8 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DurableState } from '../dist/durable-state.js';
-import { parseSyntheticFixture } from '../dist/operator.js';
+import { exportResults, parseSyntheticFixture, start, validateOperatorConfig } from '../dist/operator.js';
+import { PolygonValidationError } from '../dist/index.js';
 
 const geometry = { seed: { latitude: 0, longitude: 0 }, spacing: 100, area: { type: 'radius', radius: 300 } };
 const initialLimits = { cells: 5, submissions: 1, activeTime: 10000 };
@@ -327,4 +328,130 @@ test('resume --cells does not promote neighbors blocked under activeTime, paused
     assert.equal(cancelledResumed.counters.admitted, 1);
     assert.deepEqual(cancelledResumed.frontier.queued, []);
   } finally { rmSync(files.directory, { recursive: true, force: true }); }
+});
+
+test('validateOperatorConfig accepts and normalizes polygon area while rejecting extra fields and invalid polygons', () => {
+  const rawPolygon = {
+    type: 'Polygon',
+    bbox: [-0.0005, -0.0005, 0.0015, 0.0015],
+    coordinates: [[
+      [-0.0005, -0.0005, 42],
+      [0.0015, -0.0005, 42],
+      [0.0015, 0.0015, 42],
+      [-0.0005, 0.0015, 42],
+      [-0.0005, -0.0005, 42],
+    ]],
+  };
+  const validated = validateOperatorConfig({
+    geometry: { seed: { latitude: 0, longitude: 0 }, spacing: 100, area: { type: 'polygon', polygon: rawPolygon } },
+    limits: { cells: 5, submissions: 2, activeTime: 1000 },
+  });
+  assert.deepEqual(validated.geometry.area, {
+    type: 'polygon',
+    polygon: {
+      type: 'Polygon',
+      coordinates: [[
+        [-0.0005, -0.0005],
+        [0.0015, -0.0005],
+        [0.0015, 0.0015],
+        [-0.0005, 0.0015],
+        [-0.0005, -0.0005],
+      ]],
+    },
+  });
+  assert.ok(!('bbox' in validated.geometry.area.polygon));
+
+  assert.throws(
+    () => validateOperatorConfig({
+      geometry: { seed: { latitude: 0, longitude: 0 }, spacing: 100, area: { type: 'polygon', polygon: rawPolygon, extra: 1 } },
+      limits: { cells: 5, submissions: 2, activeTime: 1000 },
+    }),
+    /Invalid polygon fields/,
+  );
+
+  assert.throws(
+    () => validateOperatorConfig({
+      geometry: { seed: { latitude: 5, longitude: 5 }, spacing: 100, area: { type: 'polygon', polygon: rawPolygon } },
+      limits: { cells: 5, submissions: 2, activeTime: 1000 },
+    }),
+    err => err instanceof PolygonValidationError && err.message === 'Seed outside polygon',
+  );
+});
+
+test('offline operator crawl with concave L-shaped polygon enforces polygon cell eligibility, deep-clone isolation, and insideOnly export filtering', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'operator-polygon-'));
+  const checkpoint = join(directory, 'state.db');
+  const fixturePath = join(directory, 'fixture.json');
+  const lShapePolygon = {
+    type: 'Polygon',
+    coordinates: [[
+      [-0.0005, -0.0005],
+      [0.0015, -0.0005],
+      [0.0015, 0.0005],
+      [0.0005, 0.0005],
+      [0.0005, 0.0015],
+      [-0.0005, 0.0015],
+      [-0.0005, -0.0005],
+    ]],
+  };
+  const polygonFixture = {
+    version: 1,
+    discoveries: {
+      'work:0,0': { id: 'p-0', observationId: 'p-0' },
+      'work:0,1': { id: 'p-1', observationId: 'p-1' },
+      'work:1,0': { id: 'p-2', observationId: 'p-2' },
+    },
+    observations: {
+      'p-0': {
+        result: {
+          status: 'success',
+          candidates: [
+            { id: 'inside-arm', coordinate: { latitude: 0.0001, longitude: 0.0001 }, verifiedCanonicalKey: 'k-inside' },
+            { id: 'cutout-outside', coordinate: { latitude: 0.0009, longitude: 0.0009 }, verifiedCanonicalKey: 'k-cutout' },
+            { id: 'no-coord' },
+          ],
+        },
+        elapsed: 1,
+      },
+      'p-1': { result: { status: 'empty' }, elapsed: 1 },
+      'p-2': { result: { status: 'empty' }, elapsed: 1 },
+    },
+  };
+  writeFileSync(fixturePath, JSON.stringify(polygonFixture));
+  try {
+    const startGeom = {
+      seed: { latitude: 0, longitude: 0 },
+      spacing: 100,
+      area: { type: 'polygon', polygon: structuredClone(lShapePolygon) },
+    };
+    const result = await start({
+      checkpoint,
+      fixture: fixturePath,
+      geometry: startGeom,
+      limits: { cells: 10, submissions: 10, activeTime: 10000 },
+      onPreflight: preflightConfig => {
+        // Mutating both preflightConfig and caller's original startGeom must not affect persisted state.
+        preflightConfig.geometry.area.polygon.coordinates[0][0][0] = 77;
+        startGeom.area.polygon.coordinates[0][0][0] = 88;
+      },
+    });
+
+    assert.equal(result.status.counters.admitted, 3);
+    assert.equal(result.status.counters.submissions, 3);
+    assert.equal(result.status.frontier.discoveryExhausted, true);
+    assert.deepEqual(result.status.geometry.area, { type: 'polygon', polygon: lShapePolygon });
+
+    const persisted = inspectDurable(checkpoint, fixturePath);
+    assert.deepEqual([...persisted.admitted].sort(), ['0,0', '0,1', '1,0']);
+    assert.ok(!persisted.admitted.includes('1,1'));
+    assert.deepEqual(persisted.geometry.area, { type: 'polygon', polygon: lShapePolygon });
+
+    const allExport = exportResults({ checkpoint });
+    const cutoutObs = allExport.verifiedPlaces.find(p => p.canonicalKey === 'k-cutout')?.observations[0];
+    assert.equal(cutoutObs?.classification, 'outside');
+
+    const insideExport = exportResults({ checkpoint, insideOnly: true });
+    assert.deepEqual(insideExport.verifiedPlaces.map(p => p.canonicalKey), ['k-inside']);
+    assert.equal(insideExport.unverifiedObservations.length, 0);
+  } finally { rmSync(directory, { recursive: true, force: true }); }
 });

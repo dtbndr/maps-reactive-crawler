@@ -8,6 +8,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { DurableState, readOnlyBoundSnapshot, readOnlyCheckpointSnapshot, setAfterCreateForTest, setAfterOwnerReadForTest, setAfterTraversalWriteForTest, setBeforePublishForTest } from '../dist/durable-state.js';
 import { effectiveResumeLimits, providerResumeFingerprint } from '../dist/provider-resume-fingerprint.js';
 import { createTraversal, validateGeometry, admitNextCell, reserveSubmission, dispatchSubmission, observeKnownId, applyDiscoveryResult } from '../dist/index.js';
+import { projectOperatorStatus } from '../dist/operator-status.js';
 import { executeDurableDiscovery, setDurableDiscoveryBoundaryHookForTest } from '../dist/durable-discovery.js';
 
 const temp = () => { const dir = mkdtempSync(join(tmpdir(), 'crawler-state-')); return { dir, path: join(dir, 'state.db') }; };
@@ -1045,4 +1046,99 @@ test('openForEnrichment errors preserve prefixes and include actionable export/r
       assert.deepEqual(readOnlyCheckpointSnapshot(path), before);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   }
+});
+
+test('zero-migration SQLite round-trip persists polygon area in traversal.payload, deep-clones status, and fails closed on corrupt polygon', () => {
+  const { dir, path } = temp();
+  const identity = 'b'.repeat(64);
+  const polygon = {
+    type: 'Polygon',
+    coordinates: [[
+      [-0.01, -0.01],
+      [0.01, -0.01],
+      [0.01, 0.01],
+      [-0.01, 0.01],
+      [-0.01, -0.01],
+    ]],
+  };
+  const polygonGeometry = validateGeometry({
+    seed: { latitude: 0, longitude: 0 },
+    spacing: 250,
+    area: { type: 'polygon', polygon },
+  });
+  const limits = { cells: 4, submissions: 2, activeTime: 1000 };
+  try {
+    DurableState.createBound(path, identity, createTraversal(polygonGeometry, limits));
+
+    // Verify polygon is stored inside traversal.payload with zero new DDL tables.
+    const raw = new DatabaseSync(path);
+    try {
+      const tables = raw.prepare("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").all().map(r => r.name);
+      assert.deepEqual(tables, ['checkpoint', 'operator_binding', 'owner', 'place_enrichment', 'traversal', 'website_harvest', 'website_pages']);
+      const row = raw.prepare('SELECT payload FROM traversal WHERE id=1').get();
+      const persisted = JSON.parse(row.payload);
+      assert.deepEqual(persisted.geometry.area, { type: 'polygon', polygon });
+    } finally { raw.close(); }
+
+    // Reopen via DurableState and readOnlyCheckpointSnapshot.
+    const reopened = DurableState.openBound(path, identity);
+    try {
+      const state = reopened.readTraversal();
+      assert.deepEqual(state.geometry, polygonGeometry);
+
+      // projectOperatorStatus returns deep-cloned polygon and cellCenterEligibility: true.
+      const projected = projectOperatorStatus(state);
+      assert.deepEqual(projected.geometry, polygonGeometry);
+      assert.equal(projected.coverage.cellCenterEligibility, true);
+      projected.geometry.area.polygon.coordinates[0][0][0] = 99;
+      assert.equal(state.geometry.area.polygon.coordinates[0][0][0], -0.01);
+
+      state.geometry.area.polygon.coordinates[0][0][0] = -0.009;
+      const projectedAgain = projectOperatorStatus(state);
+      assert.equal(projectedAgain.geometry.area.polygon.coordinates[0][0][0], -0.009);
+      state.geometry.area.polygon.coordinates[0][0][0] = -0.01;
+      assert.equal(projectedAgain.geometry.area.polygon.coordinates[0][0][0], -0.009);
+
+      reopened.releaseOwner();
+    } finally { reopened.close(); }
+
+    const ro = readOnlyCheckpointSnapshot(path);
+    assert.deepEqual(ro.traversal.geometry, polygonGeometry);
+
+    // Corrupt polygon (open ring) fails closed on load via validateGeometry.
+    const corruptDb = new DatabaseSync(path);
+    try {
+      const row = corruptDb.prepare('SELECT payload FROM traversal WHERE id=1').get();
+      const parsed = JSON.parse(row.payload);
+      parsed.geometry.area.polygon.coordinates[0][4] = [0.005, 0.005];
+      corruptDb.prepare('UPDATE traversal SET payload=? WHERE id=1').run(JSON.stringify(parsed));
+    } finally { corruptDb.close(); }
+    assert.throws(() => DurableState.openBound(path, identity), /Corrupt traversal checkpoint/);
+    assert.throws(() => readOnlyCheckpointSnapshot(path), /Corrupt traversal checkpoint/);
+
+    // Corrupt polygon (seed outside polygon) also fails closed on load.
+    const outsideDb = new DatabaseSync(path);
+    try {
+      const row = outsideDb.prepare('SELECT payload FROM traversal WHERE id=1').get();
+      const parsed = JSON.parse(row.payload);
+      parsed.geometry.area.polygon = {
+        type: 'Polygon',
+        coordinates: [[[1, 1], [2, 1], [2, 2], [1, 2], [1, 1]]],
+      };
+      outsideDb.prepare('UPDATE traversal SET payload=? WHERE id=1').run(JSON.stringify(parsed));
+    } finally { outsideDb.close(); }
+    assert.throws(() => DurableState.openBound(path, identity), /Corrupt traversal checkpoint/);
+
+    // Existing radius and bbox checkpoints continue to load untouched.
+    for (const [suffix, area] of [
+      ['radius', { type: 'radius', radius: 500 }],
+      ['bbox', { type: 'bbox', south: -0.01, north: 0.01, west: -0.01, east: 0.01 }],
+    ]) {
+      const legacyPath = join(dir, `legacy-${suffix}.db`);
+      const legacyGeom = validateGeometry({ seed: { latitude: 0, longitude: 0 }, spacing: 250, area });
+      DurableState.createBound(legacyPath, identity, createTraversal(legacyGeom, limits));
+      const legacyRo = readOnlyCheckpointSnapshot(legacyPath);
+      assert.deepEqual(legacyRo.traversal.geometry, legacyGeom);
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
