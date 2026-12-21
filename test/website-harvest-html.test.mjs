@@ -263,8 +263,8 @@ test('extractAndScoreSubpageLinks enforces same-origin with www and 80/443 equiv
   assert.deepEqual(
     links.map((link) => ({ url: link.url, bucket: link.bucket })),
     [
-      { url: 'https://www.example.com/contact', bucket: 'contact' },
       { url: 'https://www.example.com/about', bucket: 'prospect' },
+      { url: 'https://www.example.com/contact', bucket: 'contact' },
     ],
   );
 });
