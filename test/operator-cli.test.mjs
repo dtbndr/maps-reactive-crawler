@@ -110,11 +110,13 @@ test('package.json exposes maps-reactive-crawler and maps-reactive-crawler-mcp b
   });
 });
 
-test('package.json declares zero runtime dependencies', () => {
+test('package.json declares only the allowlisted runtime dependencies', () => {
   const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
-  assert.ok(
-    pkg.dependencies === undefined || Object.keys(pkg.dependencies).length === 0,
-    `Expected no runtime dependencies, found: ${JSON.stringify(pkg.dependencies)}`,
+  const actual = Object.keys(pkg.dependencies ?? {}).sort();
+  assert.deepEqual(
+    actual,
+    ['node-html-parser'],
+    `Expected runtime dependencies allowlist ['node-html-parser'], found: ${JSON.stringify(pkg.dependencies)}`,
   );
 });
 
