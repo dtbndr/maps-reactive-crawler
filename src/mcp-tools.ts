@@ -109,6 +109,19 @@ const BBOX_SCHEMA: McpJsonSchema = {
   },
 };
 
+const POLYGON_SCHEMA: McpJsonSchema = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['type', 'coordinates'],
+  properties: {
+    type: { type: 'string', enum: ['Polygon', 'MultiPolygon'] },
+    coordinates: {
+      type: 'array',
+      description: 'GeoJSON Polygon (array of linear rings) or MultiPolygon (array of polygons) coordinates in [lon, lat] order',
+    },
+  },
+};
+
 const START_COMMON_PROPERTIES: Record<string, Record<string, unknown>> = {
   checkpoint: { type: 'string', minLength: 1, description: 'Path to local SQLite checkpoint file' },
   account: { type: 'string', minLength: 1, description: 'Operator Bright Data account label' },
@@ -123,11 +136,20 @@ const START_COMMON_PROPERTIES: Record<string, Record<string, unknown>> = {
   radiusMeters: {
     type: 'number',
     exclusiveMinimum: 0,
-    description: 'Crawl radius in meters (> 0). Specify exactly one of radiusMeters or bbox.',
+    description: 'Crawl radius in meters (> 0). Specify exactly one of radiusMeters, bbox, polygon, or polygonFile.',
   },
   bbox: {
     ...BBOX_SCHEMA,
-    description: 'Crawl bounding box. Specify exactly one of radiusMeters or bbox.',
+    description: 'Crawl bounding box. Specify exactly one of radiusMeters, bbox, polygon, or polygonFile.',
+  },
+  polygon: {
+    ...POLYGON_SCHEMA,
+    description: 'Inline GeoJSON Polygon or MultiPolygon boundary (e.g. candidate.boundary from lookup_location). Specify exactly one of radiusMeters, bbox, polygon, or polygonFile.',
+  },
+  polygonFile: {
+    type: 'string',
+    minLength: 1,
+    description: 'Path to a local GeoJSON file (Polygon, MultiPolygon, Feature, or single-polygon FeatureCollection). Specify exactly one of radiusMeters, bbox, polygon, or polygonFile.',
   },
   cells: { type: 'integer', minimum: 1, description: 'Maximum admitted cells limit (>= 1)' },
   submissions: { type: 'integer', minimum: 0, description: 'Maximum provider submissions limit (>= 0)' },
@@ -231,7 +253,7 @@ const TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
   {
     name: 'lookup_location',
     description:
-      'Resolve a text location query to candidate coordinates via a synthetic fixture or guarded live Nominatim endpoint. Always runs non-interactively (--json or --select N), preserves attribution, and never authorizes a crawl. Pass the resolved latitude/longitude into preview_start and then start_crawl.',
+      'Resolve a text location query to candidate coordinates and optional GeoJSON administrative boundary polygons (boundary, boundingbox, or boundaryError) via a synthetic fixture or guarded live Nominatim endpoint. Always runs non-interactively (--json or --select N), preserves attribution, and never authorizes a crawl. Pass the resolved latitude/longitude (and candidate.boundary as polygon when present) into preview_start and then start_crawl.',
     annotations: {
       readOnlyHint: true,
       destructiveHint: false,
@@ -250,13 +272,23 @@ const TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
         endpoint: { type: 'string', minLength: 1, description: 'Live Nominatim-compatible geocoding endpoint URL (requires cache and userAgent)' },
         cache: { type: 'string', minLength: 1, description: 'Directory path for guarded location cache (requires endpoint and userAgent)' },
         userAgent: { type: 'string', minLength: 1, description: 'Identifying User-Agent string for live geocoding (requires endpoint and cache)' },
+        includeBoundary: {
+          type: 'boolean',
+          description: 'Fetch and return GeoJSON administrative boundary polygons when available (default: true; set false to omit boundaries)',
+        },
+        polygonThreshold: {
+          type: 'number',
+          exclusiveMinimum: 0,
+          maximum: 1,
+          description: 'Optional Nominatim polygon simplification tolerance in (0, 1] (default 0.001). Forbidden when includeBoundary is false.',
+        },
       },
     },
   },
   {
     name: 'preview_start',
     description:
-      'Read-only cost and parameter preview for starting a Bright Data Google Maps crawl. Uses zero credentials, makes zero network calls, and never creates or modifies checkpoints. Accepts coordinates (lat/lon) only; resolve text locations first with lookup_location. Specify exactly one of radiusMeters or bbox. When wait: true, defaults maxWaitMs to a 90 s bounded wait slice (note: hosts with a 60 s tool-call timeout can still time out during an initial 38-61 s Bright Data submit).',
+      'Read-only cost and parameter preview for starting a Bright Data Google Maps crawl. Uses zero credentials, makes zero network calls, and never creates or modifies checkpoints. Accepts coordinates (lat/lon) only; resolve text locations first with lookup_location and pass candidate.boundary as polygon when available. Specify exactly one of radiusMeters, bbox, polygon, or polygonFile; polygon previews include areaSummary (with areaSummary.estimatedGridCells for budgeting). When wait: true, defaults maxWaitMs to a 90 s bounded wait slice (note: hosts with a 60 s tool-call timeout can still time out during an initial 38-61 s Bright Data submit).',
     annotations: {
       readOnlyHint: true,
       destructiveHint: false,
@@ -273,7 +305,7 @@ const TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
   {
     name: 'start_crawl',
     description:
-      'Execute a paid Bright Data Google Maps crawl after explicit operator spend approval (confirm: true). Always run preview_start first and obtain explicit operator approval before setting confirm: true. Accepts coordinates (lat/lon) only; resolve text locations first with lookup_location. Specify exactly one of radiusMeters or bbox. When wait: true, defaults maxWaitMs to a 90 s bounded wait slice (note: hosts with a 60 s tool-call timeout can still time out during an initial 38-61 s Bright Data submit).',
+      'Execute a paid Bright Data Google Maps crawl after explicit operator spend approval (confirm: true). Always run preview_start first (inspecting areaSummary.estimatedGridCells for polygon crawls) and obtain explicit operator approval before setting confirm: true. Accepts coordinates (lat/lon) only; resolve text locations first with lookup_location and pass candidate.boundary as polygon when available. Specify exactly one of radiusMeters, bbox, polygon, or polygonFile. When wait: true, defaults maxWaitMs to a 90 s bounded wait slice (note: hosts with a 60 s tool-call timeout can still time out during an initial 38-61 s Bright Data submit).',
     // Keep destructiveHint: true to prompt spend confirmation in MCP clients, and omit
     // confirm from required so omitted confirm returns explicit preview-first refusal
     // rather than a raw schema error (verified live in Claude Desktop on 2026-12-15).
@@ -723,15 +755,18 @@ function buildStartArgv(record: Record<string, unknown>, mode: 'preview' | 'conf
 
   const hasRadius = record.radiusMeters !== undefined;
   const hasBbox = record.bbox !== undefined;
-  if (hasRadius === hasBbox) {
-    throw new ValidationError('Specify exactly one of "radiusMeters" or "bbox"');
+  const hasPolygon = record.polygon !== undefined;
+  const hasPolygonFile = record.polygonFile !== undefined;
+  const areaCount = [hasRadius, hasBbox, hasPolygon, hasPolygonFile].filter(Boolean).length;
+  if (areaCount !== 1) {
+    throw new ValidationError('Specify exactly one of "radiusMeters", "bbox", "polygon", or "polygonFile"');
   }
 
   const areaArgs: string[] = [];
   if (hasRadius) {
     const radiusMeters = requireFiniteNumber(record, 'radiusMeters', { exclusiveMin: 0 });
     areaArgs.push('--radius-m', String(radiusMeters));
-  } else {
+  } else if (hasBbox) {
     if (!isPlainRecord(record.bbox)) {
       throw new ValidationError('Invalid "bbox": expected object with south, north, west, east');
     }
@@ -741,6 +776,21 @@ function buildStartArgv(record: Record<string, unknown>, mode: 'preview' | 'conf
     const west = requireFiniteNumber(record.bbox, 'west', { min: -180, max: 180 });
     const east = requireFiniteNumber(record.bbox, 'east', { min: -180, max: 180 });
     areaArgs.push('--bbox', `${south},${north},${west},${east}`);
+  } else if (hasPolygon) {
+    if (!isPlainRecord(record.polygon)) {
+      throw new ValidationError('Invalid "polygon": expected GeoJSON Polygon or MultiPolygon object');
+    }
+    assertAllowedKeys(record.polygon, ['type', 'coordinates'], 'polygon');
+    if (record.polygon.type !== 'Polygon' && record.polygon.type !== 'MultiPolygon') {
+      throw new ValidationError('Invalid "polygon.type": expected "Polygon" or "MultiPolygon"');
+    }
+    if (!Array.isArray(record.polygon.coordinates)) {
+      throw new ValidationError('Invalid "polygon.coordinates": expected array');
+    }
+    areaArgs.push('--polygon-json', JSON.stringify(record.polygon));
+  } else {
+    const polygonFile = requireNonEmptyString(record, 'polygonFile');
+    areaArgs.push('--polygon-file', polygonFile);
   }
 
   return [
@@ -809,6 +859,14 @@ function buildLocationArgv(record: Record<string, unknown>): string[] {
   const endpoint = optionalNonEmptyString(record, 'endpoint');
   const cache = optionalNonEmptyString(record, 'cache');
   const userAgent = optionalNonEmptyString(record, 'userAgent');
+  const includeBoundary = optionalBoolean(record, 'includeBoundary');
+  const polygonThreshold = record.polygonThreshold !== undefined
+    ? requireFiniteNumber(record, 'polygonThreshold', { exclusiveMin: 0, max: 1 })
+    : undefined;
+
+  if (includeBoundary === false && polygonThreshold !== undefined) {
+    throw new ValidationError('"polygonThreshold" cannot be used when "includeBoundary" is false');
+  }
 
   const liveProvided = endpoint !== undefined || cache !== undefined || userAgent !== undefined;
   if (fixture !== undefined && liveProvided) {
@@ -828,6 +886,8 @@ function buildLocationArgv(record: Record<string, unknown>): string[] {
     ...(fixture !== undefined
       ? ['--fixture', fixture]
       : ['--endpoint', endpoint!, '--cache', cache!, '--user-agent', userAgent!]),
+    ...(includeBoundary === false ? ['--no-boundary'] : []),
+    ...(polygonThreshold !== undefined ? ['--polygon-threshold', String(polygonThreshold)] : []),
     ...(select !== undefined ? ['--select', String(select)] : ['--json']),
   ];
 }

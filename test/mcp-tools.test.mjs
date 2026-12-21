@@ -2414,7 +2414,9 @@ test('preview_start with inline polygon returns areaSummary with zero credential
       assert.equal(result.structuredContent?.authorization, 'not-authorized');
       assert.equal(result.structuredContent?.invocation?.geometry?.area?.type, 'polygon');
       assert.ok(result.structuredContent?.areaSummary, 'expected areaSummary on polygon preview');
-      assert.equal(result.structuredContent.areaSummary.polygonType, 'Polygon');
+      assert.deepEqual(result.structuredContent.areaSummary.bbox, { south: 53.92, north: 54, west: -1.15, east: -1.02 });
+      assert.equal(result.structuredContent.areaSummary.ringCount, 1);
+      assert.equal(result.structuredContent.areaSummary.vertexCount, 4);
       assert.ok(result.structuredContent.areaSummary.areaKm2 > 0);
       assert.ok(result.structuredContent.areaSummary.estimatedGridCells > 0);
       assert.equal(existsSync(checkpoint), false, 'preview_start with polygon must not create checkpoint');
