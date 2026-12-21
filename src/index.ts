@@ -1,3 +1,8 @@
+import {
+  PolygonValidationError,
+  pointInPolygonInclusive,
+  validateGeoJsonPolygon,
+} from './polygon.js';
 import type { GeoJsonMultiPolygon, GeoJsonPolygon } from './polygon.js';
 
 export const EARTH_RADIUS_METERS = 6_371_008.8;
@@ -30,7 +35,15 @@ export function validateGeometry(input: GeometryInput): Geometry {
     const longitudeReach = Math.asin(ratio);
     if (!Number.isFinite(ratio) || !Number.isFinite(longitudeReach) || longitudeReach >= Math.PI - Math.abs(lambda)) throw new Error('Radius reaches longitude seam');
   } else if (area.type === 'polygon') {
-    return input;
+    const normalizedPolygon = validateGeoJsonPolygon(area.polygon);
+    if (!pointInPolygonInclusive(normalizedPolygon, seed)) {
+      throw new PolygonValidationError('Seed outside polygon');
+    }
+    return {
+      seed: { latitude: seed.latitude, longitude: seed.longitude },
+      spacing,
+      area: { type: 'polygon', polygon: normalizedPolygon },
+    };
   } else throw new Error('Invalid area');
   return input;
 }
@@ -58,7 +71,7 @@ export function isCellEligible(geometry: Geometry, column: number, row: number):
   }
   const area = geometry.area;
   if (area.type === 'bbox') return point.latitude >= area.south && point.latitude <= area.north && point.longitude >= area.west && point.longitude <= area.east;
-  if (area.type === 'polygon') return false;
+  if (area.type === 'polygon') return pointInPolygonInclusive(area.polygon, point);
   return haversineDistance(geometry.seed, point) <= area.radius;
 }
 
@@ -72,7 +85,7 @@ export function classifyCandidate(geometry: Geometry, candidate: Coordinate | nu
   if (!candidate || !finiteCoordinate(candidate)) return 'unverified';
   const area = geometry.area;
   if (area.type === 'bbox') return candidate.latitude >= area.south && candidate.latitude <= area.north && candidate.longitude >= area.west && candidate.longitude <= area.east ? 'inside' : 'outside';
-  if (area.type === 'polygon') return 'outside';
+  if (area.type === 'polygon') return pointInPolygonInclusive(area.polygon, candidate) ? 'inside' : 'outside';
   return haversineDistance(geometry.seed, candidate) <= area.radius ? 'inside' : 'outside';
 }
 
