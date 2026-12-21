@@ -932,16 +932,18 @@ test('end-to-end offline workflow: start (polygon-file) -> status -> resume -> e
     assert.match(csvRes.stdout, /place-inside/);
     assert.doesNotMatch(csvRes.stdout, /place-in-notch/);
     const csvSummary = JSON.parse(csvRes.stderr);
-    assert.equal(csvSummary.written, 1);
+    assert.equal(csvSummary.type, 'export_summary');
+    assert.equal(csvSummary.projection.insideOnly, true);
 
     // 5. export --inside-only --format jsonl
     const jsonlRes = await invokeCli(['export', '--checkpoint', cp, '--inside-only', '--format', 'jsonl'], realLibrary);
     assert.equal(jsonlRes.code, 0, jsonlRes.stderr);
     const lines = jsonlRes.stdout.trim().split('\n').map(JSON.parse);
     assert.equal(lines.length, 1);
-    assert.equal(lines[0].id, 'place-inside');
+    assert.equal(lines[0].candidateId, 'place-inside');
     const jsonlSummary = JSON.parse(jsonlRes.stderr);
-    assert.equal(jsonlSummary.written, 1);
+    assert.equal(jsonlSummary.type, 'export_summary');
+    assert.equal(jsonlSummary.projection.insideOnly, true);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

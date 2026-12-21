@@ -6,12 +6,20 @@ import {
   resolveLocation,
   resolveStartLocation,
   selectLocationOnTerminal,
+  type LocationCandidate,
   type LocationResolver,
   type LocationSelection,
   type ResolvedLocation,
 } from './location.js';
 import { isAssignedIsoCountry } from './iso-country.js';
-import { readFileSync, realpathSync } from 'node:fs';
+import { closeSync, openSync, readFileSync, readSync, realpathSync, statSync } from 'node:fs';
+import {
+  MAX_POLYGON_FILE_BYTES,
+  PolygonValidationError,
+  parseGeoJsonPolygon,
+  type GeoJsonMultiPolygon,
+  type GeoJsonPolygon,
+} from './polygon.js';
 import { previewProviderInvocation, previewProviderResume } from './provider-preview.js';
 import { terminalPrompt } from './terminal-prompt.js';
 import { MAPS_DATASET } from './bright-data-mapping.js';
@@ -90,10 +98,12 @@ type StartLocationInput = {
   endpoint?: string;
   cache?: string;
   userAgent?: string;
+  includeBoundary: boolean;
+  polygonThreshold?: number;
 };
 
 type ParsedCommand =
-  | { command: 'start'; options: Omit<OperatorStartOptions, 'onPreflight'>; locationInput?: StartLocationInput }
+  | { command: 'start'; options: Omit<OperatorStartOptions, 'onPreflight'>; locationInput?: StartLocationInput; autoBoundary?: boolean }
   | { command: 'resume'; options: OperatorResumeOptions }
   | { command: 'cancel'; checkpoint: string }
   | { command: 'status'; checkpoint: string }
@@ -121,8 +131,8 @@ type ParsedCommand =
     };
 
 const startOptions = new Set([
-  'checkpoint', 'fixture', 'provider', 'lat', 'lon', 'spacing-m', 'radius-m', 'bbox', 'cells', 'submissions', 'active-ms',
-  'location', 'location-select', 'location-fixture', 'location-endpoint', 'location-cache', 'location-user-agent', 'country',
+  'checkpoint', 'fixture', 'provider', 'lat', 'lon', 'spacing-m', 'radius-m', 'bbox', 'polygon-file', 'polygon-json', 'cells', 'submissions', 'active-ms',
+  'location', 'location-select', 'location-fixture', 'location-endpoint', 'location-cache', 'location-user-agent', 'country', 'polygon-threshold',
 ]);
 const resumeOptions = new Set(['checkpoint', 'fixture', 'provider', 'cells', 'submissions', 'active-ms']);
 const auxiliaryLocationOptions = ['location-select', 'location-fixture', 'location-endpoint', 'location-cache', 'location-user-agent'] as const;
@@ -133,6 +143,143 @@ function parseLocationSelect(raw: string, flag = '--location-select'): number {
     throw new Error(`Invalid ${flag}: expected a positive integer candidate number`);
   }
   return parsed;
+}
+
+function parsePolygonThreshold(raw: string): number {
+  const threshold = strictNumber(raw, 'polygon-threshold');
+  if (threshold <= 0 || threshold > 1) {
+    throw new Error('Invalid --polygon-threshold: expected a finite number in (0, 1]');
+  }
+  return threshold;
+}
+
+function readPolygonFile(filePath: string): GeoJsonPolygon | GeoJsonMultiPolygon {
+  if (!filePath.trim()) {
+    throw new Error('Invalid --polygon-file: file path required');
+  }
+  let stat;
+  try {
+    stat = statSync(filePath);
+  } catch (error) {
+    throw new Error(`Failed to read --polygon-file: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  if (!stat.isFile()) {
+    throw new Error('Failed to read --polygon-file: path is not a regular file');
+  }
+  if (stat.size > MAX_POLYGON_FILE_BYTES) {
+    throw new PolygonValidationError(`Polygon file exceeds maximum size (${MAX_POLYGON_FILE_BYTES} bytes)`);
+  }
+  let fd: number | undefined;
+  let text: string;
+  try {
+    fd = openSync(filePath, 'r');
+    const chunks: Buffer[] = [];
+    const buf = Buffer.allocUnsafe(Math.min(Math.max(stat.size, 4096), MAX_POLYGON_FILE_BYTES + 1));
+    let total = 0;
+    for (;;) {
+      const remaining = MAX_POLYGON_FILE_BYTES + 1 - total;
+      const bytesRead = readSync(fd, buf, 0, Math.min(buf.length, remaining), null);
+      if (bytesRead === 0) break;
+      total += bytesRead;
+      if (total > MAX_POLYGON_FILE_BYTES) {
+        throw new PolygonValidationError(`Polygon file exceeds maximum size (${MAX_POLYGON_FILE_BYTES} bytes)`);
+      }
+      chunks.push(Buffer.from(buf.subarray(0, bytesRead)));
+    }
+    text = Buffer.concat(chunks, total).toString('utf8');
+  } catch (error) {
+    if (error instanceof PolygonValidationError) throw error;
+    throw new Error(`Failed to read --polygon-file: ${error instanceof Error ? error.message : String(error)}`);
+  } finally {
+    if (fd !== undefined) {
+      try { closeSync(fd); } catch { /* ignore */ }
+    }
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch (error) {
+    throw new PolygonValidationError(`Invalid JSON in --polygon-file: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  return parseGeoJsonPolygon(parsed);
+}
+
+function parsePolygonJsonFlag(raw: string): GeoJsonPolygon | GeoJsonMultiPolygon {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    throw new PolygonValidationError(`Invalid JSON in --polygon-json: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  return parseGeoJsonPolygon(parsed);
+}
+
+function stripCandidateBoundaries(raw: unknown): unknown {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw;
+  const record = raw as Record<string, unknown>;
+  if (!Array.isArray(record.candidates)) return raw;
+  return {
+    ...record,
+    candidates: record.candidates.map(item => {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) return item;
+      const copy = { ...(item as Record<string, unknown>) };
+      delete copy.boundary;
+      delete copy.boundaryError;
+      return copy;
+    }),
+  };
+}
+
+function compactResolvedLocation(loc: ResolvedLocation): ResolvedLocation {
+  return {
+    text: loc.text,
+    label: loc.label,
+    country: loc.country,
+    latitude: loc.latitude,
+    longitude: loc.longitude,
+    attribution: loc.attribution,
+  };
+}
+
+function resolveAutoBoundaryArea(
+  resolvedLocation: ResolvedLocation,
+): { type: 'polygon'; polygon: GeoJsonPolygon | GeoJsonMultiPolygon } {
+  if (resolvedLocation.boundaryError !== undefined) {
+    throw new Error(resolvedLocation.boundaryError);
+  }
+  if (resolvedLocation.boundary === undefined) {
+    if (resolvedLocation.boundingbox !== undefined) {
+      const bboxStr = resolvedLocation.boundingbox.join(',');
+      throw new Error(
+        `Resolved location "${resolvedLocation.label}" (${resolvedLocation.latitude}, ${resolvedLocation.longitude}) has no polygon boundary (boundingbox: ${bboxStr}). Specify an explicit --bbox ${bboxStr}, --radius-m, --polygon-file, or --polygon-json.`,
+      );
+    }
+    throw new Error(
+      `Resolved location "${resolvedLocation.label}" (${resolvedLocation.latitude}, ${resolvedLocation.longitude}) has no polygon boundary. Specify an explicit --radius-m, --bbox, --polygon-file, or --polygon-json.`,
+    );
+  }
+  return { type: 'polygon', polygon: resolvedLocation.boundary };
+}
+
+function compactAreaForInteractivePrompt(area: OperatorStartOptions['geometry']['area']): unknown {
+  if (area.type === 'polygon') {
+    return {
+      type: 'polygon',
+      geometryType: area.polygon.type,
+      omittedFromInteractivePrompt: true,
+    };
+  }
+  return area;
+}
+
+function preLocationCheckGeometry(
+  spacing: number,
+  area: OperatorStartOptions['geometry']['area'] | undefined,
+): OperatorStartOptions['geometry'] {
+  if (area === undefined || area.type === 'polygon') {
+    return { seed: { latitude: 0, longitude: 0 }, spacing, area: { type: 'radius', radius: 1 } };
+  }
+  return { seed: placeholderSeedForArea(area), spacing, area };
 }
 
 function placeholderSeedForArea(area: OperatorStartOptions['geometry']['area']): { latitude: number; longitude: number } {
@@ -156,13 +303,23 @@ function buildStartLocationResolver(
   if (liveConfigured && (!loc.endpoint?.trim() || !loc.cache?.trim() || !loc.userAgent?.trim())) {
     throw new Error('Complete live location configuration required: --location-endpoint, --location-cache and --location-user-agent');
   }
-  if (injected) return injected;
+  if (injected) {
+    if (!loc.includeBoundary) {
+      return {
+        resolver: async (query, country) => stripCandidateBoundaries(await injected.resolver(query, country)) as { candidates: LocationCandidate[]; attribution: string },
+        select: injected.select,
+      };
+    }
+    return injected;
+  }
   if (liveConfigured) {
     return {
       resolver: createLocationResolver({
         endpoint: loc.endpoint!,
         directory: loc.cache!,
         identification: loc.userAgent!,
+        includeBoundary: loc.includeBoundary,
+        ...(loc.polygonThreshold !== undefined ? { polygonThreshold: loc.polygonThreshold } : {}),
       }),
       select: selectLocationOnTerminal,
     };
@@ -170,7 +327,10 @@ function buildStartLocationResolver(
   if (loc.fixture !== undefined) {
     const path = loc.fixture;
     return {
-      resolver: async () => JSON.parse(readFileSync(path, 'utf8')),
+      resolver: async () => {
+        const raw = JSON.parse(readFileSync(path, 'utf8'));
+        return (loc.includeBoundary ? raw : stripCandidateBoundaries(raw)) as { candidates: LocationCandidate[]; attribution: string };
+      },
       select: selectLocationOnTerminal,
     };
   }
@@ -198,13 +358,15 @@ function parseArgs(args: string[], options: { providerMode?: boolean } = {}): Pa
           : command === 'harvest'
             ? new Set(['checkpoint', 'max-places', 'active-ms', 'max-pages-per-site'])
             : new Set(['checkpoint']);
-  const commandBooleans = command === 'export'
-    ? new Set(['inside-only', 'dedupe'])
-    : command === 'enrich'
-      ? new Set(['verify-http', 'web-search', 'preview', 'confirm', 'inside-only'])
-      : command === 'harvest'
-        ? new Set(['inside-only', 'force'])
-        : new Set<string>();
+  const commandBooleans = command === 'start'
+    ? new Set(['no-boundary'])
+    : command === 'export'
+      ? new Set(['inside-only', 'dedupe'])
+      : command === 'enrich'
+        ? new Set(['verify-http', 'web-search', 'preview', 'confirm', 'inside-only'])
+        : command === 'harvest'
+          ? new Set(['inside-only', 'force'])
+          : new Set<string>();
   const values = new Map<string, string>();
   const booleans = new Set<string>();
   for (let index = 0; index < tokens.length; index++) {
@@ -339,22 +501,48 @@ function parseArgs(args: string[], options: { providerMode?: boolean } = {}): Pa
   const hasLocation = values.has('location');
   if (!hasLocation) {
     if (values.has('country')) throw new Error('Unknown option: --country');
+    if (booleans.has('no-boundary')) throw new Error('Option --no-boundary requires --location');
+    if (values.has('polygon-threshold')) throw new Error('Option --polygon-threshold requires --location');
     for (const flag of auxiliaryLocationOptions) {
       if (values.has(flag)) throw new Error(`Option --${flag} requires --location`);
     }
   } else {
     if (values.has('lat') || values.has('lon')) throw new Error('--location cannot be combined with --lat or --lon');
   }
-  const radius = values.has('radius-m');
-  const bbox = values.has('bbox');
-  if (radius === bbox) throw new Error('Specify exactly one of --radius-m or --bbox');
+  const hasRadius = values.has('radius-m');
+  const hasBbox = values.has('bbox');
+  const hasPolygonFile = values.has('polygon-file');
+  const hasPolygonJson = values.has('polygon-json');
+  const areaFlagCount = Number(hasRadius) + Number(hasBbox) + Number(hasPolygonFile) + Number(hasPolygonJson);
+  if (areaFlagCount > 1) throw new Error('Specify at most one of --radius-m, --bbox, --polygon-file, or --polygon-json');
+  if (!hasLocation && areaFlagCount === 0) throw new Error('Specify exactly one of --radius-m, --bbox, --polygon-file, or --polygon-json');
+  const noBoundary = booleans.has('no-boundary');
+  const hasPolygonThreshold = values.has('polygon-threshold');
+  if (noBoundary && hasPolygonThreshold) {
+    throw new Error('Option --polygon-threshold cannot be combined with --no-boundary');
+  }
+  if (hasLocation && areaFlagCount === 1 && hasPolygonThreshold) {
+    throw new Error('Option --polygon-threshold cannot be used with an explicit area flag (--radius-m, --bbox, --polygon-file, or --polygon-json)');
+  }
+  if (hasLocation && areaFlagCount === 0 && noBoundary) {
+    throw new Error('Option --location with --no-boundary requires an explicit area flag (--radius-m, --bbox, --polygon-file, or --polygon-json)');
+  }
+  const polygonThreshold = hasPolygonThreshold ? parsePolygonThreshold(values.get('polygon-threshold')!) : undefined;
   let area: OperatorStartOptions['geometry']['area'];
-  if (radius) area = { type: 'radius', radius: requiredNumber('radius-m') };
-  else {
+  const autoBoundary = hasLocation && areaFlagCount === 0;
+  if (hasRadius) {
+    area = { type: 'radius', radius: requiredNumber('radius-m') };
+  } else if (hasBbox) {
     const parts = required('bbox').split(',');
     if (parts.length !== 4) throw new Error('Invalid --bbox; expected SOUTH,NORTH,WEST,EAST');
     const [south, north, west, east] = parts.map((part, index) => strictNumber(part, `bbox[${index}]`));
     area = { type: 'bbox', south: south!, north: north!, west: west!, east: east! };
+  } else if (hasPolygonFile) {
+    area = { type: 'polygon', polygon: readPolygonFile(required('polygon-file')) };
+  } else if (hasPolygonJson) {
+    area = { type: 'polygon', polygon: parsePolygonJsonFlag(required('polygon-json')) };
+  } else {
+    area = { type: 'radius', radius: 1 };
   }
   const limits = { cells: requiredNumber('cells'), submissions: requiredNumber('submissions'), activeTime: requiredNumber('active-ms') };
   const spacing = requiredNumber('spacing-m');
@@ -384,6 +572,8 @@ function parseArgs(args: string[], options: { providerMode?: boolean } = {}): Pa
     ...(values.has('location-endpoint') ? { endpoint: values.get('location-endpoint')! } : {}),
     ...(values.has('location-cache') ? { cache: values.get('location-cache')! } : {}),
     ...(values.has('location-user-agent') ? { userAgent: values.get('location-user-agent')! } : {}),
+    includeBoundary: autoBoundary,
+    ...(polygonThreshold !== undefined ? { polygonThreshold } : {}),
   };
   return {
     command,
@@ -393,10 +583,11 @@ function parseArgs(args: string[], options: { providerMode?: boolean } = {}): Pa
       limits,
     },
     locationInput,
+    ...(autoBoundary ? { autoBoundary: true } : {}),
   };
 }
 
-async function providerPreview(args: string[], io: CliIo, injectedLocation?: { resolver: LocationResolver; select: LocationSelection }): Promise<number> {
+async function providerPreview(args: string[], library: CliLibrary, io: CliIo, injectedLocation?: { resolver: LocationResolver; select: LocationSelection }): Promise<number> {
   const [command, ...tokens] = args;
   if (command !== 'start' && command !== 'resume') throw new Error('Unsupported provider command');
   const extra = new Map<string, string>();
@@ -410,6 +601,10 @@ async function providerPreview(args: string[], io: CliIo, injectedLocation?: { r
       if (booleans.has(flag)) throw new Error(`Duplicate option: ${flag}`);
       if (tokens[i + 1] !== undefined && !tokens[i + 1]!.startsWith('--')) throw new Error(`Boolean option ${flag} does not take a value: ${tokens[i + 1]}`);
       booleans.add(flag); i += 1; continue;
+    }
+    if (flag === '--no-boundary') {
+      if (tokens[i + 1] !== undefined && !tokens[i + 1]!.startsWith('--')) throw new Error(`Boolean option ${flag} does not take a value: ${tokens[i + 1]}`);
+      ordinary.push(flag); i += 1; continue;
     }
     const value = tokens[i + 1];
     if (!flag.startsWith('--') || value === undefined || value.startsWith('--')) throw new Error(`Invalid option ${flag}`);
@@ -460,10 +655,14 @@ async function providerPreview(args: string[], io: CliIo, injectedLocation?: { r
     geometry = resumeDetails.geometry; limits = resumeDetails.limits;
     ({ keyword, country, zoom, limitPerInput } = resumeDetails.binding);
   }
-  let preview = previewProviderInvocation({ invocation: { operation: command, query: { keyword, country }, geometry, limits, account, dataset, zoom, limitPerInput }, submissionsUsed: resumeDetails?.submissionsUsed ?? 0, inFlightObservations: resumeDetails?.inFlightObservations ?? 0, wait: booleans.has('--wait'), ...(pollIntervalMs !== undefined ? { pollIntervalMs } : {}), ...(maxWaitMs !== undefined ? { maxWaitMs } : {}) });
+  const previewGeometry = parsed.command === 'start' && parsed.locationInput
+    ? preLocationCheckGeometry(geometry.spacing, parsed.autoBoundary ? undefined : geometry.area)
+    : geometry;
+  let preview = previewProviderInvocation({ invocation: { operation: command, query: { keyword, country }, geometry: previewGeometry, limits, account, dataset, zoom, limitPerInput }, submissionsUsed: resumeDetails?.submissionsUsed ?? 0, inFlightObservations: resumeDetails?.inFlightObservations ?? 0, wait: booleans.has('--wait'), ...(pollIntervalMs !== undefined ? { pollIntervalMs } : {}), ...(maxWaitMs !== undefined ? { maxWaitMs } : {}) });
   if (preview.kind === 'blocked') throw new Error(preview.reason);
-  const interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY);
-  if (!booleans.has('--preview') && !booleans.has('--confirm') && !interactive) {
+  const interactiveTty = Boolean(process.stdin.isTTY && process.stdout.isTTY);
+  const canPrompt = library.terminalPrompt !== undefined || interactiveTty;
+  if (!booleans.has('--preview') && !booleans.has('--confirm') && !canPrompt) {
     throw new Error('Confirmation requires fresh affirmative terminal input; declined or unavailable. Use --preview to inspect and --confirm to run without a terminal. No checkpoint changed or provider called.');
   }
   let resolvedLocation: ResolvedLocation | undefined;
@@ -474,17 +673,44 @@ async function providerPreview(args: string[], io: CliIo, injectedLocation?: { r
       country,
       resolver: locationDeps.resolver,
       ...(parsed.locationInput.selectNumber !== undefined ? { selectNumber: parsed.locationInput.selectNumber } : {}),
-      interactive: interactive && !booleans.has('--preview') && !booleans.has('--confirm'),
+      interactive: interactiveTty && !booleans.has('--preview') && !booleans.has('--confirm'),
       select: locationDeps.select,
     });
-    geometry = { ...geometry, seed: { latitude: resolvedLocation.latitude, longitude: resolvedLocation.longitude } };
-    preview = previewProviderInvocation({ invocation: { operation: command, query: { keyword, country }, geometry, limits, account, dataset, zoom, limitPerInput }, submissionsUsed: 0, inFlightObservations: 0, wait: booleans.has('--wait'), ...(pollIntervalMs !== undefined ? { pollIntervalMs } : {}), ...(maxWaitMs !== undefined ? { maxWaitMs } : {}), resolvedLocation });
+    const resolvedArea = parsed.autoBoundary ? resolveAutoBoundaryArea(resolvedLocation) : geometry.area;
+    geometry = { seed: { latitude: resolvedLocation.latitude, longitude: resolvedLocation.longitude }, spacing: geometry.spacing, area: resolvedArea };
+    preview = previewProviderInvocation({ invocation: { operation: command, query: { keyword, country }, geometry, limits, account, dataset, zoom, limitPerInput }, submissionsUsed: 0, inFlightObservations: 0, wait: booleans.has('--wait'), ...(pollIntervalMs !== undefined ? { pollIntervalMs } : {}), ...(maxWaitMs !== undefined ? { maxWaitMs } : {}), resolvedLocation: compactResolvedLocation(resolvedLocation) });
     if (preview.kind === 'blocked') throw new Error(preview.reason);
   }
   const binding: ProviderBinding = resumeDetails ? resumeDetails.binding : validateProviderBinding({ version: 2, mode: 'bright-data', keyword, country, zoom, limitPerInput });
-  const display = JSON.stringify({ ...preview, ...(resumeDetails ? { resume: resumeDetails, ...(resumeDetails.gaps.some(g => g.status !== 'resolved' && g.status !== 'skipped') ? { gapWarning: 'Gaps are keyed by cell and cause, not attempt; ambiguous recovery remains blocked.' } : {}) } : {}) }, null, 2);
-  if (booleans.has('--preview')) { io.stdout(`${display}\n`); return 0; }
-  if (!booleans.has('--confirm') && !await terminalPrompt(display)) throw new Error('Confirmation requires fresh affirmative terminal input; declined or unavailable. Use --preview to inspect and --confirm to run without a terminal. No checkpoint changed or provider called.');
+  const fullPayload = { ...preview, ...(resumeDetails ? { resume: resumeDetails, ...(resumeDetails.gaps.some(g => g.status !== 'resolved' && g.status !== 'skipped') ? { gapWarning: 'Gaps are keyed by cell and cause, not attempt; ambiguous recovery remains blocked.' } : {}) } : {}) };
+  if (booleans.has('--preview')) { io.stdout(`${JSON.stringify(fullPayload, null, 2)}\n`); return 0; }
+  if (!booleans.has('--confirm')) {
+    const compactPayload = {
+      ...fullPayload,
+      invocation: {
+        ...fullPayload.invocation,
+        geometry: {
+          ...fullPayload.invocation.geometry,
+          area: compactAreaForInteractivePrompt(fullPayload.invocation.geometry.area),
+        },
+      },
+      ...(fullPayload.resume
+        ? {
+            resume: {
+              ...fullPayload.resume,
+              geometry: {
+                ...fullPayload.resume.geometry,
+                area: compactAreaForInteractivePrompt(fullPayload.resume.geometry.area),
+              },
+            },
+          }
+        : {}),
+    };
+    const promptFn = library.terminalPrompt ?? terminalPrompt;
+    if (!await promptFn(JSON.stringify(compactPayload, null, 2))) {
+      throw new Error('Confirmation requires fresh affirmative terminal input; declined or unavailable. Use --preview to inspect and --confirm to run without a terminal. No checkpoint changed or provider called.');
+    }
+  }
   const key = process.env.BRIGHT_DATA_API_KEY;
   if (!key) throw new Error('Missing BRIGHT_DATA_API_KEY');
   let state: DurableState | undefined;
@@ -532,16 +758,29 @@ export async function runCli(args: string[], library: CliLibrary, io: CliIo, loc
       const injected = location !== undefined;
       const values = new Map<string, string>();
       let json = false;
+      let noBoundary = false;
       for (let i = 1; i < args.length;) {
         const flag = args[i]!;
         if (flag === '--json') {
           if (json) throw new Error('Invalid location option');
           json = true; i += 1; continue;
         }
+        if (flag === '--no-boundary') {
+          if (noBoundary) throw new Error('Duplicate option: --no-boundary');
+          const next = args[i + 1];
+          if (next !== undefined && !next.startsWith('--')) throw new Error(`Boolean option --no-boundary does not take a value: ${next}`);
+          noBoundary = true; i += 1; continue;
+        }
         const value = args[i + 1];
-        if (!['--text', '--country', '--fixture', '--endpoint', '--cache', '--user-agent', '--select'].includes(flag) || !value || value.startsWith('--') || values.has(flag)) throw new Error('Invalid location option');
+        if (!['--text', '--country', '--fixture', '--endpoint', '--cache', '--user-agent', '--select', '--polygon-threshold'].includes(flag) || !value || value.startsWith('--') || values.has(flag)) throw new Error('Invalid location option');
         values.set(flag, value); i += 2;
       }
+      if (noBoundary && values.has('--polygon-threshold')) {
+        throw new Error('Option --polygon-threshold cannot be combined with --no-boundary');
+      }
+      const polygonThreshold = values.has('--polygon-threshold')
+        ? parsePolygonThreshold(values.get('--polygon-threshold')!)
+        : undefined;
       let selectNumber: number | undefined;
       if (values.has('--select')) {
         const raw = values.get('--select')!;
@@ -554,12 +793,34 @@ export async function runCli(args: string[], library: CliLibrary, io: CliIo, loc
       const liveConfigured = liveFlags.some(flag => values.has(flag));
       if (values.has('--fixture') && liveConfigured) throw new Error('Fixture and live configuration are exclusive');
       if (liveConfigured && liveFlags.some(flag => !values.get(flag)?.trim())) throw new Error('Complete live configuration required: --endpoint, --cache and --user-agent');
+      if (location && noBoundary) {
+        const orig = location;
+        location = {
+          resolver: async (query, country) => stripCandidateBoundaries(await orig.resolver(query, country)) as { candidates: LocationCandidate[]; attribution: string },
+          select: orig.select,
+        };
+      }
       if (!location && liveConfigured) {
-        location = { resolver: createLocationResolver({ endpoint: values.get('--endpoint')!, directory: values.get('--cache')!, identification: values.get('--user-agent')! }), select: selectLocationOnTerminal };
+        location = {
+          resolver: createLocationResolver({
+            endpoint: values.get('--endpoint')!,
+            directory: values.get('--cache')!,
+            identification: values.get('--user-agent')!,
+            includeBoundary: !noBoundary,
+            ...(polygonThreshold !== undefined ? { polygonThreshold } : {}),
+          }),
+          select: selectLocationOnTerminal,
+        };
       }
       if (!location && values.has('--fixture')) {
         const path = values.get('--fixture')!;
-        location = { resolver: async () => JSON.parse(readFileSync(path, 'utf8')), select: selectLocationOnTerminal };
+        location = {
+          resolver: async () => {
+            const raw = JSON.parse(readFileSync(path, 'utf8'));
+            return (noBoundary ? stripCandidateBoundaries(raw) : raw) as { candidates: LocationCandidate[]; attribution: string };
+          },
+          select: selectLocationOnTerminal,
+        };
       }
       if (!location) throw new Error('Location resolver unavailable; specify a synthetic --fixture');
       const interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY);
@@ -570,22 +831,45 @@ export async function runCli(args: string[], library: CliLibrary, io: CliIo, loc
       }
       const { country, attribution, candidates } = await lookupLocation(values.get('--text')!, values.get('--country')!, location.resolver);
       if (selectNumber === undefined) {
-        io.stdout(`${JSON.stringify({ country, attribution, candidates: candidates.map((c, i) => ({ index: i + 1, label: c.label, country: c.country, latitude: c.latitude, longitude: c.longitude })) })}\n`);
+        io.stdout(`${JSON.stringify({
+          country,
+          attribution,
+          candidates: candidates.map((c, i) => ({
+            index: i + 1,
+            label: c.label,
+            country: c.country,
+            latitude: c.latitude,
+            longitude: c.longitude,
+            ...(c.boundingbox !== undefined ? { boundingbox: c.boundingbox } : {}),
+            ...(c.boundary !== undefined ? { boundary: c.boundary } : {}),
+            ...(c.boundaryError !== undefined ? { boundaryError: c.boundaryError } : {}),
+          })),
+        })}\n`);
         return 0;
       }
       const chosen = candidates[selectNumber - 1];
       if (!chosen) throw new Error(`--select ${selectNumber} exceeds the ${candidates.length} candidates returned`);
-      io.stdout(`${JSON.stringify({ country, latitude: chosen.latitude, longitude: chosen.longitude, label: chosen.label, attribution })}\n`);
+      io.stdout(`${JSON.stringify({
+        country,
+        latitude: chosen.latitude,
+        longitude: chosen.longitude,
+        label: chosen.label,
+        attribution,
+        ...(chosen.boundingbox !== undefined ? { boundingbox: chosen.boundingbox } : {}),
+        ...(chosen.boundary !== undefined ? { boundary: chosen.boundary } : {}),
+        ...(chosen.boundaryError !== undefined ? { boundaryError: chosen.boundaryError } : {}),
+      })}\n`);
       return 0;
     }
-    if (args.includes('--provider')) return await providerPreview(args, io, location);
+    if (args.includes('--provider')) return await providerPreview(args, library, io, location);
     const parsed = parseArgs(args);
     let result: unknown;
     if (parsed.command === 'start') {
       let options = parsed.options;
       let resolvedLocation: ResolvedLocation | undefined;
       if (parsed.locationInput) {
-        validateOperatorConfig({ geometry: options.geometry, limits: options.limits });
+        const precheckGeometry = preLocationCheckGeometry(options.geometry.spacing, parsed.autoBoundary ? undefined : options.geometry.area);
+        validateOperatorConfig({ geometry: precheckGeometry, limits: options.limits });
         const locationDeps = buildStartLocationResolver(parsed.locationInput, location);
         resolvedLocation = await resolveStartLocation({
           text: parsed.locationInput.text,
@@ -594,12 +878,13 @@ export async function runCli(args: string[], library: CliLibrary, io: CliIo, loc
           ...(parsed.locationInput.selectNumber !== undefined ? { selectNumber: parsed.locationInput.selectNumber } : {}),
           interactive: false,
         });
-        const geometry = { ...options.geometry, seed: { latitude: resolvedLocation.latitude, longitude: resolvedLocation.longitude } };
+        const area = parsed.autoBoundary ? resolveAutoBoundaryArea(resolvedLocation) : options.geometry.area;
+        const geometry = { seed: { latitude: resolvedLocation.latitude, longitude: resolvedLocation.longitude }, spacing: options.geometry.spacing, area };
         validateOperatorConfig({ geometry, limits: options.limits });
         options = { ...options, geometry };
       }
       result = await library.start({ ...options, onPreflight: configuration => {
-        io.stderr(`${JSON.stringify({ version: 1, type: 'preflight', geometry: configuration.geometry, limits: configuration.limits, ...(resolvedLocation ? { resolvedLocation } : {}) })}\n`);
+        io.stderr(`${JSON.stringify({ version: 1, type: 'preflight', geometry: configuration.geometry, limits: configuration.limits, ...(resolvedLocation ? { resolvedLocation: compactResolvedLocation(resolvedLocation) } : {}) })}\n`);
       } });
     } else if (parsed.command === 'resume') result = await library.resume(parsed.options);
     else if (parsed.command === 'cancel') result = library.cancelCheckpoint({ checkpoint: parsed.checkpoint });
