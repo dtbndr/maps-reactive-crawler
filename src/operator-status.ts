@@ -178,7 +178,7 @@ export function projectOperatorStatus(
         ? { type: 'bbox', south: state.geometry.area.south, north: state.geometry.area.north, west: state.geometry.area.west, east: state.geometry.area.east }
         : state.geometry.area.type === 'radius'
           ? { type: 'radius', radius: state.geometry.area.radius }
-          : { type: 'polygon', polygon: state.geometry.area.polygon },
+          : { type: 'polygon', polygon: structuredClone(state.geometry.area.polygon) },
     },
     limits: { cells: state.limits.cells, submissions: state.limits.submissions, activeTime: state.limits.activeTime },
     counters: { admitted: state.admitted.length, submissions: state.submissions, activeTime: state.activeTime },

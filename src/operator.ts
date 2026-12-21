@@ -47,11 +47,12 @@ export function validateOperatorConfig(config: OperatorConfig): OperatorConfig {
   exactObject(config.geometry.seed, ['latitude', 'longitude'], 'seed coordinate');
   if (config.geometry.area?.type === 'bbox') exactObject(config.geometry.area, ['type', 'south', 'north', 'west', 'east'], 'bbox');
   else if (config.geometry.area?.type === 'radius') exactObject(config.geometry.area, ['type', 'radius'], 'radius');
+  else if (config.geometry.area?.type === 'polygon') exactObject(config.geometry.area, ['type', 'polygon'], 'polygon');
   else throw new Error('Invalid area');
   exactObject(config.limits, ['cells', 'submissions', 'activeTime'], 'limits');
-  validateGeometry(config.geometry);
-  createTraversal(config.geometry, config.limits);
-  return config;
+  const normalizedGeometry = validateGeometry(config.geometry);
+  createTraversal(normalizedGeometry, config.limits);
+  return { geometry: normalizedGeometry, limits: config.limits };
 }
 
 type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
@@ -272,7 +273,7 @@ export async function runOperatorWithDependencies(command: 'start' | 'resume', o
       geometry: {
         seed: { ...validated.geometry.seed },
         spacing: validated.geometry.spacing,
-        area: { ...validated.geometry.area },
+        area: structuredClone(validated.geometry.area),
       },
       limits: { ...validated.limits },
     };
@@ -281,7 +282,7 @@ export async function runOperatorWithDependencies(command: 'start' | 'resume', o
       geometry: {
         seed: { ...config.geometry.seed },
         spacing: config.geometry.spacing,
-        area: { ...config.geometry.area },
+        area: structuredClone(config.geometry.area),
       },
       limits: { ...config.limits },
     });

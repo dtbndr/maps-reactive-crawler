@@ -12,6 +12,7 @@ export type { ProviderRecoveryBlock } from './durable-bright-data-submission.js'
 import { isAssignedIsoCountry } from './iso-country.js';
 import type { ResolvedLocation } from './location.js';
 import { validateOperatorConfig, type OperatorConfig } from './operator.js';
+import { PolygonValidationError, summarizePolygonArea, type PolygonAreaSummary } from './polygon.js';
 import { effectiveResumeLimits, providerResumeFingerprint } from './provider-resume-fingerprint.js';
 export { effectiveResumeLimits } from './provider-resume-fingerprint.js';
 import type { TraversalLimits, TraversalState } from './traversal.js';
@@ -21,7 +22,7 @@ type Estimate = {
   currency: 'USD'; ratePerThousandRecords: number; remainingNewSubmissions: number; maxNewRecords: number; estimatedMaxAmount: number;
   inFlightObservations: number; assumptions: string; disclaimer: string;
 };
-export type ProviderPreview = { kind: 'blocked'; reason: string } | { kind: 'preview'; invocation: Invocation; estimate: Estimate; notice: string; authorization: 'not-authorized'; wait: boolean; pollIntervalMs?: number; maxWaitMs?: number; resolvedLocation?: ResolvedLocation };
+export type ProviderPreview = { kind: 'blocked'; reason: string } | { kind: 'preview'; invocation: Invocation; estimate: Estimate; notice: string; authorization: 'not-authorized'; wait: boolean; pollIntervalMs?: number; maxWaitMs?: number; resolvedLocation?: ResolvedLocation; areaSummary?: PolygonAreaSummary };
 
 // Observed in docs/research/bounded-live-discovery-observation.md; indicative only, not an account quote.
 const REFERENCE_RATE_USD_PER_THOUSAND_RECORDS = 1.5;
@@ -38,12 +39,16 @@ export function previewProviderInvocation(input: unknown): ProviderPreview {
   if (!object(input) || !object(input.invocation)) return blocked('Invalid effective invocation');
   const invocation = input.invocation;
   if ((invocation.operation !== 'start' && invocation.operation !== 'resume') || !object(invocation.query) || !text(invocation.query.keyword) || !text(invocation.query.country) || !text(invocation.account) || !text(invocation.dataset)) return blocked('Invalid effective invocation');
+  let normalizedConfig: OperatorConfig;
   try {
     if (invocation.dataset !== MAPS_DATASET) return blocked('Invalid effective invocation');
     validateProviderBinding({ version: 2, mode: 'bright-data', keyword: invocation.query.keyword, country: invocation.query.country, zoom: invocation.zoom, limitPerInput: invocation.limitPerInput });
-    validateOperatorConfig({ geometry: invocation.geometry, limits: invocation.limits } as OperatorConfig);
+    normalizedConfig = validateOperatorConfig({ geometry: invocation.geometry, limits: invocation.limits } as OperatorConfig);
   }
-  catch { return blocked('Invalid effective invocation'); }
+  catch (error) {
+    if (error instanceof PolygonValidationError) return blocked(error.message);
+    return blocked('Invalid effective invocation');
+  }
   const wait = input.wait ?? false;
   if (typeof wait !== 'boolean') return blocked('Invalid wait setting');
   const rawPollIntervalMs = input.pollIntervalMs;
@@ -90,15 +95,24 @@ export function previewProviderInvocation(input: unknown): ProviderPreview {
       attribution: raw.attribution,
     };
   }
-  const { limits, limitPerInput } = invocation as unknown as Invocation;
+  const normalizedInvocation: Invocation = {
+    ...(invocation as Invocation),
+    geometry: normalizedConfig.geometry,
+    limits: normalizedConfig.limits,
+  };
+  const areaSummary = normalizedConfig.geometry.area.type === 'polygon'
+    ? summarizePolygonArea(normalizedConfig.geometry.area.polygon, normalizedConfig.geometry.spacing)
+    : undefined;
+  const { limits, limitPerInput } = normalizedInvocation;
   const remainingNewSubmissions = Math.max(0, limits.submissions - submissionsUsed);
   const maxNewRecords = remainingNewSubmissions * limitPerInput;
   // Snapshot the displayed values; later caller mutation cannot change the preview.
   return structuredClone({
-    kind: 'preview', invocation: invocation as Invocation, notice: wait ? NOTICE + WAIT_NOTICE : NOTICE, authorization: 'not-authorized', wait,
+    kind: 'preview', invocation: normalizedInvocation, notice: wait ? NOTICE + WAIT_NOTICE : NOTICE, authorization: 'not-authorized', wait,
     ...(wait ? { pollIntervalMs: rawPollIntervalMs ?? DEFAULT_WAIT_POLL_INTERVAL_MS } : {}),
     ...(rawMaxWaitMs !== undefined ? { maxWaitMs: rawMaxWaitMs } : {}),
     ...(resolvedLocation !== undefined ? { resolvedLocation } : {}),
+    ...(areaSummary !== undefined ? { areaSummary } : {}),
     estimate: {
       currency: 'USD', ratePerThousandRecords: REFERENCE_RATE_USD_PER_THOUSAND_RECORDS, remainingNewSubmissions, maxNewRecords, estimatedMaxAmount: maxNewRecords * REFERENCE_RATE_USD_PER_THOUSAND_RECORDS / 1000, inFlightObservations,
       assumptions: 'Upper bound: every remaining new submission returns the full limit-per-input records. Already-submitted (in-flight) observations are not recounted; later retrievals are not priced separately.',
