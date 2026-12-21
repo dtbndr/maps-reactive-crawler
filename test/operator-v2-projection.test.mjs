@@ -66,6 +66,7 @@ function occurrence(c, state) {
     address: c.address ?? null, url: c.url ?? null, category: c.category ?? null, rating: c.rating ?? null, reviewsCount: c.reviewsCount ?? null, phoneNumber: c.phoneNumber ?? null, website: c.website ?? null,
     openHours: c.openHours ?? null, permanentlyClosed: c.permanentlyClosed ?? null, temporarilyClosed: c.temporarilyClosed ?? null, isClaimed: c.isClaimed ?? null, allCategories: c.allCategories ?? null, cid: c.cid ?? null, reservationLink: c.reservationLink ?? null, webResults: c.webResults ?? null, description: c.description ?? null, about: c.about ?? null, servicesProvided: c.servicesProvided ?? null,
     websiteStatus: 'unverified', websiteEvidenceSource: 'none', verifiedWebsite: null, httpStatus: null, httpReason: null, websiteCheckedAt: null,
+    harvestStatus: null, harvestedPagesCount: null, harvestedEmails: null, harvestedPhones: null, harvestedSocials: null, harvestedTechSignals: null, harvestJsonLd: null, harvestedAt: null,
     classification: c.classification,
     fieldStatus: { name: c.name == null ? 'not_present' : 'present', coordinate: c.coordinate == null ? 'not_present' : 'present' },
     sourceCell: c.sourceCell, workId: state.attempts.find(a => a.id === c.attemptId).workId, attemptId: c.attemptId, observationId: c.observationId, occurrence: c.occurrence };

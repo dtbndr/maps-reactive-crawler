@@ -29,6 +29,16 @@ const EMPTY_ENRICHMENT = {
     unverified: 0,
   },
 };
+const EMPTY_HARVEST = {
+  eligibleOwnWebsite: 0,
+  harvested: 0,
+  byStatus: {
+    ok: 0,
+    blocked: 0,
+    js_shell: 0,
+    fetch_error: 0,
+  },
+};
 const NULL_DETAILS_AND_BASELINE_WEBSITE = {
   openHours: null,
   permanentlyClosed: null,
@@ -47,6 +57,14 @@ const NULL_DETAILS_AND_BASELINE_WEBSITE = {
   httpStatus: null,
   httpReason: null,
   websiteCheckedAt: null,
+  harvestStatus: null,
+  harvestedPagesCount: null,
+  harvestedEmails: null,
+  harvestedPhones: null,
+  harvestedSocials: null,
+  harvestedTechSignals: null,
+  harvestJsonLd: null,
+  harvestedAt: null,
 };
 const cli = new URL('../dist/cli.js', import.meta.url);
 const geometry = { seed: { latitude: 0, longitude: 0 }, spacing: 100, area: { type: 'radius', radius: 200 } };
@@ -96,6 +114,7 @@ test('read-only status reports the exact document for a stale owner with genuine
       discoveryGaps: [],
       coverage: { cellCenterEligibility: true, returnedPlacesFiltered: false, exhaustive: false },
       enrichment: EMPTY_ENRICHMENT,
+      harvest: EMPTY_HARVEST,
     });
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
@@ -115,6 +134,7 @@ test('CLI emits successful status and export documents for an existing checkpoin
       discoveryGaps: [],
       coverage: { cellCenterEligibility: true, returnedPlacesFiltered: false, exhaustive: false },
       enrichment: EMPTY_ENRICHMENT,
+      harvest: EMPTY_HARVEST,
     };
     const expectedExport = {
       version: 2,
@@ -251,6 +271,7 @@ test('status reports every simultaneous v1 condition with the required headline 
       discoveryGaps: [{ id: null, cellKey: '0,0', cause: 'uncertain', scope: 'global', status: 'unresolved' }],
       coverage: { cellCenterEligibility: true, returnedPlacesFiltered: false, exhaustive: false },
       enrichment: EMPTY_ENRICHMENT,
+      harvest: EMPTY_HARVEST,
     });
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
@@ -298,6 +319,7 @@ test('status reports an exact live-owner interrupted snapshot without recovery m
       discoveryGaps: [],
       coverage: { cellCenterEligibility: true, returnedPlacesFiltered: false, exhaustive: false },
       enrichment: EMPTY_ENRICHMENT,
+      harvest: EMPTY_HARVEST,
     });
     const readback = new DatabaseSync(checkpoint, { readOnly: true });
     try {
@@ -577,7 +599,7 @@ test('CLI export --format csv --inside-only --dedupe emits RFC 4180 CSV on stdou
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout.endsWith('\n'), true);
   const rows = parseCsv(result.stdout);
-  assert.equal(rows[0].join(','), 'grouping,verifiedIdentity,providerPlaceId,name,latitude,longitude,classification,address,url,category,rating,reviewsCount,phoneNumber,website,permanentlyClosed,temporarilyClosed,isClaimed,allCategories,cid,reservationLink,description,servicesProvided,websiteStatus,websiteEvidenceSource,verifiedWebsite,httpStatus,httpReason,websiteCheckedAt,observationCount,sourceCells,observationIds');
+  assert.equal(rows[0].join(','), 'grouping,verifiedIdentity,providerPlaceId,name,latitude,longitude,classification,address,url,category,rating,reviewsCount,phoneNumber,website,permanentlyClosed,temporarilyClosed,isClaimed,allCategories,cid,reservationLink,description,servicesProvided,websiteStatus,websiteEvidenceSource,verifiedWebsite,httpStatus,httpReason,websiteCheckedAt,harvestStatus,harvestedPagesCount,harvestedEmails,harvestedPhones,harvestedSocials,harvestedTechSignals,harvestedAt,observationCount,sourceCells,observationIds');
   assert.equal(rows.length, 3);
   assert.equal(rows[1][2], 'place:inside-single');
   assert.equal(rows[1][10], '0');
@@ -587,8 +609,8 @@ test('CLI export --format csv --inside-only --dedupe emits RFC 4180 CSV on stdou
   assert.equal(rows[2][2], 'place:shared');
   assert.equal(rows[2][3], 'Cafe "Shared", One');
   assert.equal(rows[2][12], '+1 555-0100');
-  assert.equal(rows[2][28], '2');
-  assert.equal(rows[2][29], '0,0;0,1');
+  assert.equal(rows[2][35], '2');
+  assert.equal(rows[2][36], '0,0;0,1');
 
   const summary = JSON.parse(result.stderr);
   assert.equal(summary.version, 2);

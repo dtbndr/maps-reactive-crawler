@@ -910,11 +910,13 @@ export async function enrichCheckpoint(
     }
 
     const updatedPlaceEnrichment = handle.readPlaceEnrichment();
+    const placeHarvest = handle.readPlaceHarvest();
     handle.releaseOwner();
     const status = projectOperatorStatus(
       traversal,
       { pid: null, alive: false },
       updatedPlaceEnrichment,
+      placeHarvest,
     );
 
     const summary: EnrichSummary = {

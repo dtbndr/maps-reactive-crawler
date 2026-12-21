@@ -1,9 +1,12 @@
 import {
   readOnlyCheckpointSnapshot,
   type PlaceEnrichmentRecord,
+  type PlaceHarvestRecord,
   type WebsiteEvidenceSource,
   type WebsiteStatus,
 } from './durable-state.js';
+import type { HarvestStatus } from './website-harvest-html.js';
+import type { HarvestJsonLdSummary } from './website-harvest-signals.js';
 import type { Coordinate } from './index.js';
 import { projectOperatorStatus, type OperatorStatus } from './operator-status.js';
 import type { CandidateObservation, WebResult } from './traversal.js';
@@ -55,6 +58,14 @@ export type OperatorOccurrence = {
   httpStatus: number | null;
   httpReason: string | null;
   websiteCheckedAt: string | null;
+  harvestStatus: HarvestStatus | null;
+  harvestedPagesCount: number | null;
+  harvestedEmails: string[] | null;
+  harvestedPhones: string[] | null;
+  harvestedSocials: string[] | null;
+  harvestedTechSignals: string[] | null;
+  harvestJsonLd: HarvestJsonLdSummary[] | null;
+  harvestedAt: string | null;
   classification: CandidateObservation['classification']; fieldStatus: { name: 'present' | 'not_present'; coordinate: 'present' | 'not_present' };
   sourceCell: string; workId: string; attemptId: string; observationId: string; occurrence: number;
 };
@@ -89,6 +100,14 @@ export type ProviderPlaceIdGroup = {
   httpStatus: number | null;
   httpReason: string | null;
   websiteCheckedAt: string | null;
+  harvestStatus: HarvestStatus | null;
+  harvestedPagesCount: number | null;
+  harvestedEmails: string[] | null;
+  harvestedPhones: string[] | null;
+  harvestedSocials: string[] | null;
+  harvestedTechSignals: string[] | null;
+  harvestJsonLd: HarvestJsonLdSummary[] | null;
+  harvestedAt: string | null;
   observationCount: number;
   sourceCells: string[];
   observationIds: string[];
@@ -148,6 +167,46 @@ function resolveWebsiteAscertainment(
   };
 }
 
+type HarvestProjectionFields = {
+  harvestStatus: HarvestStatus | null;
+  harvestedPagesCount: number | null;
+  harvestedEmails: string[] | null;
+  harvestedPhones: string[] | null;
+  harvestedSocials: string[] | null;
+  harvestedTechSignals: string[] | null;
+  harvestJsonLd: HarvestJsonLdSummary[] | null;
+  harvestedAt: string | null;
+};
+
+function resolveHarvestProjection(
+  placeId: string,
+  placeHarvest: Readonly<Record<string, PlaceHarvestRecord>>,
+): HarvestProjectionFields {
+  if (Object.hasOwn(placeHarvest, placeId)) {
+    const record = placeHarvest[placeId]!;
+    return {
+      harvestStatus: record.harvestStatus,
+      harvestedPagesCount: record.pagesOk,
+      harvestedEmails: record.emails,
+      harvestedPhones: record.phones,
+      harvestedSocials: record.socials,
+      harvestedTechSignals: record.techSignals,
+      harvestJsonLd: record.jsonLd,
+      harvestedAt: record.harvestedAt,
+    };
+  }
+  return {
+    harvestStatus: null,
+    harvestedPagesCount: null,
+    harvestedEmails: null,
+    harvestedPhones: null,
+    harvestedSocials: null,
+    harvestedTechSignals: null,
+    harvestJsonLd: null,
+    harvestedAt: null,
+  };
+}
+
 export function projectV2Checkpoint(options: { checkpoint: string; insideOnly?: boolean; dedupe: true }): OperatorDedupedExport;
 export function projectV2Checkpoint(options: { checkpoint: string; insideOnly?: boolean; dedupe?: false }): OperatorExport;
 export function projectV2Checkpoint(options: { checkpoint: string; insideOnly?: boolean; dedupe?: boolean }): OperatorExport | OperatorDedupedExport;
@@ -156,7 +215,12 @@ export function projectV2Checkpoint(options: { checkpoint: string; insideOnly?: 
   const dedupe = options.dedupe === true;
   const snapshot = readOnlyCheckpointSnapshot(options.checkpoint);
   const state = snapshot.traversal;
-  const status = projectOperatorStatus(state, { pid: snapshot.ownerPid, alive: snapshot.ownerAlive }, snapshot.placeEnrichment);
+  const status = projectOperatorStatus(
+    state,
+    { pid: snapshot.ownerPid, alive: snapshot.ownerAlive },
+    snapshot.placeEnrichment,
+    snapshot.placeHarvest,
+  );
   const candidates = [...state.candidates].sort((a, b) => lexical(a.observationId, b.observationId));
   let insideObservations = 0;
   let outsideObservations = 0;
@@ -167,6 +231,7 @@ export function projectV2Checkpoint(options: { checkpoint: string; insideOnly?: 
     if (!attempt) throw new Error('Corrupt traversal checkpoint: occurrence attempt is missing');
     const website = candidate.website ?? null;
     const websiteFields = resolveWebsiteAscertainment(candidate.id, website, snapshot.placeEnrichment);
+    const harvestFields = resolveHarvestProjection(candidate.id, snapshot.placeHarvest);
     const occurrence: OperatorOccurrence = {
       candidateId: candidate.id, name: candidate.name ?? null, coordinate: candidate.coordinate ?? null,
       address: candidate.address ?? null, url: candidate.url ?? null, category: candidate.category ?? null, rating: candidate.rating ?? null, reviewsCount: candidate.reviewsCount ?? null, phoneNumber: candidate.phoneNumber ?? null, website,
@@ -182,6 +247,7 @@ export function projectV2Checkpoint(options: { checkpoint: string; insideOnly?: 
       about: candidate.about ?? null,
       servicesProvided: candidate.servicesProvided ?? null,
       ...websiteFields,
+      ...harvestFields,
       classification: candidate.classification,
       fieldStatus: { name: candidate.name == null ? 'not_present' : 'present', coordinate: candidate.coordinate == null ? 'not_present' : 'present' },
       sourceCell: candidate.sourceCell, workId: attempt.workId, attemptId: candidate.attemptId, observationId: candidate.observationId, occurrence: candidate.occurrence,
@@ -214,6 +280,7 @@ export function projectV2Checkpoint(options: { checkpoint: string; insideOnly?: 
         const firstWithCoordinate = observations.find(item => item.coordinate !== null);
         const website = firstNonNull(observations.map(item => item.website));
         const websiteFields = resolveWebsiteAscertainment(providerPlaceId, website, snapshot.placeEnrichment);
+        const harvestFields = resolveHarvestProjection(providerPlaceId, snapshot.placeHarvest);
         return {
           grouping: 'provider_place_id',
           verifiedIdentity: false,
@@ -240,6 +307,7 @@ export function projectV2Checkpoint(options: { checkpoint: string; insideOnly?: 
           about: firstNonNull(observations.map(item => item.about)),
           servicesProvided: firstNonNull(observations.map(item => item.servicesProvided)),
           ...websiteFields,
+          ...harvestFields,
           observationCount: observations.length,
           sourceCells: [...new Set(observations.map(item => item.sourceCell))].sort(lexical),
           observationIds: observations.map(item => item.observationId),

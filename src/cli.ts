@@ -26,6 +26,7 @@ import {
   type EnrichCheckpointResult,
   type PreviewEnrichOptions,
 } from './enrichment.js';
+import { harvestCheckpoint } from './harvest.js';
 import {
   createBrightDataSerpClient,
   validateSerpZone,
@@ -76,6 +77,7 @@ export type CliLibrary = {
   exportResults: (options: { checkpoint: string; format?: ExportFormat; insideOnly?: boolean; dedupe?: boolean }) => unknown;
   previewEnrich?: (options: PreviewEnrichOptions) => unknown;
   enrichCheckpoint?: (options: EnrichCheckpointOptions) => Promise<EnrichCheckpointResult>;
+  harvestCheckpoint?: typeof harvestCheckpoint;
   createSerpClient?: (options: BrightDataSerpClientOptions) => SerpSearchClient;
   terminalPrompt?: (preview: string) => Promise<boolean>;
 };
@@ -107,6 +109,15 @@ type ParsedCommand =
       insideOnly?: boolean;
       maxPlaces?: number;
       activeMs?: number;
+    }
+  | {
+      command: 'harvest';
+      checkpoint: string;
+      insideOnly?: boolean;
+      maxPlaces?: number;
+      activeMs?: number;
+      maxPagesPerSite?: number;
+      force?: boolean;
     };
 
 const startOptions = new Set([
@@ -175,7 +186,7 @@ function strictNumber(value: string, flag: string): number {
 
 function parseArgs(args: string[], options: { providerMode?: boolean } = {}): ParsedCommand {
   const [command, ...tokens] = args;
-  if (command !== 'start' && command !== 'resume' && command !== 'cancel' && command !== 'status' && command !== 'export' && command !== 'enrich') throw new Error('Expected command: start, resume, cancel, status, export, or enrich');
+  if (command !== 'start' && command !== 'resume' && command !== 'cancel' && command !== 'status' && command !== 'export' && command !== 'enrich' && command !== 'harvest') throw new Error('Expected command: start, resume, cancel, status, export, enrich, or harvest');
   const allowed = command === 'start'
     ? startOptions
     : command === 'resume'
@@ -184,12 +195,16 @@ function parseArgs(args: string[], options: { providerMode?: boolean } = {}): Pa
         ? new Set(['checkpoint', 'format'])
         : command === 'enrich'
           ? new Set(['checkpoint', 'max-places', 'active-ms', 'serp-zone'])
-          : new Set(['checkpoint']);
+          : command === 'harvest'
+            ? new Set(['checkpoint', 'max-places', 'active-ms', 'max-pages-per-site'])
+            : new Set(['checkpoint']);
   const commandBooleans = command === 'export'
     ? new Set(['inside-only', 'dedupe'])
     : command === 'enrich'
       ? new Set(['verify-http', 'web-search', 'preview', 'confirm', 'inside-only'])
-      : new Set<string>();
+      : command === 'harvest'
+        ? new Set(['inside-only', 'force'])
+        : new Set<string>();
   const values = new Map<string, string>();
   const booleans = new Set<string>();
   for (let index = 0; index < tokens.length; index++) {
@@ -221,6 +236,39 @@ function parseArgs(args: string[], options: { providerMode?: boolean } = {}): Pa
   const optionalNumber = (name: string): number | undefined => values.has(name) ? strictNumber(values.get(name)!, name) : undefined;
   const requiredNumber = (name: string): number => strictNumber(required(name), name);
   const checkpoint = required('checkpoint');
+  if (command === 'harvest') {
+    let maxPlaces: number | undefined;
+    if (values.has('max-places')) {
+      const raw = values.get('max-places')!;
+      const parsedMax = /^[1-9]\d*$/.test(raw) ? Number(raw) : NaN;
+      if (!Number.isSafeInteger(parsedMax)) throw new Error('Invalid --max-places: expected a positive integer');
+      maxPlaces = parsedMax;
+    }
+    let activeMs: number | undefined;
+    if (values.has('active-ms')) {
+      const parsedActive = strictNumber(values.get('active-ms')!, 'active-ms');
+      if (parsedActive <= 0) throw new Error('Invalid --active-ms: expected a positive number');
+      activeMs = parsedActive;
+    }
+    let maxPagesPerSite: number | undefined;
+    if (values.has('max-pages-per-site')) {
+      const raw = values.get('max-pages-per-site')!;
+      const parsedPages = /^[1-9]\d*$/.test(raw) ? Number(raw) : NaN;
+      if (!Number.isSafeInteger(parsedPages) || parsedPages < 1 || parsedPages > 10) {
+        throw new Error('Invalid --max-pages-per-site: expected an integer between 1 and 10');
+      }
+      maxPagesPerSite = parsedPages;
+    }
+    return {
+      command,
+      checkpoint,
+      ...(booleans.has('inside-only') ? { insideOnly: true } : {}),
+      ...(maxPlaces !== undefined ? { maxPlaces } : {}),
+      ...(activeMs !== undefined ? { activeMs } : {}),
+      ...(maxPagesPerSite !== undefined ? { maxPagesPerSite } : {}),
+      ...(booleans.has('force') ? { force: true } : {}),
+    };
+  }
   if (command === 'enrich') {
     const verifyHttp = booleans.has('verify-http');
     const webSearch = booleans.has('web-search');
@@ -465,7 +513,7 @@ async function providerPreview(args: string[], io: CliIo, injectedLocation?: { r
       } : {}),
     });
     state.releaseOwner();
-    io.stdout(`${JSON.stringify({ version: 1, command, status: projectOperatorStatus(state.readTraversalSnapshot(), undefined, state.readPlaceEnrichment()), reason: outcome.reason, nextStep: providerNextStep(outcome.reason, { waited: booleans.has('--wait') }) })}\n`);
+    io.stdout(`${JSON.stringify({ version: 1, command, status: projectOperatorStatus(state.readTraversalSnapshot(), undefined, state.readPlaceEnrichment(), state.readPlaceHarvest()), reason: outcome.reason, nextStep: providerNextStep(outcome.reason, { waited: booleans.has('--wait') }) })}\n`);
     return 0;
   } catch {
     throw new Error('Provider execution failed; inspect checkpoint locally with status or export. No automatic resend is safe.');
@@ -556,7 +604,22 @@ export async function runCli(args: string[], library: CliLibrary, io: CliIo, loc
     } else if (parsed.command === 'resume') result = await library.resume(parsed.options);
     else if (parsed.command === 'cancel') result = library.cancelCheckpoint({ checkpoint: parsed.checkpoint });
     else if (parsed.command === 'status') result = library.status({ checkpoint: parsed.checkpoint });
-    else if (parsed.command === 'enrich') {
+    else if (parsed.command === 'harvest') {
+      const harvested = await (library.harvestCheckpoint ?? harvestCheckpoint)({
+        checkpoint: parsed.checkpoint,
+        ...(parsed.insideOnly ? { insideOnly: true } : {}),
+        ...(parsed.maxPlaces !== undefined ? { maxPlaces: parsed.maxPlaces } : {}),
+        ...(parsed.activeMs !== undefined ? { activeMs: parsed.activeMs } : {}),
+        ...(parsed.maxPagesPerSite !== undefined ? { maxPagesPerSite: parsed.maxPagesPerSite } : {}),
+        ...(parsed.force ? { force: true } : {}),
+      });
+      result = {
+        version: 1,
+        command: 'harvest',
+        summary: harvested.summary,
+        status: harvested.status,
+      };
+    } else if (parsed.command === 'enrich') {
       if (!parsed.webSearch) {
         const enrichOptions = {
           checkpoint: parsed.checkpoint,
@@ -665,7 +728,7 @@ export async function runCli(args: string[], library: CliLibrary, io: CliIo, loc
 }
 
 if (process.argv[1] && realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1])) {
-  void runCli(process.argv.slice(2), { start, resume, cancelCheckpoint, status, exportResults, previewEnrich, enrichCheckpoint }, {
+  void runCli(process.argv.slice(2), { start, resume, cancelCheckpoint, status, exportResults, previewEnrich, enrichCheckpoint, harvestCheckpoint }, {
     stdout: text => process.stdout.write(text),
     stderr: text => process.stderr.write(text),
   }).then(code => { process.exitCode = code; });

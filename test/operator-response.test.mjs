@@ -33,6 +33,16 @@ const expectedStatus = overrides => ({
       unverified: 0,
     },
   },
+  harvest: {
+    eligibleOwnWebsite: 0,
+    harvested: 0,
+    byStatus: {
+      ok: 0,
+      blocked: 0,
+      js_shell: 0,
+      fetch_error: 0,
+    },
+  },
   ...overrides,
 });
 const expectedResult = (command, status) => ({ version: 1, command, status });

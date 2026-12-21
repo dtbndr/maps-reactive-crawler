@@ -203,7 +203,7 @@ function createFakeFetcher(routes) {
         httpStatus: 404,
         contentType: 'text/html',
         body: '',
-        errorReason: 'http_404',
+        reason: 'http_status',
       };
     }
     return typeof handler === 'function' ? handler(url) : handler;

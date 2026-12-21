@@ -20,6 +20,7 @@ export type ExportSummary = {
     discoveryGapCount: number;
     discoveryExhausted: boolean;
     enrichment: OperatorStatus['enrichment'];
+    harvest: OperatorStatus['harvest'];
   };
 };
 
@@ -31,8 +32,8 @@ export type FormattedExport = {
 
 type FlatObservationRow = OperatorOccurrence & { verifiedCanonicalKey: string | null };
 
-const NON_DEDUPED_CSV_HEADER = 'candidateId,name,latitude,longitude,classification,address,url,category,rating,reviewsCount,phoneNumber,website,permanentlyClosed,temporarilyClosed,isClaimed,allCategories,cid,reservationLink,description,servicesProvided,websiteStatus,websiteEvidenceSource,verifiedWebsite,httpStatus,httpReason,websiteCheckedAt,sourceCell,workId,attemptId,observationId,occurrence,verifiedCanonicalKey';
-const DEDUPED_CSV_HEADER = 'grouping,verifiedIdentity,providerPlaceId,name,latitude,longitude,classification,address,url,category,rating,reviewsCount,phoneNumber,website,permanentlyClosed,temporarilyClosed,isClaimed,allCategories,cid,reservationLink,description,servicesProvided,websiteStatus,websiteEvidenceSource,verifiedWebsite,httpStatus,httpReason,websiteCheckedAt,observationCount,sourceCells,observationIds';
+const NON_DEDUPED_CSV_HEADER = 'candidateId,name,latitude,longitude,classification,address,url,category,rating,reviewsCount,phoneNumber,website,permanentlyClosed,temporarilyClosed,isClaimed,allCategories,cid,reservationLink,description,servicesProvided,websiteStatus,websiteEvidenceSource,verifiedWebsite,httpStatus,httpReason,websiteCheckedAt,harvestStatus,harvestedPagesCount,harvestedEmails,harvestedPhones,harvestedSocials,harvestedTechSignals,harvestedAt,sourceCell,workId,attemptId,observationId,occurrence,verifiedCanonicalKey';
+const DEDUPED_CSV_HEADER = 'grouping,verifiedIdentity,providerPlaceId,name,latitude,longitude,classification,address,url,category,rating,reviewsCount,phoneNumber,website,permanentlyClosed,temporarilyClosed,isClaimed,allCategories,cid,reservationLink,description,servicesProvided,websiteStatus,websiteEvidenceSource,verifiedWebsite,httpStatus,httpReason,websiteCheckedAt,harvestStatus,harvestedPagesCount,harvestedEmails,harvestedPhones,harvestedSocials,harvestedTechSignals,harvestedAt,observationCount,sourceCells,observationIds';
 
 const lexical = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
@@ -77,6 +78,7 @@ function buildExportSummary(
       discoveryGapCount,
       discoveryExhausted: status.frontier.discoveryExhausted,
       enrichment: status.enrichment,
+      harvest: status.harvest,
     },
   };
 }
@@ -127,6 +129,13 @@ function formatNonDeduped(format: 'jsonl' | 'csv', exported: OperatorExport): Fo
         row.httpStatus,
         row.httpReason,
         row.websiteCheckedAt,
+        row.harvestStatus,
+        row.harvestedPagesCount,
+        formatCategoriesCsv(row.harvestedEmails),
+        formatCategoriesCsv(row.harvestedPhones),
+        formatCategoriesCsv(row.harvestedSocials),
+        formatCategoriesCsv(row.harvestedTechSignals),
+        row.harvestedAt,
         row.sourceCell,
         row.workId,
         row.attemptId,
@@ -181,6 +190,13 @@ function formatDeduped(format: 'jsonl' | 'csv', exported: OperatorDedupedExport)
         group.httpStatus,
         group.httpReason,
         group.websiteCheckedAt,
+        group.harvestStatus,
+        group.harvestedPagesCount,
+        formatCategoriesCsv(group.harvestedEmails),
+        formatCategoriesCsv(group.harvestedPhones),
+        formatCategoriesCsv(group.harvestedSocials),
+        formatCategoriesCsv(group.harvestedTechSignals),
+        group.harvestedAt,
         group.observationCount,
         group.sourceCells.join(';'),
         group.observationIds.join(';'),

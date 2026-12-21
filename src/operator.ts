@@ -209,13 +209,14 @@ function response<T extends 'start' | 'resume' | 'cancel'>(
   command: T,
   snapshot: import('./traversal.js').TraversalState,
   placeEnrichment?: Readonly<Record<string, import('./durable-state.js').PlaceEnrichmentRecord>>,
+  placeHarvest?: Readonly<Record<string, import('./durable-state.js').PlaceHarvestRecord>>,
 ): { version: 1; command: T; status: OperatorStatus } {
-  return { version: 1, command, status: projectOperatorStatus(snapshot, undefined, placeEnrichment) };
+  return { version: 1, command, status: projectOperatorStatus(snapshot, undefined, placeEnrichment, placeHarvest) };
 }
 
 export function status(options: { checkpoint: string }): OperatorStatus {
   const snapshot = readOnlyCheckpointSnapshot(options.checkpoint);
-  return projectOperatorStatus(snapshot.traversal, { pid: snapshot.ownerPid, alive: snapshot.ownerAlive }, snapshot.placeEnrichment);
+  return projectOperatorStatus(snapshot.traversal, { pid: snapshot.ownerPid, alive: snapshot.ownerAlive }, snapshot.placeEnrichment, snapshot.placeHarvest);
 }
 
 export type ExportFormat = 'json' | 'jsonl' | 'csv';
@@ -258,7 +259,7 @@ export function cancelCheckpoint(options: { checkpoint: string }): { version: 1;
   try {
     acquisition.cancel();
     acquisition.releaseOwner();
-    return response('cancel', acquisition.snapshot(), acquisition.readPlaceEnrichment());
+    return response('cancel', acquisition.snapshot(), acquisition.readPlaceEnrichment(), acquisition.readPlaceHarvest());
   } finally { acquisition.close(); }
 }
 
@@ -305,7 +306,7 @@ export async function runOperatorWithDependencies(command: 'start' | 'resume', o
     const result = await executeOperatorDiscovery(state, fixture, dependencies, options.signal);
     if (result.kind === 'blocked' && result.reason === 'cancelled') state.cancel();
     state.releaseOwner();
-    return response(command, state.readTraversalSnapshot(), state.readPlaceEnrichment());
+    return response(command, state.readTraversalSnapshot(), state.readPlaceEnrichment(), state.readPlaceHarvest());
   } finally { state.close(); }
 }
 

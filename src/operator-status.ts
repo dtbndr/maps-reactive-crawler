@@ -1,4 +1,4 @@
-import type { PlaceEnrichmentRecord, WebsiteStatusCounts } from './durable-state.js';
+import type { PlaceEnrichmentRecord, PlaceHarvestRecord, WebsiteStatusCounts } from './durable-state.js';
 import type { Geometry } from './index.js';
 import { unresolvedSubmissionBlock, type TraversalLimits, type TraversalState } from './traversal.js';
 import { classifyBaselineWebsite } from './website-taxonomy.js';
@@ -53,6 +53,13 @@ export function classifyOperatorEligibility(state: TraversalState): OperatorElig
   return decide({ kind: 'submit', cellKey, workId: `work:${cellKey}` });
 }
 
+export type HarvestStatusCounts = {
+  ok: number;
+  blocked: number;
+  js_shell: number;
+  fetch_error: number;
+};
+
 export type OperatorStatus = {
   version: 1;
   state: 'potentially_interrupted' | 'cancelled' | 'paused' | 'idle';
@@ -69,6 +76,11 @@ export type OperatorStatus = {
     ascertainedOwnWebsite: number;
     byStatus: WebsiteStatusCounts;
   };
+  harvest: {
+    eligibleOwnWebsite: number;
+    harvested: number;
+    byStatus: HarvestStatusCounts;
+  };
 };
 
 const lexical = (a: string, b: string): number => a < b ? -1 : a > b ? 1 : 0;
@@ -78,6 +90,7 @@ export function projectOperatorStatus(
   state: TraversalState,
   owner: { pid: number | null; alive: boolean } = { pid: null, alive: false },
   placeEnrichment: Readonly<Record<string, PlaceEnrichmentRecord>> = {},
+  placeHarvest: Readonly<Record<string, PlaceHarvestRecord>> = {},
 ): OperatorStatus {
   const decision = classifyOperatorEligibility(state);
   const staleOwnerWithoutCleanPause = owner.pid !== null && !owner.alive && !state.cleanPauseEvidence;
@@ -128,11 +141,33 @@ export function projectOperatorStatus(
     no_website_found: 0,
     unverified: 0,
   };
+  let eligibleOwnWebsite = 0;
+  let harvested = 0;
+  const harvestByStatus: HarvestStatusCounts = {
+    ok: 0,
+    blocked: 0,
+    js_shell: 0,
+    fetch_error: 0,
+  };
   for (const [id, website] of websiteByPlace) {
-    const statusKey = Object.hasOwn(placeEnrichment, id)
-      ? placeEnrichment[id]!.websiteStatus
+    const enrichmentRecord = Object.hasOwn(placeEnrichment, id)
+      ? placeEnrichment[id]!
+      : undefined;
+    const statusKey = enrichmentRecord
+      ? enrichmentRecord.websiteStatus
       : classifyBaselineWebsite(website).websiteStatus;
     byStatus[statusKey] += 1;
+    if (
+      enrichmentRecord &&
+      enrichmentRecord.websiteStatus === 'own_website' &&
+      enrichmentRecord.verifiedWebsite !== null
+    ) {
+      eligibleOwnWebsite += 1;
+    }
+    if (Object.hasOwn(placeHarvest, id)) {
+      harvested += 1;
+      harvestByStatus[placeHarvest[id]!.harvestStatus] += 1;
+    }
   }
   return {
     version: 1, state: outputState, headline, conditions: sortedConditions,
@@ -153,6 +188,11 @@ export function projectOperatorStatus(
       totalUniquePlaces: websiteByPlace.size,
       ascertainedOwnWebsite: byStatus.own_website,
       byStatus,
+    },
+    harvest: {
+      eligibleOwnWebsite,
+      harvested,
+      byStatus: harvestByStatus,
     },
   };
 }

@@ -16,8 +16,8 @@ import {
 } from '../dist/index.js';
 import { DurableState } from '../dist/durable-state.js';
 
-const NON_DEDUPED_CSV_HEADER = 'candidateId,name,latitude,longitude,classification,address,url,category,rating,reviewsCount,phoneNumber,website,permanentlyClosed,temporarilyClosed,isClaimed,allCategories,cid,reservationLink,description,servicesProvided,websiteStatus,websiteEvidenceSource,verifiedWebsite,httpStatus,httpReason,websiteCheckedAt,sourceCell,workId,attemptId,observationId,occurrence,verifiedCanonicalKey';
-const DEDUPED_CSV_HEADER = 'grouping,verifiedIdentity,providerPlaceId,name,latitude,longitude,classification,address,url,category,rating,reviewsCount,phoneNumber,website,permanentlyClosed,temporarilyClosed,isClaimed,allCategories,cid,reservationLink,description,servicesProvided,websiteStatus,websiteEvidenceSource,verifiedWebsite,httpStatus,httpReason,websiteCheckedAt,observationCount,sourceCells,observationIds';
+const NON_DEDUPED_CSV_HEADER = 'candidateId,name,latitude,longitude,classification,address,url,category,rating,reviewsCount,phoneNumber,website,permanentlyClosed,temporarilyClosed,isClaimed,allCategories,cid,reservationLink,description,servicesProvided,websiteStatus,websiteEvidenceSource,verifiedWebsite,httpStatus,httpReason,websiteCheckedAt,harvestStatus,harvestedPagesCount,harvestedEmails,harvestedPhones,harvestedSocials,harvestedTechSignals,harvestedAt,sourceCell,workId,attemptId,observationId,occurrence,verifiedCanonicalKey';
+const DEDUPED_CSV_HEADER = 'grouping,verifiedIdentity,providerPlaceId,name,latitude,longitude,classification,address,url,category,rating,reviewsCount,phoneNumber,website,permanentlyClosed,temporarilyClosed,isClaimed,allCategories,cid,reservationLink,description,servicesProvided,websiteStatus,websiteEvidenceSource,verifiedWebsite,httpStatus,httpReason,websiteCheckedAt,harvestStatus,harvestedPagesCount,harvestedEmails,harvestedPhones,harvestedSocials,harvestedTechSignals,harvestedAt,observationCount,sourceCells,observationIds';
 
 function withCheckpoint(fn, cellCandidates = [
   [
@@ -157,19 +157,19 @@ test('jsonl deduped emits flat ProviderPlaceIdGroup rows omitting nested observa
   ],
 ]));
 
-test('csv non-deduped emits exact 32-column header and flat rows sorted by observationId without comment lines', () => withCheckpoint(({ checkpoint, state }) => {
+test('csv non-deduped emits exact 39-column header and flat rows sorted by observationId without comment lines', () => withCheckpoint(({ checkpoint, state }) => {
   const result = exportResults({ checkpoint, format: 'csv' });
   assert.equal(result.format, 'csv');
   assert.equal(result.content.startsWith('#'), false);
   assert.equal(result.content.endsWith('\n'), true);
   const rows = parseCsv(result.content);
   assert.equal(rows[0].join(','), NON_DEDUPED_CSV_HEADER);
-  assert.equal(rows[0].length, 32);
+  assert.equal(rows[0].length, 39);
   assert.equal(rows.length, 4);
 
   const expectedOrder = [...state.candidates]
     .sort((a, b) => (a.observationId < b.observationId ? -1 : a.observationId > b.observationId ? 1 : 0));
-  assert.deepEqual(rows.slice(1).map(r => r[29]), expectedOrder.map(c => c.observationId));
+  assert.deepEqual(rows.slice(1).map(r => r[36]), expectedOrder.map(c => c.observationId));
 
   // Verify columns for first row (place:a at 0,0 with vk:a)
   const alphaRow = rows.slice(1).find(r => r[0] === 'place:a');
@@ -178,22 +178,22 @@ test('csv non-deduped emits exact 32-column header and flat rows sorted by obser
   assert.equal(alphaRow[2], '0');
   assert.equal(alphaRow[3], '0');
   assert.equal(alphaRow[4], 'inside');
-  assert.equal(alphaRow[26], '0,0');
-  assert.equal(alphaRow[31], 'vk:a');
+  assert.equal(alphaRow[33], '0,0');
+  assert.equal(alphaRow[38], 'vk:a');
 
   // Unverified row has empty verifiedCanonicalKey
   const betaRow = rows.slice(1).find(r => r[0] === 'place:b');
   assert.ok(betaRow);
-  assert.equal(betaRow[31], '');
+  assert.equal(betaRow[38], '');
 }));
 
-test('csv deduped emits exact 31-column header with semicolon-joined provenance and omits verifiedCanonicalKeys', () => withCheckpoint(({ checkpoint }) => {
+test('csv deduped emits exact 38-column header with semicolon-joined provenance and omits verifiedCanonicalKeys', () => withCheckpoint(({ checkpoint }) => {
   const result = exportResults({ checkpoint, format: 'csv', dedupe: true });
   assert.equal(result.format, 'csv');
   assert.equal(result.content.endsWith('\n'), true);
   const rows = parseCsv(result.content);
   assert.equal(rows[0].join(','), DEDUPED_CSV_HEADER);
-  assert.equal(rows[0].length, 31);
+  assert.equal(rows[0].length, 38);
   assert.equal(rows[0].includes('verifiedCanonicalKeys'), false);
   assert.equal(rows.length, 3);
 
@@ -206,9 +206,9 @@ test('csv deduped emits exact 31-column header with semicolon-joined provenance 
   assert.equal(groupA[4], '0');
   assert.equal(groupA[5], '0');
   assert.equal(groupA[6], 'inside');
-  assert.equal(groupA[28], '2');
-  assert.equal(groupA[29], '0,0;0,1');
-  assert.equal(groupA[30].split(';').length, 2);
+  assert.equal(groupA[35], '2');
+  assert.equal(groupA[36], '0,0;0,1');
+  assert.equal(groupA[37].split(';').length, 2);
 }, [
   [
     { id: 'place:a', name: 'Alpha', coordinate: { latitude: 0, longitude: 0 }, verifiedCanonicalKey: 'vk:1' },
@@ -242,8 +242,8 @@ test('insideOnly combined with dedupe filters before grouping for both jsonl and
   assert.equal(csvRows.length, 2);
   assert.equal(csvRows[1][2], 'p-mixed');
   assert.equal(csvRows[1][6], 'inside');
-  assert.equal(csvRows[1][28], '2');
-  assert.equal(csvRows[1][29], '0,0;0,1');
+  assert.equal(csvRows[1][35], '2');
+  assert.equal(csvRows[1][36], '0,0;0,1');
   assert.deepEqual(csv.summary.projection, jsonl.summary.projection);
 }, [
   [
@@ -329,7 +329,7 @@ test('csv applies RFC 4180 quoting with LF endings and no spreadsheet formula ap
   assert.equal(row[3], '-1.087298');
   assert.equal(row[5], 'Line 1\nLine 2\rLine 3');
   assert.equal(row[10], '+1 555-0199');
-  assert.equal(row[26], '0,0');
+  assert.equal(row[33], '0,0');
 }, [[
   {
     id: 'p-quote',
@@ -381,6 +381,7 @@ test('ExportSummary matches exact shape including discoveryGapCount and discover
         discoveryGapCount: 2,
         discoveryExhausted: expectedStatus.frontier.discoveryExhausted,
         enrichment: expectedStatus.enrichment,
+        harvest: expectedStatus.harvest,
       },
     });
     assert.equal(Object.hasOwn(result.summary.status, 'detailGapCount'), false);

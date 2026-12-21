@@ -13,7 +13,7 @@ import {
   type HttpFetchOptions,
   type HttpFetchResult,
 } from './http-fetch.js';
-import { projectOperatorStatus, type OperatorStatus } from './operator-status.js';
+import { projectOperatorStatus, type HarvestStatusCounts, type OperatorStatus } from './operator-status.js';
 import type { CandidateObservation } from './traversal.js';
 import {
   classifyHarvestPage,
@@ -46,12 +46,7 @@ const TRACKING_QUERY_PARAMS: ReadonlySet<string> = new Set([
   'mc_eid',
 ]);
 
-export type HarvestStatusCounts = {
-  ok: number;
-  blocked: number;
-  js_shell: number;
-  fetch_error: number;
-};
+export type { HarvestStatusCounts };
 
 export type HarvestStopReason = 'none' | 'max_places' | 'active_ms';
 
@@ -512,7 +507,13 @@ export async function harvestCheckpoint(
       }
     }
 
-    const status = projectOperatorStatus(traversal, undefined, placeEnrichment);
+    const updatedPlaceHarvest = handle.readPlaceHarvest();
+    const status = projectOperatorStatus(
+      traversal,
+      undefined,
+      placeEnrichment,
+      updatedPlaceHarvest,
+    );
     handle.releaseOwner();
 
     return {
