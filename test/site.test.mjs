@@ -2,16 +2,19 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
+import { CRAWL_STEPS, getStepState, nextStepIndex, initSite } from '../site/app.js';
 
 const SITE_DIR = resolve('site');
 const INDEX_PATH = resolve(SITE_DIR, 'index.html');
 const STYLES_PATH = resolve(SITE_DIR, 'styles.css');
+const APP_PATH = resolve(SITE_DIR, 'app.js');
 const FAVICON_PATH = resolve(SITE_DIR, 'favicon.svg');
 const HEADERS_PATH = resolve(SITE_DIR, '_headers');
 
 const REQUIRED_SITE_FILES = [
   ['site/index.html', INDEX_PATH],
   ['site/styles.css', STYLES_PATH],
+  ['site/app.js', APP_PATH],
   ['site/favicon.svg', FAVICON_PATH],
   ['site/_headers', HEADERS_PATH],
 ];
@@ -381,5 +384,530 @@ test('site/index.html sample CSV and table use canonical 5-state websiteStatus v
         `sample table row ${i + 1} with websiteStatus "social_or_directory" must display "—" in verifiedWebsite, got "${verifiedWebsite}"`,
       );
     }
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Slice B: Progressive-enhancement interactivity (site/app.js)
+// ---------------------------------------------------------------------------
+
+const ALL_SITE_CELLS = [
+  ['cell-0-0', 'seed'],
+  ['cell-0-1', 'populated'],
+  ['cell-1-0', 'populated'],
+  ['cell--1-0', 'populated'],
+  ['cell-0--1', 'populated'],
+  ['cell-1-1', 'populated'],
+  ['cell-2-0', 'empty'],
+  ['cell--1--1', 'empty'],
+  ['cell-0-2', 'clipped'],
+  ['cell--2-0', 'clipped'],
+  ['cell-2-1', 'clipped'],
+];
+
+function createStubElement(tagName, attrs = {}, textContent = '') {
+  const attributes = new Map(Object.entries(attrs).map(([k, v]) => [k, String(v)]));
+  const listeners = new Map();
+  let focused = false;
+
+  const el = {
+    tagName: tagName.toUpperCase(),
+    textContent,
+    value: '',
+    hidden: false,
+    children: [],
+    get id() {
+      return attributes.get('id') ?? '';
+    },
+    get focused() {
+      return focused;
+    },
+    focus() {
+      focused = true;
+    },
+    select() {},
+    getAttribute(name) {
+      return attributes.has(name) ? attributes.get(name) : null;
+    },
+    setAttribute(name, value) {
+      attributes.set(name, String(value));
+    },
+    removeAttribute(name) {
+      attributes.delete(name);
+    },
+    hasAttribute(name) {
+      return attributes.has(name);
+    },
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, new Set());
+      listeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) {
+      listeners.get(type)?.delete(fn);
+    },
+    dispatchEvent(event) {
+      const ev = {
+        type: event.type,
+        key: event.key,
+        target: el,
+        currentTarget: el,
+        defaultPrevented: false,
+        preventDefault() {
+          this.defaultPrevented = true;
+        },
+      };
+      for (const fn of [...(listeners.get(event.type) ?? [])]) {
+        fn(ev);
+      }
+      return !ev.defaultPrevented;
+    },
+    click() {
+      return el.dispatchEvent({ type: 'click' });
+    },
+    appendChild(child) {
+      el.children.push(child);
+      return child;
+    },
+    removeChild(child) {
+      const idx = el.children.indexOf(child);
+      if (idx !== -1) el.children.splice(idx, 1);
+      return child;
+    },
+    listenerCount(type) {
+      return listeners.get(type)?.size ?? 0;
+    },
+  };
+  return el;
+}
+
+function createStubEnvironment({
+  reducedMotion = false,
+  clipboard = undefined,
+  execCommandResult = true,
+} = {}) {
+  const svg = createStubElement('svg', { 'data-crawl-svg': '' });
+  const cells = ALL_SITE_CELLS.map(([id, kind]) =>
+    createStubElement('g', {
+      'data-crawl-cell': id,
+      'data-cell-kind': kind,
+      'data-cell-state': kind,
+    }),
+  );
+  const stepBtn = createStubElement('button', { 'data-crawl-step-btn': '' }, 'Step');
+  const playBtn = createStubElement('button', { 'data-crawl-play-btn': '' }, 'Play');
+  const resetBtn = createStubElement('button', { 'data-crawl-reset-btn': '' }, 'Reset');
+  const crawlStatus = createStubElement(
+    'p',
+    { 'data-crawl-status': '', 'aria-live': 'polite' },
+    'Completed synthetic survey',
+  );
+
+  const tabMcp = createStubElement(
+    'button',
+    { id: 'tab-mcp', role: 'tab', 'data-tab': 'mcp', 'aria-selected': 'true' },
+    'MCP server (14 tools)',
+  );
+  const tabCli = createStubElement(
+    'button',
+    { id: 'tab-cli', role: 'tab', 'data-tab': 'cli', 'aria-selected': 'false' },
+    'CLI workflow',
+  );
+  const panelMcp = createStubElement('div', { id: 'panel-mcp', 'data-tab-panel': 'mcp' });
+  const panelCli = createStubElement('div', { id: 'panel-cli', 'data-tab-panel': 'cli' });
+
+  const copyStatus = createStubElement('span', { 'data-copy-status': '', 'aria-live': 'polite' }, '');
+  const copyMcpBtn = createStubElement('button', { 'data-copy-target': 'code-mcp-config' }, 'Copy');
+  const copyCsvBtn = createStubElement('button', { 'data-copy-target': 'code-sample-csv' }, 'Copy');
+  const codeMcp = createStubElement('code', { id: 'code-mcp-config' }, '{"mcpServers":{}}');
+  const codeCsv = createStubElement('code', { id: 'code-sample-csv' }, 'providerPlaceId,name\nplace:1,Example');
+
+  const viewTableBtn = createStubElement(
+    'button',
+    { 'data-sample-view': 'table', 'aria-pressed': 'true' },
+    'Table',
+  );
+  const viewCsvBtn = createStubElement(
+    'button',
+    { 'data-sample-view': 'csv', 'aria-pressed': 'false' },
+    'Raw CSV',
+  );
+  const sampleTablePanel = createStubElement('div', { 'data-sample-panel': 'table' });
+  const sampleCsvPanel = createStubElement('div', { 'data-sample-panel': 'csv' });
+
+  const byId = new Map([
+    ['tab-mcp', tabMcp],
+    ['tab-cli', tabCli],
+    ['panel-mcp', panelMcp],
+    ['panel-cli', panelCli],
+    ['code-mcp-config', codeMcp],
+    ['code-sample-csv', codeCsv],
+  ]);
+
+  const body = createStubElement('body');
+  const execCalls = [];
+
+  const doc = {
+    body,
+    getElementById(id) {
+      return byId.get(id) ?? null;
+    },
+    querySelector(selector) {
+      const map = {
+        '[data-crawl-svg]': svg,
+        '[data-crawl-step-btn]': stepBtn,
+        '[data-crawl-play-btn]': playBtn,
+        '[data-crawl-reset-btn]': resetBtn,
+        '[data-crawl-status]': crawlStatus,
+        '[data-copy-status]': copyStatus,
+      };
+      return map[selector] ?? null;
+    },
+    querySelectorAll(selector) {
+      const map = {
+        '[data-crawl-cell]': cells,
+        '[data-tab]': [tabMcp, tabCli],
+        '[data-tab-panel]': [panelMcp, panelCli],
+        '[data-copy-target]': [copyMcpBtn, copyCsvBtn],
+        '[data-sample-view]': [viewTableBtn, viewCsvBtn],
+        '[data-sample-panel]': [sampleTablePanel, sampleCsvPanel],
+      };
+      return map[selector] ?? [];
+    },
+    createElement(tag) {
+      return createStubElement(tag);
+    },
+    execCommand(cmd) {
+      execCalls.push(cmd);
+      return execCommandResult;
+    },
+  };
+
+  let nextTimerId = 1;
+  const activeIntervals = new Map();
+  const activeTimeouts = new Map();
+  let intervalCalls = 0;
+
+  const win = {
+    navigator: clipboard !== undefined ? { clipboard } : {},
+    matchMedia(query) {
+      return {
+        media: query,
+        matches: query.includes('prefers-reduced-motion') ? reducedMotion : false,
+      };
+    },
+    setInterval(fn, ms) {
+      intervalCalls += 1;
+      const id = nextTimerId++;
+      activeIntervals.set(id, { fn, ms });
+      return id;
+    },
+    clearInterval(id) {
+      activeIntervals.delete(id);
+    },
+    setTimeout(fn, ms) {
+      const id = nextTimerId++;
+      activeTimeouts.set(id, { fn, ms });
+      return id;
+    },
+    clearTimeout(id) {
+      activeTimeouts.delete(id);
+    },
+  };
+
+  return {
+    doc,
+    win,
+    elements: {
+      svg,
+      cells: new Map(cells.map(c => [c.getAttribute('data-crawl-cell'), c])),
+      stepBtn,
+      playBtn,
+      resetBtn,
+      crawlStatus,
+      tabMcp,
+      tabCli,
+      panelMcp,
+      panelCli,
+      copyStatus,
+      copyMcpBtn,
+      copyCsvBtn,
+      codeMcp,
+      codeCsv,
+      viewTableBtn,
+      viewCsvBtn,
+      sampleTablePanel,
+      sampleCsvPanel,
+    },
+    timers: {
+      activeIntervals,
+      activeTimeouts,
+      get intervalCalls() {
+        return intervalCalls;
+      },
+      tickIntervals() {
+        for (const [, entry] of [...activeIntervals]) {
+          entry.fn();
+        }
+      },
+      flushTimeouts() {
+        for (const [id, entry] of [...activeTimeouts]) {
+          activeTimeouts.delete(id);
+          entry.fn();
+        }
+      },
+    },
+    execCalls,
+  };
+}
+
+test('site/index.html references <script type="module" src="./app.js"></script> and site/app.js avoids inline style mutations', () => {
+  const html = readFileSafe(INDEX_PATH);
+  const appJs = readFileSafe(APP_PATH);
+
+  assert.match(
+    html,
+    /<script\s+type="module"\s+src="\.\/app\.js"\s*><\/script>/i,
+    'expected site/index.html to load <script type="module" src="./app.js"></script>',
+  );
+  assert.doesNotMatch(
+    appJs,
+    /\.style\b|setAttribute\(\s*['"]style['"]/i,
+    'site/app.js must not mutate element.style.* or style attributes under strict CSP',
+  );
+});
+
+test('CRAWL_STEPS defines an ordered deterministic sequence from seed through reactive expansion, clip, and 5-cell cap stop', () => {
+  assert.ok(Array.isArray(CRAWL_STEPS), 'expected CRAWL_STEPS to be an array');
+  assert.ok(
+    CRAWL_STEPS.length >= 4,
+    `expected at least 4 ordered crawl steps (seed -> expansion -> clip -> cap stop), got ${CRAWL_STEPS.length}`,
+  );
+
+  // Step 0 starts with seed only
+  assert.deepEqual(CRAWL_STEPS[0].revealed, ['cell-0-0']);
+
+  // Revealed sets grow monotonically
+  for (let i = 1; i < CRAWL_STEPS.length; i++) {
+    const prev = new Set(CRAWL_STEPS[i - 1].revealed);
+    const curr = new Set(CRAWL_STEPS[i].revealed);
+    assert.ok(curr.size >= prev.size, `step ${i} revealed count must not shrink`);
+    for (const id of prev) {
+      assert.equal(curr.has(id), true, `step ${i} must retain previously revealed cell ${id}`);
+    }
+  }
+
+  // Cardinal N/S/E/W neighbors appear in step 1
+  const step1Revealed = new Set(CRAWL_STEPS[1].revealed);
+  for (const cardinalId of ['cell-0-1', 'cell-1-0', 'cell--1-0', 'cell-0--1']) {
+    assert.equal(step1Revealed.has(cardinalId), true, `expected cardinal neighbor ${cardinalId} in step 1`);
+  }
+
+  // Final step reveals all 11 cells and mentions cap / completion
+  const lastStep = CRAWL_STEPS[CRAWL_STEPS.length - 1];
+  assert.equal(lastStep.revealed.length, ALL_SITE_CELLS.length);
+  assert.match(lastStep.status, /cap|completed/i);
+});
+
+test('getStepState(index) and nextStepIndex(current) clamp bounds and advance deterministically', () => {
+  const first = getStepState(0);
+  assert.notEqual(first, null, 'expected getStepState(0) to return a step state object');
+  assert.equal(first.index, 0);
+  assert.equal(first.total, CRAWL_STEPS.length);
+  assert.equal(first.isComplete, false);
+  assert.deepEqual(first.revealed, ['cell-0-0']);
+
+  const clampedLow = getStepState(-10);
+  assert.notEqual(clampedLow, null);
+  assert.equal(clampedLow.index, 0);
+
+  const clampedHigh = getStepState(999);
+  assert.notEqual(clampedHigh, null);
+  assert.equal(clampedHigh.index, CRAWL_STEPS.length - 1);
+  assert.equal(clampedHigh.isComplete, true);
+
+  assert.equal(nextStepIndex(0), 1);
+  assert.equal(nextStepIndex(-1), 0);
+  assert.equal(nextStepIndex(CRAWL_STEPS.length - 1), 0);
+});
+
+test('every cell ID referenced in CRAWL_STEPS exists as data-crawl-cell in site/index.html', () => {
+  const html = readFileSafe(INDEX_PATH);
+  const htmlCellIds = new Set([...html.matchAll(/\bdata-crawl-cell="([^"]+)"/g)].map(m => m[1]));
+  assert.ok(CRAWL_STEPS.length > 0, 'expected non-empty CRAWL_STEPS');
+
+  for (const step of CRAWL_STEPS) {
+    for (const id of [...step.revealed, ...(step.active ?? [])]) {
+      assert.equal(
+        htmlCellIds.has(id),
+        true,
+        `CRAWL_STEPS step "${step.id}" references unknown data-crawl-cell="${id}"`,
+      );
+    }
+  }
+
+  const finalRevealed = new Set(CRAWL_STEPS[CRAWL_STEPS.length - 1].revealed);
+  for (const id of htmlCellIds) {
+    assert.equal(
+      finalRevealed.has(id),
+      true,
+      `site/index.html cell "${id}" is missing from final CRAWL_STEPS state`,
+    );
+  }
+});
+
+test('initSite progressively hides inactive cli tab panel and csv sample panel on load', () => {
+  const env = createStubEnvironment();
+  const handle = initSite(env.doc, env.win);
+  try {
+    assert.equal(env.elements.panelMcp.hidden, false);
+    assert.equal(env.elements.panelCli.hidden, true);
+    assert.equal(env.elements.sampleTablePanel.hidden, false);
+    assert.equal(env.elements.sampleCsvPanel.hidden, true);
+  } finally {
+    handle.destroy();
+  }
+});
+
+test('initSite honors prefers-reduced-motion: reduce with zero auto-play timer while manual Step and Reset work', () => {
+  const env = createStubEnvironment({ reducedMotion: true });
+  const handle = initSite(env.doc, env.win);
+  try {
+    // No auto-play timer on init; completed state remains statically rendered
+    assert.equal(env.timers.intervalCalls, 0);
+    assert.equal(env.timers.activeIntervals.size, 0);
+    assert.equal(env.elements.cells.get('cell-0-0').getAttribute('data-cell-state'), 'seed');
+    assert.equal(env.elements.cells.get('cell-2-1').getAttribute('data-cell-state'), 'clipped');
+
+    // Manual Reset jumps to step 0 (only seed revealed; others pending)
+    env.elements.resetBtn.click();
+    assert.equal(env.elements.cells.get('cell-0-0').getAttribute('data-cell-state'), 'seed');
+    assert.equal(env.elements.cells.get('cell-0-1').getAttribute('data-cell-state'), 'pending');
+    assert.equal(env.elements.cells.get('cell-2-1').getAttribute('data-cell-state'), 'pending');
+    assert.equal(env.elements.crawlStatus.textContent, CRAWL_STEPS[0].status);
+
+    // Manual Step advances to step 1 (cardinal expansion)
+    env.elements.stepBtn.click();
+    assert.equal(env.elements.cells.get('cell-0-1').getAttribute('data-cell-state'), 'populated');
+    assert.equal(env.elements.cells.get('cell-1-0').getAttribute('data-cell-state'), 'populated');
+    assert.equal(env.elements.crawlStatus.textContent, CRAWL_STEPS[1].status);
+  } finally {
+    handle.destroy();
+  }
+});
+
+test('initSite Play schedules timers via win.setInterval, stops at completion, and destroy() leaks zero handles', () => {
+  const env = createStubEnvironment({ reducedMotion: false });
+  const handle = initSite(env.doc, env.win);
+  try {
+    // Clicking Play from completed state restarts at step 0 and schedules an interval
+    env.elements.playBtn.click();
+    assert.equal(env.timers.activeIntervals.size, 1);
+    assert.equal(env.elements.playBtn.getAttribute('aria-pressed'), 'true');
+    assert.equal(env.elements.cells.get('cell-0-1').getAttribute('data-cell-state'), 'pending');
+
+    // Advance through remaining steps until completion
+    for (let i = 1; i < CRAWL_STEPS.length; i++) {
+      env.timers.tickIntervals();
+    }
+    assert.equal(env.timers.activeIntervals.size, 0, 'expected Play interval to stop at final step');
+    assert.equal(env.elements.playBtn.getAttribute('aria-pressed'), 'false');
+    assert.equal(env.elements.cells.get('cell-2-1').getAttribute('data-cell-state'), 'clipped');
+
+    // Start playing again and verify destroy() clears active interval
+    env.elements.playBtn.click();
+    assert.equal(env.timers.activeIntervals.size, 1);
+  } finally {
+    handle.destroy();
+  }
+  assert.equal(env.timers.activeIntervals.size, 0, 'expected destroy() to clear all intervals');
+  assert.equal(env.timers.activeTimeouts.size, 0, 'expected destroy() to clear all timeouts');
+});
+
+test('initSite switches MCP and CLI quickstart tabs via click and ArrowLeft/ArrowRight keys', () => {
+  const env = createStubEnvironment();
+  const handle = initSite(env.doc, env.win);
+  try {
+    env.elements.tabCli.click();
+    assert.equal(env.elements.tabCli.getAttribute('aria-selected'), 'true');
+    assert.equal(env.elements.tabMcp.getAttribute('aria-selected'), 'false');
+    assert.equal(env.elements.panelCli.hidden, false);
+    assert.equal(env.elements.panelMcp.hidden, true);
+
+    env.elements.tabCli.dispatchEvent({ type: 'keydown', key: 'ArrowLeft' });
+    assert.equal(env.elements.tabMcp.getAttribute('aria-selected'), 'true');
+    assert.equal(env.elements.tabCli.getAttribute('aria-selected'), 'false');
+    assert.equal(env.elements.panelMcp.hidden, false);
+    assert.equal(env.elements.panelCli.hidden, true);
+    assert.equal(env.elements.tabMcp.focused, true);
+
+    env.elements.tabMcp.dispatchEvent({ type: 'keydown', key: 'ArrowRight' });
+    assert.equal(env.elements.tabCli.getAttribute('aria-selected'), 'true');
+    assert.equal(env.elements.panelCli.hidden, false);
+    assert.equal(env.elements.tabCli.focused, true);
+  } finally {
+    handle.destroy();
+  }
+});
+
+test('initSite copies code via navigator.clipboard.writeText with fallback and timed Copied feedback', async () => {
+  // Path 1: navigator.clipboard.writeText
+  const written = [];
+  const env = createStubEnvironment({
+    clipboard: {
+      async writeText(text) {
+        written.push(text);
+      },
+    },
+  });
+  const handle = initSite(env.doc, env.win);
+  try {
+    env.elements.copyMcpBtn.click();
+    await Promise.resolve();
+    assert.deepEqual(written, ['{"mcpServers":{}}']);
+    assert.equal(env.elements.copyMcpBtn.textContent, 'Copied');
+    assert.match(env.elements.copyStatus.textContent, /copied/i);
+    assert.equal(env.timers.activeTimeouts.size, 1);
+
+    env.timers.flushTimeouts();
+    assert.equal(env.elements.copyMcpBtn.textContent, 'Copy');
+    assert.equal(env.timers.activeTimeouts.size, 0);
+  } finally {
+    handle.destroy();
+  }
+
+  // Path 2: fallback without navigator.clipboard (execCommand) + destroy() clears pending timeout
+  const fallbackEnv = createStubEnvironment({ clipboard: undefined, execCommandResult: true });
+  const fallbackHandle = initSite(fallbackEnv.doc, fallbackEnv.win);
+  try {
+    fallbackEnv.elements.copyCsvBtn.click();
+    await Promise.resolve();
+    assert.deepEqual(fallbackEnv.execCalls, ['copy']);
+    assert.equal(fallbackEnv.elements.copyCsvBtn.textContent, 'Copied');
+    assert.match(fallbackEnv.elements.copyStatus.textContent, /copied/i);
+    assert.equal(fallbackEnv.timers.activeTimeouts.size, 1);
+  } finally {
+    fallbackHandle.destroy();
+  }
+  assert.equal(fallbackEnv.timers.activeTimeouts.size, 0);
+  assert.equal(fallbackEnv.elements.copyCsvBtn.textContent, 'Copy');
+});
+
+test('initSite toggles Table and Raw CSV sample views with aria-pressed and hidden', () => {
+  const env = createStubEnvironment();
+  const handle = initSite(env.doc, env.win);
+  try {
+    env.elements.viewCsvBtn.click();
+    assert.equal(env.elements.viewCsvBtn.getAttribute('aria-pressed'), 'true');
+    assert.equal(env.elements.viewTableBtn.getAttribute('aria-pressed'), 'false');
+    assert.equal(env.elements.sampleCsvPanel.hidden, false);
+    assert.equal(env.elements.sampleTablePanel.hidden, true);
+
+    env.elements.viewTableBtn.click();
+    assert.equal(env.elements.viewTableBtn.getAttribute('aria-pressed'), 'true');
+    assert.equal(env.elements.viewCsvBtn.getAttribute('aria-pressed'), 'false');
+    assert.equal(env.elements.sampleTablePanel.hidden, false);
+    assert.equal(env.elements.sampleCsvPanel.hidden, true);
+  } finally {
+    handle.destroy();
   }
 });

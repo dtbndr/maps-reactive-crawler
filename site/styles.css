@@ -321,8 +321,13 @@ li code {
   opacity: 0.16;
 }
 
+.crawl-cell[data-cell-active="true"] rect {
+  stroke-width: 2.5;
+}
+
 .crawl-cell rect {
   stroke-width: 1.5;
+  transition: stroke-width 160ms ease;
 }
 
 .crawl-cell--seed rect {
@@ -658,6 +663,12 @@ li code {
   color: var(--bg-surface);
 }
 
+.tab-btn:focus-visible,
+.view-btn:focus-visible {
+  outline: 2px solid var(--accent-teal);
+  outline-offset: -2px;
+}
+
 .copy-status {
   font-family: var(--font-mono);
   font-size: 0.8rem;
@@ -718,6 +729,20 @@ li code {
 
 .copy-btn:hover {
   border-color: var(--ink-primary);
+}
+
+.copy-btn[data-copied="true"] {
+  color: var(--accent-emerald);
+  background-color: var(--accent-emerald-tint);
+  border-color: var(--accent-emerald);
+}
+
+.sr-copy-buffer {
+  position: fixed;
+  left: -9999px;
+  top: 0;
+  opacity: 0;
+  pointer-events: none;
 }
 
 .code-block {
@@ -931,7 +956,8 @@ li code {
     scroll-behavior: auto;
   }
 
-  .crawl-cell {
+  .crawl-cell,
+  .crawl-cell rect {
     transition: none;
   }
 }
