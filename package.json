@@ -1,14 +1,25 @@
 {
   "name": "maps-reactive-crawler",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "description": "Operator-run bounded Google Maps reactive spatial crawler with local SQLite checkpoints",
   "license": "MIT",
   "repository": "git+https://github.com/dtbndr/maps-reactive-crawler.git",
-  "private": true,
+  "homepage": "https://github.com/dtbndr/maps-reactive-crawler#readme",
+  "bugs": {
+    "url": "https://github.com/dtbndr/maps-reactive-crawler/issues"
+  },
+  "keywords": [
+    "google-maps",
+    "crawler",
+    "spatial",
+    "mcp",
+    "cli",
+    "sqlite",
+    "bright-data"
+  ],
   "type": "module",
   "bin": {
-    "maps-reactive-crawler": "./dist/cli.js",
-    "maps-reactive-crawler-mcp": "./dist/mcp.js"
+    "maps-reactive-crawler": "./dist/cli.js"
   },
   "exports": {
     ".": {
@@ -24,13 +35,14 @@
     "SKILL.md"
   ],
   "engines": {
-    "node": ">=26 <27"
+    "node": ">=24"
   },
   "scripts": {
-    "build": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && tsc && node -e \"const fs = require('node:fs'); fs.chmodSync('dist/cli.js', 0o755); fs.chmodSync('dist/mcp.js', 0o755)\"",
+    "build": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && tsc && node -e \"const fs = require('node:fs'); fs.chmodSync('dist/cli.js', 0o755)\"",
     "typecheck": "tsc --noEmit",
     "test": "node --test test/*.test.mjs",
-    "check": "npm run typecheck && npm run build && npm test"
+    "check": "npm run typecheck && npm run build && npm test",
+    "prepublishOnly": "npm run check"
   },
   "devDependencies": {
     "@types/node": "^26.6.6",

@@ -108,14 +108,14 @@ test('package exports resolve the root and fence internal package-name imports',
   assert.match(deep.stderr, /ERR_PACKAGE_PATH_NOT_EXPORTED/);
 });
 
-test('npm pack includes required runtime modules and excludes tests and harness', () => {
+test('npm pack includes required runtime modules and docs and excludes tests and internal dirs', () => {
   const result = spawnSync('npm', ['pack', '--dry-run', '--json'], { encoding: 'utf8' });
   assert.equal(result.status, 0, result.stderr);
   const parsed = JSON.parse(result.stdout);
   const pack = Array.isArray(parsed) ? parsed[0] : parsed?.['maps-reactive-crawler'];
   assert.ok(pack && Array.isArray(pack.files), `Unexpected npm pack --json output: ${result.stdout}`);
   const paths = pack.files.map(file => file.path);
-  for (const runtimeModule of [
+  for (const requiredFile of [
     'dist/index.js',
     'dist/operator.js',
     'dist/durable-state.js',
@@ -124,6 +124,15 @@ test('npm pack includes required runtime modules and excludes tests and harness'
     'dist/cli.js',
     'dist/mcp.js',
     'dist/mcp-tools.js',
-  ]) assert.ok(paths.includes(runtimeModule), `Expected ${runtimeModule} in npm pack output`);
-  assert.equal(paths.some(path => path.startsWith('test/')), false);
+    'README.md',
+    'LICENSE',
+    'SKILL.md',
+  ]) assert.ok(paths.includes(requiredFile), `Expected ${requiredFile} in npm pack output`);
+  for (const excludedPrefix of ['test/', 'docs/', '.memory/', '.github/']) {
+    assert.equal(
+      paths.some(path => path.startsWith(excludedPrefix)),
+      false,
+      `Expected ${excludedPrefix} to be excluded from npm pack output`,
+    );
+  }
 });

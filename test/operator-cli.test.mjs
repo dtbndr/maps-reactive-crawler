@@ -85,28 +85,37 @@ test('cancel routes checkpoint and emits returned result', async () => {
   assert.deepEqual(JSON.parse(result.stdout), { command: 'cancel', checkpoint: 'local.db' });
 });
 
-test('package.json defines description, license, repository, and preserves private: true', () => {
+test('package.json defines public npm metadata and omits private', () => {
   const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
-  assert.equal(pkg.private, true);
   assert.deepEqual(
     {
+      private: pkg.private,
       hasDescription: typeof pkg.description === 'string' && pkg.description.trim().length > 0,
       license: pkg.license,
       repository: pkg.repository,
+      homepage: pkg.homepage,
+      bugsUrl: pkg.bugs?.url,
+      hasKeywords:
+        Array.isArray(pkg.keywords) &&
+        pkg.keywords.length > 0 &&
+        pkg.keywords.every(keyword => typeof keyword === 'string' && keyword.trim().length > 0),
     },
     {
+      private: undefined,
       hasDescription: true,
       license: 'MIT',
       repository: 'git+https://github.com/dtbndr/maps-reactive-crawler.git',
+      homepage: 'https://github.com/dtbndr/maps-reactive-crawler#readme',
+      bugsUrl: 'https://github.com/dtbndr/maps-reactive-crawler/issues',
+      hasKeywords: true,
     },
   );
 });
 
-test('package.json exposes maps-reactive-crawler and maps-reactive-crawler-mcp bins', () => {
+test('package.json exposes single maps-reactive-crawler bin', () => {
   const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
   assert.deepEqual(pkg.bin, {
     'maps-reactive-crawler': './dist/cli.js',
-    'maps-reactive-crawler-mcp': './dist/mcp.js',
   });
 });
 
@@ -120,19 +129,48 @@ test('package.json declares only the allowlisted runtime dependencies', () => {
   );
 });
 
-test('package.json sets version to 0.7.0 and preserves private: true', () => {
+test('package.json sets version to 0.8.0 and omits private', () => {
   const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
   assert.deepEqual(
     { version: pkg.version, private: pkg.private },
-    { version: '0.7.0', private: true },
+    { version: '0.8.0', private: undefined },
   );
 });
 
-test('package-lock.json synchronizes root and packages[""] version to 0.7.0', () => {
+test('package.json widens engines.node to >=24', () => {
+  const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
+  assert.equal(pkg.engines?.node, '>=24');
+});
+
+test('package.json sets prepublishOnly to npm run check and stops chmodding dist/mcp.js in build', () => {
+  const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
+  assert.deepEqual(
+    {
+      prepublishOnly: pkg.scripts?.prepublishOnly,
+      chmodsMcp: String(pkg.scripts?.build ?? '').includes('dist/mcp.js'),
+    },
+    {
+      prepublishOnly: 'npm run check',
+      chmodsMcp: false,
+    },
+  );
+});
+
+test('package-lock.json synchronizes root version, bin, and engines with package.json', () => {
   const lock = JSON.parse(readFileSync('package-lock.json', 'utf8'));
   assert.deepEqual(
-    { version: lock.version, rootPackageVersion: lock.packages?.['']?.version },
-    { version: '0.7.0', rootPackageVersion: '0.7.0' },
+    {
+      version: lock.version,
+      rootPackageVersion: lock.packages?.['']?.version,
+      rootPackageBin: lock.packages?.['']?.bin,
+      rootPackageEnginesNode: lock.packages?.['']?.engines?.node,
+    },
+    {
+      version: '0.8.0',
+      rootPackageVersion: '0.8.0',
+      rootPackageBin: { 'maps-reactive-crawler': 'dist/cli.js' },
+      rootPackageEnginesNode: '>=24',
+    },
   );
 });
 
