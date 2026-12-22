@@ -309,3 +309,77 @@ test('site/index.html provides required stable DOM hooks for Slice B and stays r
     );
   }
 });
+
+test('site/index.html sample CSV and table use canonical 5-state websiteStatus values and keep social_or_directory verifiedWebsite empty', () => {
+  const html = readFileSafe(INDEX_PATH);
+  assert.ok(html.length > 0, 'expected non-empty site/index.html');
+
+  const CANONICAL_WEBSITE_STATUSES = new Set([
+    'own_website',
+    'social_or_directory',
+    'broken_or_parked',
+    'no_website_found',
+    'unverified',
+  ]);
+
+  // Verify raw sample CSV block (#code-sample-csv)
+  const csvMatch = html.match(/<code\s+id="code-sample-csv">([\s\S]*?)<\/code>/i);
+  assert.ok(csvMatch, 'expected <code id="code-sample-csv"> block in site/index.html');
+  const csvLines = decodeBasicEntities(csvMatch[1]).trim().split(/\r?\n/);
+  assert.ok(csvLines.length >= 2, 'expected CSV header and at least one data row');
+  const headers = csvLines[0].split(',');
+  const statusIdx = headers.indexOf('websiteStatus');
+  const verifiedIdx = headers.indexOf('verifiedWebsite');
+  assert.notEqual(statusIdx, -1, 'expected websiteStatus column in sample CSV');
+  assert.notEqual(verifiedIdx, -1, 'expected verifiedWebsite column in sample CSV');
+
+  for (let i = 1; i < csvLines.length; i++) {
+    const cols = csvLines[i].split(',');
+    assert.equal(cols.length, headers.length, `expected ${headers.length} columns in CSV row ${i}`);
+    const status = cols[statusIdx];
+    const verifiedWebsite = cols[verifiedIdx];
+    assert.equal(
+      CANONICAL_WEBSITE_STATUSES.has(status),
+      true,
+      `sample CSV row ${i} has non-canonical websiteStatus "${status}"`,
+    );
+    if (status === 'social_or_directory') {
+      assert.equal(
+        verifiedWebsite,
+        '',
+        `sample CSV row ${i} with websiteStatus "social_or_directory" must have empty verifiedWebsite, got "${verifiedWebsite}"`,
+      );
+    }
+  }
+
+  // Verify sample HTML table (.sample-table tbody)
+  const tbodyMatch = html.match(/<table\s+class="sample-table">[\s\S]*?<tbody>([\s\S]*?)<\/tbody>/i);
+  assert.ok(tbodyMatch, 'expected <table class="sample-table"><tbody> in site/index.html');
+  const rowMatches = [...tbodyMatch[1].matchAll(/<tr>([\s\S]*?)<\/tr>/gi)];
+  assert.equal(
+    rowMatches.length,
+    csvLines.length - 1,
+    'expected sample HTML table row count to match sample CSV data row count',
+  );
+
+  for (let i = 0; i < rowMatches.length; i++) {
+    const cells = [...rowMatches[i][1].matchAll(/<td\b[^>]*>([\s\S]*?)<\/td>/gi)].map(m =>
+      decodeBasicEntities(m[1].replace(/<[^>]+>/g, '')).trim(),
+    );
+    assert.equal(cells.length, headers.length, `expected ${headers.length} cells in table row ${i + 1}`);
+    const status = cells[statusIdx];
+    const verifiedWebsite = cells[verifiedIdx];
+    assert.equal(
+      CANONICAL_WEBSITE_STATUSES.has(status),
+      true,
+      `sample table row ${i + 1} has non-canonical websiteStatus "${status}"`,
+    );
+    if (status === 'social_or_directory') {
+      assert.equal(
+        verifiedWebsite,
+        '—',
+        `sample table row ${i + 1} with websiteStatus "social_or_directory" must display "—" in verifiedWebsite, got "${verifiedWebsite}"`,
+      );
+    }
+  }
+});
