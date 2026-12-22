@@ -1,6 +1,8 @@
 # Maps Reactive Crawler
 
-A local, MIT-licensed Google Maps spatial crawler (`v0.7.0`) for discovering businesses inside a city polygon, radius, or bounding box via Bright Data, verifying their websites and harvesting contact/tech signals at `$0` extra API cost, and exporting clean CSV/JSONL/JSON datasets. Ships as a local `stdio` MCP server, CLI, and Agent Skill backed by SQLite checkpoints.
+A local, MIT-licensed Google Maps spatial crawler (`v0.8.0`) for discovering businesses inside a city polygon, radius, or bounding box via Bright Data, verifying their websites and harvesting contact/tech signals at `$0` extra API cost, and exporting clean CSV/JSONL/JSON datasets. Ships on npm as a single `npx`-ready CLI and local `stdio` MCP server (`maps-reactive-crawler`) plus an Agent Skill backed by SQLite checkpoints.
+
+Requires **Node `>=24`** (tested on Node 24 LTS and Node 26; uses Node's built-in `node:sqlite`).
 
 ## Features
 
@@ -8,31 +10,18 @@ A local, MIT-licensed Google Maps spatial crawler (`v0.7.0`) for discovering bus
 - **Cost previews & durable SQLite checkpoints:** Preview estimated max cost and grid size before spending; enforce hard `cells`, `submissions`, and `activeTime` caps; pause and `resume` cleanly across restarts.
 - **Free local website verification & signal harvesting:** Verify discovered websites directly from your machine (`enrich --verify-http`) and harvest homepage + top same-origin subpages (`harvest` — emails, phones, socials, JSON-LD, tech fingerprints, and on-demand clean page text), with optional Bright Data SERP fallback (`--web-search`).
 - **Ready-to-use exports:** Project results to `csv`, `jsonl`, or `json` with `--inside-only` boundary filtering and `--dedupe` grouping.
-- **AI-native interfaces:** 14-tool local `stdio` MCP server plus a repo-root Agent Skill ([SKILL.md](SKILL.md)).
-
-## Installation
-
-Requires [mise](https://mise.jdx.dev/) (pins Node 26 via `mise.toml`):
-
-```sh
-mise trust
-mise install
-mise exec -- npm ci
-mise exec -- npm run check
-```
-
-Run commands via `mise exec -- node dist/cli.js <command>` (or run `mise exec -- npm link` to expose `maps-reactive-crawler` and `maps-reactive-crawler-mcp` locally).
+- **AI-native interfaces:** 14-tool local `stdio` MCP server (`npx -y maps-reactive-crawler mcp`) plus a repo-root Agent Skill ([SKILL.md](SKILL.md)).
 
 ## Quick start: MCP server
 
-Add the local `stdio` server (`dist/mcp.js`) to your MCP client configuration and supply `BRIGHT_DATA_API_KEY` via `env` (`BRIGHT_DATA_SERP_ZONE` is optional and only needed if you opt into paid Bright Data SERP search). If your GUI client uses a minimal `PATH`, set `"command"` to the output of `mise which node`.
+Add the local `stdio` MCP server to your MCP client configuration and supply `BRIGHT_DATA_API_KEY` via `env` (`BRIGHT_DATA_SERP_ZONE` is optional and only needed if you opt into paid Bright Data SERP search).
 
 ```json
 {
   "mcpServers": {
     "maps-reactive-crawler": {
-      "command": "node",
-      "args": ["/absolute/path/to/maps-reactive-crawler/dist/mcp.js"],
+      "command": "npx",
+      "args": ["-y", "maps-reactive-crawler", "mcp"],
       "env": {
         "BRIGHT_DATA_API_KEY": "${BRIGHT_DATA_API_KEY}",
         "BRIGHT_DATA_SERP_ZONE": "${BRIGHT_DATA_SERP_ZONE}"
@@ -41,6 +30,8 @@ Add the local `stdio` server (`dist/mcp.js`) to your MCP client configuration an
   }
 }
 ```
+
+If your GUI MCP client launches with a minimal `PATH` and cannot find `npx` or Node `>=24`, set `"command"` to the absolute path of `npx` (for example, the output of `which npx` or `mise which npx`).
 
 **Typical workflow:** `lookup_location` → `preview_start` → `start_crawl` (and `resume_crawl` if needed) → `enrich_places` (`verifyHttp: true`) → host web search via `list_website_candidates` + `record_website_evidence` → `harvest_websites` → `get_website_pages` / `export_results`.
 
@@ -65,11 +56,11 @@ Add the local `stdio` server (`dist/mcp.js`) to your MCP client configuration an
 
 ## Quick start: CLI
 
-Export `BRIGHT_DATA_API_KEY` in your shell before running paid commands.
+Export `BRIGHT_DATA_API_KEY` in your shell before running paid commands (`npx -y maps-reactive-crawler --help` lists all commands).
 
 ```sh
 # 1. Preview a city-polygon crawl (read-only; resolves York's boundary via Nominatim)
-mise exec -- node dist/cli.js start \
+npx -y maps-reactive-crawler start \
   --provider bright-data --account acct --dataset gd_m8ebnr0q2qlklc02fz \
   --keyword 'coffee' --country GB --zoom 14 --limit-per-input 20 \
   --checkpoint ./crawl.db \
@@ -81,7 +72,7 @@ mise exec -- node dist/cli.js start \
   --preview
 
 # 2. Execute after reviewing the preview (swap --preview for --confirm --wait)
-mise exec -- node dist/cli.js start \
+npx -y maps-reactive-crawler start \
   --provider bright-data --account acct --dataset gd_m8ebnr0q2qlklc02fz \
   --keyword 'coffee' --country GB --zoom 14 --limit-per-input 20 \
   --checkpoint ./crawl.db \
@@ -93,24 +84,51 @@ mise exec -- node dist/cli.js start \
   --confirm --wait
 
 # 3. Verify discovered websites locally ($0 API spend)
-mise exec -- node dist/cli.js enrich \
+npx -y maps-reactive-crawler enrich \
   --checkpoint ./crawl.db --verify-http --inside-only
 
 # 4. Harvest contact & tech signals from verified websites ($0 API spend)
-mise exec -- node dist/cli.js harvest \
+npx -y maps-reactive-crawler harvest \
   --checkpoint ./crawl.db --inside-only --max-places 10
 
 # 5. Export clean, deduplicated CSV (summary JSON is written to stderr)
-mise exec -- node dist/cli.js export \
+npx -y maps-reactive-crawler export \
   --checkpoint ./crawl.db --inside-only --dedupe --format csv \
   > ./places.csv 2> ./export-summary.json
 ```
 
+**Nominatim usage policy (`--location-endpoint`):** Point `--location-endpoint` at your own authorized/self-hosted Nominatim instance, or at public Nominatim (`https://nominatim.openstreetmap.org/search`) for low-volume lookups under OpenStreetMap's 1 req/s usage policy (no heavy bulk geocoding). Always pass `--location-user-agent` with an identifying app name and contact per OSM policy, and pass `--location-cache` to reuse cached results.
+
 **Common CLI variations:**
 - **Explicit area:** Replace `--location*` with `--lat LAT --lon LON` and one of `--radius-m N`, `--bbox S,N,W,E`, `--polygon-file PATH`, or `--polygon-json JSON` (or pass `--no-boundary` with `--location`).
-- **Resume / inspect / cancel:** Run `resume --checkpoint ./crawl.db --provider bright-data --account acct --dataset gd_m8ebnr0q2qlklc02fz --cells 10 --submissions 10 --confirm --wait`, `status --checkpoint ./crawl.db`, or `cancel --checkpoint ./crawl.db`.
+- **Resume / inspect / cancel:** Run `npx -y maps-reactive-crawler resume --checkpoint ./crawl.db --provider bright-data --account acct --dataset gd_m8ebnr0q2qlklc02fz --cells 10 --submissions 10 --confirm --wait`, `status --checkpoint ./crawl.db`, or `cancel --checkpoint ./crawl.db`.
 - **Optional paid SERP fallback:** Add `--web-search --preview` (then `--confirm`, with `BRIGHT_DATA_SERP_ZONE` or `--serp-zone`) to `enrich` to search for missing websites.
 - **Coding agents:** Point CLI-capable AI agents at [SKILL.md](SKILL.md) for the complete command workflow.
+
+### Sample CSV output (synthetic)
+
+`export --inside-only --dedupe --format csv` emits 38 columns covering discovery metadata, website verification, harvest signals, and dedupe provenance. Below is a readable 10-column subset with verbatim header names and synthetic values:
+
+```csv
+providerPlaceId,name,category,rating,reviewsCount,websiteStatus,verifiedWebsite,harvestStatus,harvestedEmails,harvestedTechSignals
+place:synthetic-001,Example Roasters,Coffee shop,4.8,142,own_website,https://example-roasters.example,ok,hello@example-roasters.example,shopify;cloudflare
+place:synthetic-002,Example Bakehouse,Bakery,4.6,89,no_website_found,,,,
+```
+
+## Developing from source
+
+Requires Node `>=24` (Node 24 LTS or Node 26) or [mise](https://mise.jdx.dev/) (pins Node 26 via `mise.toml`):
+
+```sh
+git clone https://github.com/dtbndr/maps-reactive-crawler.git
+cd maps-reactive-crawler
+mise trust
+mise install
+mise exec -- npm ci
+mise exec -- npm run check
+```
+
+Run from a local build via `mise exec -- node dist/cli.js <command>` (or `mise exec -- node dist/cli.js mcp` for the local `stdio` MCP server).
 
 ## Good to know & license
 

@@ -188,12 +188,15 @@ test('SKILL.md contains zero secrets, credentials, emails, or home paths', () =>
 
 test('SKILL.md uses positive-only valid CLI invocations and omits forbidden strings', () => {
   const raw = readSkillSafe();
+  assert.ok(
+    raw.includes('npx -y maps-reactive-crawler'),
+    'expected npx -y maps-reactive-crawler invocation',
+  );
   assert.ok(raw.includes('dist/cli.js'), 'expected local dist/cli.js invocation');
-  for (const cmd of ['location', 'start', 'resume', 'status', 'cancel', 'export', 'enrich']) {
+  for (const cmd of ['location', 'start', 'resume', 'status', 'cancel', 'export', 'enrich', 'mcp']) {
     assert.match(raw, new RegExp(`\\b${cmd}\\b`), `expected real CLI subcommand "${cmd}"`);
   }
   for (const forbidden of [
-    'npx maps-reactive-crawler',
     '--evidence',
     '--format v1',
     '--format v2',

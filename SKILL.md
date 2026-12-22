@@ -7,13 +7,13 @@ description: Use when running, previewing, resuming, enriching, harvesting, insp
 
 ## Invocation
 
-Run via `mise exec -- node dist/cli.js <cmd>`, `./dist/cli.js <cmd>`, or `maps-reactive-crawler <cmd>` (`npm link`).
+Run via `npx -y maps-reactive-crawler <cmd>` (MCP server: `npx -y maps-reactive-crawler mcp`; from source: `mise exec -- node dist/cli.js <cmd>`).
 
 ## Safe Workflow
 
 1. **Resolve seed & boundary (optional):** Run `location`, pass `--lat`/`--lon`, or `--location TEXT` on CLI `start` (provider or `--fixture`):
    ```sh
-   mise exec -- node dist/cli.js location --text "York" --country GB --endpoint URL --cache ./location-cache --user-agent "app/1.0" --json
+   npx -y maps-reactive-crawler location --text "York" --country GB --endpoint URL --cache ./location-cache --user-agent "app/1.0" --json
    ```
    Fetches Nominatim polygon boundaries by default (`--no-boundary` disables; `--polygon-threshold` tunes simplification in `(0, 1]`). Use `--select N` or `--fixture PATH` offline; preserve `attribution`.
    - **Direct `start --location`:** Replaces `--lat`/`--lon` (`--location-fixture` or `--location-endpoint`/`--location-cache`/`--location-user-agent`, `--location-select N`). Defaults to the candidate polygon when no area flag is given; non-TTY ambiguity fails closed; TTY selects before preview + `READY`. `resolvedLocation` is display-only.
@@ -21,7 +21,7 @@ Run via `mise exec -- node dist/cli.js <cmd>`, `./dist/cli.js <cmd>`, or `maps-r
 
 2. **Preview (read-only; zero `BRIGHT_DATA_API_KEY`/`BRIGHT_DATA_SERP_ZONE`, spend, or writes):**
    ```sh
-   mise exec -- node dist/cli.js start --provider bright-data --account NAME --dataset gd_m8ebnr0q2qlklc02fz --keyword "coffee" --country GB --zoom 14 --limit-per-input 20 --checkpoint ./crawl.db --lat 53.9591 --lon -1.0815 --spacing-m 500 --radius-m 1000 --cells 3 --submissions 3 --active-ms 60000 --preview
+   npx -y maps-reactive-crawler start --provider bright-data --account NAME --dataset gd_m8ebnr0q2qlklc02fz --keyword "coffee" --country GB --zoom 14 --limit-per-input 20 --checkpoint ./crawl.db --lat 53.9591 --lon -1.0815 --spacing-m 500 --radius-m 1000 --cells 3 --submissions 3 --active-ms 60000 --preview
    ```
    Area takes one of `--radius-m`, `--bbox S,N,W,E`, `--polygon-file PATH`, or `--polygon-json JSON` (`--zoom` `0..21`, `--limit-per-input` `1..200`). Emits `kind: "preview"`, `estimate` (`$1.50/1,000` indicative), `authorization: "not-authorized"`, `wait` (`pollIntervalMs`, `maxWaitMs`), `areaSummary` (`estimatedGridCells`), `resolvedLocation`, `resume`/`gapWarning`.
 
@@ -39,7 +39,7 @@ Run via `mise exec -- node dist/cli.js <cmd>`, `./dist/cli.js <cmd>`, or `maps-r
 5. **Inspect, cancel, export (offline):**
    - `status` | `cancel` | `export --checkpoint ./crawl.db [--inside-only] [--dedupe] [--format json|jsonl|csv]` (`jsonl`/`csv`: records on `stdout`, `export_summary` JSON on `stderr`):
      ```sh
-     mise exec -- node dist/cli.js export --checkpoint ./crawl.db --inside-only --dedupe --format csv > ./places.csv 2> ./export-summary.json
+     npx -y maps-reactive-crawler export --checkpoint ./crawl.db --inside-only --dedupe --format csv > ./places.csv 2> ./export-summary.json
      ```
      Check `export_summary`: `projection.counts`, `verifiedIdentity: false`, `hasPartialOrUnresolvedGaps`, `status.enrichment`, `status.harvest`.
 
