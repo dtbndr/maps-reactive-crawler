@@ -478,7 +478,7 @@ test('graceful EOF drain waits for in-flight async tool call to settle and flush
   assert.equal(responses[1].result?.content?.[0]?.text, 'drained-ok');
 });
 
-test('end-to-end offline subprocess test spawning node dist/mcp.js over real stdio pipes', async () => {
+test('end-to-end offline subprocess test spawning node dist/cli.js mcp over real stdio pipes', async () => {
   await withTempDirAsync(async dir => {
     const fixturePath = createLocationFixture(dir);
     const checkpointPath = createProviderCheckpoint(dir, [
@@ -493,7 +493,7 @@ test('end-to-end offline subprocess test spawning node dist/mcp.js over real std
     delete childEnv.BRIGHT_DATA_API_KEY;
     delete childEnv.BRIGHT_DATA_SERP_ZONE;
 
-    const child = spawn(process.execPath, ['dist/mcp.js'], {
+    const child = spawn(process.execPath, ['dist/cli.js', 'mcp'], {
       stdio: ['pipe', 'pipe', 'pipe'],
       env: childEnv,
     });

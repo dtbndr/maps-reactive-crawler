@@ -42,6 +42,36 @@ import {
   type SerpSearchClient,
 } from './serp-search.js';
 import { cancelCheckpoint, exportResults, projectOperatorStatus, resume, start, status, validateOperatorConfig, type ExportFormat, type FormattedExport, type OperatorResumeOptions, type OperatorStartOptions } from './operator.js';
+import type { McpServerHandle, McpServerOptions } from './mcp.js';
+
+const CLI_VERSION: string = (() => {
+  const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version?: unknown };
+  return typeof pkg.version === 'string' && pkg.version.length > 0 ? pkg.version : '0.0.0';
+})();
+
+const CLI_USAGE = `maps-reactive-crawler ${CLI_VERSION}
+
+Usage:
+  maps-reactive-crawler <command> [options]
+  maps-reactive-crawler --help | -h
+  maps-reactive-crawler --version | -v
+
+Commands:
+  location   Resolve a place name to coordinates and optional polygon boundary
+  start      Start a bounded Google Maps spatial crawl (fixture or --provider bright-data)
+  resume     Resume an existing SQLite checkpoint with explicit limits
+  status     Inspect a local SQLite checkpoint
+  cancel     Cancel an open checkpoint
+  export     Export results as json, jsonl, or csv
+  enrich     Verify websites locally (--verify-http) or via SERP (--web-search)
+  harvest    Fetch and extract signals from verified websites locally
+  mcp        Run the local stdio MCP server
+
+Safety & Environment:
+  --preview              Read-only estimate for paid provider operations (no spend)
+  --confirm              Non-interactive approval for paid provider operations
+  BRIGHT_DATA_API_KEY    Required only for live --provider bright-data or --web-search runs
+`;
 
 // The documented synchronous scrape acknowledgement can take one minute.
 // Allow a 15-second buffer; the handoff still enforces remaining active time.
@@ -87,6 +117,7 @@ export type CliLibrary = {
   enrichCheckpoint?: (options: EnrichCheckpointOptions) => Promise<EnrichCheckpointResult>;
   harvestCheckpoint?: typeof harvestCheckpoint;
   createSerpClient?: (options: BrightDataSerpClientOptions) => SerpSearchClient;
+  createMcpServer?: (options?: McpServerOptions) => McpServerHandle;
   terminalPrompt?: (preview: string) => Promise<boolean>;
 };
 
@@ -346,7 +377,7 @@ function strictNumber(value: string, flag: string): number {
 
 function parseArgs(args: string[], options: { providerMode?: boolean } = {}): ParsedCommand {
   const [command, ...tokens] = args;
-  if (command !== 'start' && command !== 'resume' && command !== 'cancel' && command !== 'status' && command !== 'export' && command !== 'enrich' && command !== 'harvest') throw new Error('Expected command: start, resume, cancel, status, export, enrich, or harvest');
+  if (command !== 'start' && command !== 'resume' && command !== 'cancel' && command !== 'status' && command !== 'export' && command !== 'enrich' && command !== 'harvest') throw new Error('Expected command: location, start, resume, cancel, status, export, enrich, harvest, or mcp');
   const allowed = command === 'start'
     ? startOptions
     : command === 'resume'
@@ -754,6 +785,28 @@ function isFormattedExport(value: unknown): value is FormattedExport {
 
 export async function runCli(args: string[], library: CliLibrary, io: CliIo, location?: { resolver: LocationResolver; select: LocationSelection }): Promise<number> {
   try {
+    if (args[0] === 'mcp') {
+      if (args.length > 1) {
+        throw new Error('mcp does not accept additional arguments');
+      }
+      const createMcpServer = library.createMcpServer ?? (await import('./mcp.js')).createMcpServer;
+      await createMcpServer({ input: process.stdin, output: process.stdout }).done;
+      return 0;
+    }
+    if (args[0] === '--version' || args[0] === '-v') {
+      if (args.length > 1) {
+        throw new Error('--version does not accept additional arguments');
+      }
+      io.stdout(`${CLI_VERSION}\n`);
+      return 0;
+    }
+    if (args[0] === '--help' || args[0] === '-h') {
+      if (args.length > 1) {
+        throw new Error('--help does not accept additional arguments');
+      }
+      io.stdout(CLI_USAGE);
+      return 0;
+    }
     if (args[0] === 'location') {
       const injected = location !== undefined;
       const values = new Map<string, string>();

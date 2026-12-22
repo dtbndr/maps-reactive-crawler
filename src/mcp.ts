@@ -1,6 +1,4 @@
-#!/usr/bin/env node
-import { readFileSync, realpathSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { readFileSync } from 'node:fs';
 import {
   callMcpTool,
   listMcpTools,
@@ -196,20 +194,4 @@ export function createMcpServer(options: McpServerOptions = {}): McpServerHandle
   });
 
   return { done };
-}
-
-function isDirectExecution(): boolean {
-  if (!process.argv[1]) return false;
-  try {
-    return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1]);
-  } catch {
-    return false;
-  }
-}
-
-if (isDirectExecution()) {
-  const server = createMcpServer({ input: process.stdin, output: process.stdout });
-  void server.done.then(() => {
-    process.exitCode = 0;
-  });
 }

@@ -162,21 +162,13 @@ test('built dist/cli.js has executable mode 0o755', () => {
   assert.equal(mode, 0o755);
 });
 
-test('built dist/mcp.js starts with #!/usr/bin/env node shebang', () => {
-  const firstLine = readFileSync('dist/mcp.js', 'utf8').split('\n', 1)[0];
-  assert.equal(firstLine, '#!/usr/bin/env node');
-});
-
-test('built dist/mcp.js has executable mode 0o755', () => {
-  const mode = statSync('dist/mcp.js').mode & 0o777;
-  assert.equal(mode, 0o755);
-});
-
 test('bare node dist/cli.js invocation exits 1 with missing-command diagnostic', () => {
   const result = spawnSync(process.execPath, ['dist/cli.js'], { encoding: 'utf8', timeout: 15000 });
   assert.equal(result.status, 1);
   assert.equal(result.stdout, '');
   assert.match(result.stderr, /Expected command:/);
+  assert.match(result.stderr, /\blocation\b/);
+  assert.match(result.stderr, /\bmcp\b/);
 });
 
 function runSymlinkedCli(prefix, invokeWithNode) {
@@ -213,15 +205,15 @@ test('executing a symlink to dist/cli.js directly via bin shebang exits 0 on syn
   runSymlinkedCli('cli-symlink-bin-', false);
 });
 
-function runSymlinkedMcp(prefix, invokeWithNode) {
+function runSymlinkedCliMcp(prefix, invokeWithNode) {
   const dir = mkdtempSync(join(tmpdir(), prefix));
   try {
-    const symlinkPath = join(dir, 'maps-reactive-crawler-mcp');
-    symlinkSync(resolve('dist/mcp.js'), symlinkPath);
+    const symlinkPath = join(dir, 'maps-reactive-crawler');
+    symlinkSync(resolve('dist/cli.js'), symlinkPath);
     const input = `${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' })}\n`;
     const result = invokeWithNode
-      ? spawnSync(process.execPath, [symlinkPath], { encoding: 'utf8', input, timeout: 15000 })
-      : spawnSync(symlinkPath, [], { encoding: 'utf8', input, timeout: 15000 });
+      ? spawnSync(process.execPath, [symlinkPath, 'mcp'], { encoding: 'utf8', input, timeout: 15000 })
+      : spawnSync(symlinkPath, ['mcp'], { encoding: 'utf8', input, timeout: 15000 });
     assert.equal(result.status, 0, result.error?.message ?? result.stderr);
     assert.equal(result.stderr, '');
     assert.deepEqual(JSON.parse(result.stdout.trim()), { jsonrpc: '2.0', id: 1, result: {} });
@@ -230,12 +222,137 @@ function runSymlinkedMcp(prefix, invokeWithNode) {
   }
 }
 
-test('invoking dist/mcp.js via node through a symlink executes the MCP entrypoint', () => {
-  runSymlinkedMcp('mcp-symlink-node-', true);
+test('invoking dist/cli.js mcp via node through a symlink answers ping with exit 0', () => {
+  runSymlinkedCliMcp('cli-mcp-symlink-node-', true);
 });
 
-test('executing a symlink to dist/mcp.js directly via bin shebang answers ping with exit 0', () => {
-  runSymlinkedMcp('mcp-symlink-bin-', false);
+test('executing a symlink to dist/cli.js mcp directly via bin shebang answers ping with exit 0', () => {
+  runSymlinkedCliMcp('cli-mcp-symlink-bin-', false);
+});
+
+test('executing a symlink to dist/cli.js --version directly prints package.json version with exit 0', () => {
+  const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
+  const dir = mkdtempSync(join(tmpdir(), 'cli-version-symlink-'));
+  try {
+    const symlinkPath = join(dir, 'maps-reactive-crawler');
+    symlinkSync(resolve('dist/cli.js'), symlinkPath);
+    const result = spawnSync(symlinkPath, ['--version'], { encoding: 'utf8', timeout: 15000 });
+    assert.equal(result.status, 0, result.error?.message ?? result.stderr);
+    assert.equal(result.stderr, '');
+    assert.equal(result.stdout, `${pkg.version}\n`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('mcp subcommand invokes injected createMcpServer and exits 0 with zero extra stdout or stderr', async () => {
+  let receivedOptions;
+  let awaited = false;
+  const result = await invoke(
+    ['mcp'],
+    stubLibrary({
+      createMcpServer: options => {
+        receivedOptions = options;
+        return {
+          done: Promise.resolve().then(() => {
+            awaited = true;
+          }),
+        };
+      },
+    }),
+  );
+  assert.equal(result.code, 0);
+  assert.equal(result.stdout, '');
+  assert.equal(result.stderr, '');
+  assert.equal(awaited, true);
+  assert.equal(receivedOptions?.input, process.stdin);
+  assert.equal(receivedOptions?.output, process.stdout);
+});
+
+test('mcp subcommand fails closed on extra arguments including --provider without starting server', async () => {
+  let called = false;
+  const library = stubLibrary({
+    createMcpServer: () => {
+      called = true;
+      return { done: Promise.resolve() };
+    },
+  });
+  for (const args of [
+    ['mcp', '--extra'],
+    ['mcp', 'unexpected'],
+    ['mcp', '--provider', 'bright-data'],
+  ]) {
+    const result = await invoke(args, library);
+    assert.equal(result.code, 1, args.join(' '));
+    assert.equal(result.stdout, '', args.join(' '));
+    assert.match(result.stderr, /mcp does not accept additional arguments/, args.join(' '));
+  }
+  assert.equal(called, false);
+});
+
+test('--version and -v print package.json version to stdout with exit 0', async () => {
+  const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
+  for (const flag of ['--version', '-v']) {
+    const result = await invoke([flag]);
+    assert.equal(result.code, 0, flag);
+    assert.equal(result.stdout, `${pkg.version}\n`, flag);
+    assert.equal(result.stderr, '', flag);
+  }
+});
+
+test('--version and -v fail closed on extra arguments including --provider', async () => {
+  for (const args of [
+    ['--version', '--extra'],
+    ['-v', 'extra'],
+    ['--version', '--provider', 'bright-data'],
+    ['-v', '--provider', 'bright-data'],
+  ]) {
+    const result = await invoke(args);
+    assert.equal(result.code, 1, args.join(' '));
+    assert.equal(result.stdout, '', args.join(' '));
+    assert.match(result.stderr, /--version does not accept additional arguments/, args.join(' '));
+  }
+});
+
+test('--help and -h print concise usage text listing commands, flags, and env vars with exit 0', async () => {
+  const requiredTokens = [
+    'location',
+    'start',
+    'resume',
+    'status',
+    'cancel',
+    'export',
+    'enrich',
+    'harvest',
+    'mcp',
+    '--help',
+    '--version',
+    '--preview',
+    '--confirm',
+    'BRIGHT_DATA_API_KEY',
+  ];
+  for (const flag of ['--help', '-h']) {
+    const result = await invoke([flag]);
+    assert.equal(result.code, 0, flag);
+    assert.equal(result.stderr, '', flag);
+    for (const token of requiredTokens) {
+      assert.ok(result.stdout.includes(token), `${flag} usage must include ${token}`);
+    }
+  }
+});
+
+test('--help and -h fail closed on extra arguments including --provider', async () => {
+  for (const args of [
+    ['--help', '--extra'],
+    ['-h', 'extra'],
+    ['--help', '--provider', 'bright-data'],
+    ['-h', '--provider', 'bright-data'],
+  ]) {
+    const result = await invoke(args);
+    assert.equal(result.code, 1, args.join(' '));
+    assert.equal(result.stdout, '', args.join(' '));
+    assert.match(result.stderr, /--help does not accept additional arguments/, args.join(' '));
+  }
 });
 
 test('export with omitted format routes default options and writes JSON to stdout with empty stderr', async () => {
