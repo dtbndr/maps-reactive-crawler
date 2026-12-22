@@ -3,7 +3,10 @@
   "version": "0.8.0",
   "description": "Operator-run bounded Google Maps reactive spatial crawler with local SQLite checkpoints",
   "license": "MIT",
-  "repository": "git+https://github.com/dtbndr/maps-reactive-crawler.git",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/dtbndr/maps-reactive-crawler.git"
+  },
   "homepage": "https://github.com/dtbndr/maps-reactive-crawler#readme",
   "bugs": {
     "url": "https://github.com/dtbndr/maps-reactive-crawler/issues"
@@ -19,7 +22,7 @@
   ],
   "type": "module",
   "bin": {
-    "maps-reactive-crawler": "./dist/cli.js"
+    "maps-reactive-crawler": "dist/cli.js"
   },
   "exports": {
     ".": {

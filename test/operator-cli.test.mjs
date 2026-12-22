@@ -104,7 +104,10 @@ test('package.json defines public npm metadata and omits private', () => {
       private: undefined,
       hasDescription: true,
       license: 'MIT',
-      repository: 'git+https://github.com/dtbndr/maps-reactive-crawler.git',
+      repository: {
+        type: 'git',
+        url: 'git+https://github.com/dtbndr/maps-reactive-crawler.git',
+      },
       homepage: 'https://github.com/dtbndr/maps-reactive-crawler#readme',
       bugsUrl: 'https://github.com/dtbndr/maps-reactive-crawler/issues',
       hasKeywords: true,
@@ -115,7 +118,7 @@ test('package.json defines public npm metadata and omits private', () => {
 test('package.json exposes single maps-reactive-crawler bin', () => {
   const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
   assert.deepEqual(pkg.bin, {
-    'maps-reactive-crawler': './dist/cli.js',
+    'maps-reactive-crawler': 'dist/cli.js',
   });
 });
 
