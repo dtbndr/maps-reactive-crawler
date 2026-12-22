@@ -1,5 +1,9 @@
 # Maps Reactive Crawler
 
+[![npm version](https://img.shields.io/npm/v/maps-reactive-crawler)](https://www.npmjs.com/package/maps-reactive-crawler)
+[![CI](https://github.com/dtbndr/maps-reactive-crawler/actions/workflows/ci.yml/badge.svg)](https://github.com/dtbndr/maps-reactive-crawler/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/dtbndr/maps-reactive-crawler/blob/main/LICENSE)
+
 A local, MIT-licensed Google Maps spatial crawler (`v0.8.0`) for discovering businesses inside a city polygon, radius, or bounding box via Bright Data, verifying their websites and harvesting contact/tech signals at `$0` extra API cost, and exporting clean CSV/JSONL/JSON datasets. Ships on npm as a single `npx`-ready CLI and local `stdio` MCP server (`maps-reactive-crawler`) plus an Agent Skill backed by SQLite checkpoints.
 
 Requires **Node `>=24`** (tested on Node 24 LTS and Node 26; uses Node's built-in `node:sqlite`).
