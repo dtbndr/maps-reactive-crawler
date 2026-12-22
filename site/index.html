@@ -1,0 +1,499 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>maps-reactive-crawler — Polygon-bounded Google Maps spatial crawler</title>
+  <meta name="description" content="Local, MIT-licensed Google Maps reactive spatial crawler with polygon boundaries, SQLite checkpoints, $0 local website verification and signal harvesting, and a 14-tool stdio MCP server.">
+  <link rel="icon" type="image/svg+xml" href="./favicon.svg">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <div class="brand">
+        <a class="brand-name" href="#main">maps-reactive-crawler</a>
+        <span class="version-badge">v0.8.0</span>
+      </div>
+      <nav class="site-nav" aria-label="Primary">
+        <a href="#quickstart">Quickstart</a>
+        <a href="https://www.npmjs.com/package/maps-reactive-crawler" rel="noopener noreferrer">npm</a>
+        <a href="https://github.com/dtbndr/maps-reactive-crawler" rel="noopener noreferrer">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="hero">
+      <div class="container hero-grid">
+        <div class="hero-copy">
+          <h1>Reactive Google Maps discovery bounded by real city polygons.</h1>
+          <p class="hero-lead">
+            Start from a city name or coordinate, expand grid cells only where businesses appear, and stay inside previewed spend caps with durable SQLite checkpoints. Then verify websites and harvest contact and tech signals locally at <strong>$0 extra API cost</strong>.
+          </p>
+          <ul class="meta-strip" aria-label="Runtime and packaging details">
+            <li>Node &gt;=24</li>
+            <li>MIT</li>
+            <li>SQLite</li>
+            <li>14 MCP tools</li>
+            <li>npx CLI &amp; stdio MCP</li>
+          </ul>
+          <div class="hero-actions">
+            <a class="btn btn-primary" href="#quickstart">Quickstart</a>
+            <a class="btn btn-secondary" href="https://github.com/dtbndr/maps-reactive-crawler" rel="noopener noreferrer">View on GitHub</a>
+          </div>
+        </div>
+
+        <figure class="survey-sheet" aria-labelledby="crawl-diagram-title">
+          <div class="survey-header">
+            <figcaption id="crawl-diagram-title" class="survey-title">Synthetic polygon survey · York-inspired boundary</figcaption>
+            <span class="survey-meta">1 km grid · reactive BFS</span>
+          </div>
+
+          <div class="survey-canvas">
+            <svg
+              data-crawl-svg
+              class="crawl-svg"
+              viewBox="0 0 480 340"
+              role="img"
+              aria-label="Stylized York-inspired administrative polygon with reactive grid cells showing seed, populated inside cells, empty leaf cells, and outside-polygon clipped cells"
+            >
+              <!-- Subtle survey grid hairlines -->
+              <g class="svg-grid" aria-hidden="true">
+                <line x1="60" y1="20" x2="60" y2="310"/>
+                <line x1="120" y1="20" x2="120" y2="310"/>
+                <line x1="180" y1="20" x2="180" y2="310"/>
+                <line x1="240" y1="20" x2="240" y2="310"/>
+                <line x1="300" y1="20" x2="300" y2="310"/>
+                <line x1="360" y1="20" x2="360" y2="310"/>
+                <line x1="420" y1="20" x2="420" y2="310"/>
+                <line x1="30" y1="55" x2="450" y2="55"/>
+                <line x1="30" y1="115" x2="450" y2="115"/>
+                <line x1="30" y1="175" x2="450" y2="175"/>
+                <line x1="30" y1="235" x2="450" y2="235"/>
+                <line x1="30" y1="295" x2="450" y2="295"/>
+              </g>
+
+              <!-- Topographic contour lines -->
+              <g class="svg-contours" aria-hidden="true">
+                <path d="M 35 160 C 80 75, 195 30, 315 50 C 410 66, 455 135, 440 215 C 425 290, 310 320, 190 305 C 90 292, 20 225, 35 160 Z"/>
+                <path d="M 85 165 C 120 100, 205 68, 295 82 C 370 94, 405 148, 392 208 C 378 265, 290 288, 200 274 C 120 262, 65 212, 85 165 Z"/>
+                <path d="M 140 168 C 165 125, 222 108, 282 118 C 330 126, 354 162, 344 198 C 334 234, 275 248, 215 240 C 162 232, 125 200, 140 168 Z"/>
+              </g>
+
+              <!-- Synthetic York-inspired administrative boundary polygon -->
+              <polygon
+                class="svg-polygon"
+                points="116,96 184,64 274,60 356,92 388,162 364,232 292,268 194,274 114,236 92,164"
+              />
+
+              <!-- Reactive expansion edges from seed outward -->
+              <g class="svg-edges" aria-hidden="true">
+                <line x1="240" y1="165" x2="300" y2="165"/>
+                <line x1="240" y1="165" x2="180" y2="165"/>
+                <line x1="240" y1="165" x2="240" y2="105"/>
+                <line x1="240" y1="165" x2="240" y2="225"/>
+                <line x1="300" y1="165" x2="300" y2="105"/>
+                <line x1="300" y1="165" x2="360" y2="165"/>
+                <line x1="180" y1="165" x2="180" y2="225"/>
+              </g>
+
+              <!-- Outside-polygon clipped cells (never submitted) -->
+              <g data-crawl-cell="cell-0-2" data-cell-kind="clipped" data-cell-state="clipped" class="crawl-cell crawl-cell--clipped">
+                <rect x="214" y="20" width="52" height="50" rx="3"/>
+                <path class="cell-cross" d="M 234 39 L 246 51 M 246 39 L 234 51"/>
+                <text x="240" y="64" text-anchor="middle" class="cell-label">0,2</text>
+              </g>
+
+              <g data-crawl-cell="cell--2-0" data-cell-kind="clipped" data-cell-state="clipped" class="crawl-cell crawl-cell--clipped">
+                <rect x="34" y="140" width="52" height="50" rx="3"/>
+                <path class="cell-cross" d="M 54 159 L 66 171 M 66 159 L 54 171"/>
+                <text x="60" y="184" text-anchor="middle" class="cell-label">-2,0</text>
+              </g>
+
+              <g data-crawl-cell="cell-2-1" data-cell-kind="clipped" data-cell-state="clipped" class="crawl-cell crawl-cell--clipped">
+                <rect x="394" y="80" width="52" height="50" rx="3"/>
+                <path class="cell-cross" d="M 414 99 L 426 111 M 426 99 L 414 111"/>
+                <text x="420" y="124" text-anchor="middle" class="cell-label">2,1</text>
+              </g>
+
+              <!-- Empty / leaf inside cells (0 results; expansion halts) -->
+              <g data-crawl-cell="cell-2-0" data-cell-kind="empty" data-cell-state="empty" class="crawl-cell crawl-cell--empty">
+                <rect x="334" y="140" width="52" height="50" rx="3"/>
+                <circle cx="360" cy="161" r="4" class="cell-leaf-ring"/>
+                <text x="360" y="184" text-anchor="middle" class="cell-label">2,0</text>
+              </g>
+
+              <g data-crawl-cell="cell--1--1" data-cell-kind="empty" data-cell-state="empty" class="crawl-cell crawl-cell--empty">
+                <rect x="154" y="200" width="52" height="50" rx="3"/>
+                <circle cx="180" cy="221" r="4" class="cell-leaf-ring"/>
+                <text x="180" y="244" text-anchor="middle" class="cell-label">-1,-1</text>
+              </g>
+
+              <!-- Populated inside cells (results found; enqueue neighbors) -->
+              <g data-crawl-cell="cell-0-1" data-cell-kind="populated" data-cell-state="populated" class="crawl-cell crawl-cell--populated">
+                <rect x="214" y="80" width="52" height="50" rx="3"/>
+                <circle cx="233" cy="100" r="2.5" class="cell-dot"/>
+                <circle cx="243" cy="96" r="2.5" class="cell-dot"/>
+                <circle cx="247" cy="105" r="2.5" class="cell-dot"/>
+                <text x="240" y="124" text-anchor="middle" class="cell-label">0,1</text>
+              </g>
+
+              <g data-crawl-cell="cell-1-0" data-cell-kind="populated" data-cell-state="populated" class="crawl-cell crawl-cell--populated">
+                <rect x="274" y="140" width="52" height="50" rx="3"/>
+                <circle cx="293" cy="158" r="2.5" class="cell-dot"/>
+                <circle cx="303" cy="164" r="2.5" class="cell-dot"/>
+                <circle cx="308" cy="155" r="2.5" class="cell-dot"/>
+                <text x="300" y="184" text-anchor="middle" class="cell-label">1,0</text>
+              </g>
+
+              <g data-crawl-cell="cell--1-0" data-cell-kind="populated" data-cell-state="populated" class="crawl-cell crawl-cell--populated">
+                <rect x="154" y="140" width="52" height="50" rx="3"/>
+                <circle cx="174" cy="161" r="2.5" class="cell-dot"/>
+                <circle cx="186" cy="157" r="2.5" class="cell-dot"/>
+                <text x="180" y="184" text-anchor="middle" class="cell-label">-1,0</text>
+              </g>
+
+              <g data-crawl-cell="cell-0--1" data-cell-kind="populated" data-cell-state="populated" class="crawl-cell crawl-cell--populated">
+                <rect x="214" y="200" width="52" height="50" rx="3"/>
+                <circle cx="234" cy="219" r="2.5" class="cell-dot"/>
+                <circle cx="245" cy="224" r="2.5" class="cell-dot"/>
+                <text x="240" y="244" text-anchor="middle" class="cell-label">0,-1</text>
+              </g>
+
+              <g data-crawl-cell="cell-1-1" data-cell-kind="populated" data-cell-state="populated" class="crawl-cell crawl-cell--populated">
+                <rect x="274" y="80" width="52" height="50" rx="3"/>
+                <circle cx="296" cy="101" r="2.5" class="cell-dot"/>
+                <circle cx="305" cy="98" r="2.5" class="cell-dot"/>
+                <text x="300" y="124" text-anchor="middle" class="cell-label">1,1</text>
+              </g>
+
+              <!-- Seed cell (0,0) -->
+              <g data-crawl-cell="cell-0-0" data-cell-kind="seed" data-cell-state="seed" class="crawl-cell crawl-cell--seed">
+                <rect x="214" y="140" width="52" height="50" rx="3"/>
+                <circle cx="240" cy="161" r="6" class="cell-seed-ring"/>
+                <circle cx="240" cy="161" r="2.5" class="cell-seed-core"/>
+                <text x="240" y="184" text-anchor="middle" class="cell-label cell-label--seed">0,0 seed</text>
+              </g>
+
+              <!-- Cartographic scale bar and coordinate annotations -->
+              <g class="svg-annotations" aria-hidden="true">
+                <text x="36" y="34" class="coord-label">53.96°N, 1.08°W</text>
+                <line x1="348" y1="322" x2="408" y2="322" class="scale-bar"/>
+                <line x1="348" y1="318" x2="348" y2="326" class="scale-bar"/>
+                <line x1="408" y1="318" x2="408" y2="326" class="scale-bar"/>
+                <text x="378" y="314" text-anchor="middle" class="coord-label">1 km spacing</text>
+              </g>
+            </svg>
+          </div>
+
+          <div class="survey-controls">
+            <div class="crawl-buttons" role="group" aria-label="Replay synthetic crawl">
+              <button type="button" class="ctrl-btn" data-crawl-step-btn>Step</button>
+              <button type="button" class="ctrl-btn" data-crawl-play-btn>Play</button>
+              <button type="button" class="ctrl-btn" data-crawl-reset-btn>Reset</button>
+            </div>
+            <ul class="crawl-legend" aria-label="Map cell legend">
+              <li><span class="swatch swatch--seed" aria-hidden="true"></span>Seed</li>
+              <li><span class="swatch swatch--populated" aria-hidden="true"></span>Populated</li>
+              <li><span class="swatch swatch--empty" aria-hidden="true"></span>Empty leaf</li>
+              <li><span class="swatch swatch--clipped" aria-hidden="true"></span>Clipped</li>
+            </ul>
+          </div>
+
+          <p class="crawl-status" data-crawl-status aria-live="polite">
+            Completed synthetic survey: 1 seed + 5 populated cells expanded, 2 empty leaves halted, 3 outside-polygon cells clipped before spend.
+          </p>
+        </figure>
+      </div>
+    </section>
+
+    <section class="pipeline-section" id="pipeline" aria-labelledby="pipeline-heading">
+      <div class="container">
+        <div class="section-head">
+          <h2 id="pipeline-heading">Four-stage local pipeline</h2>
+          <p>Paid discovery stays strictly bounded; website verification, subpage harvesting, and exports run locally at zero extra API spend.</p>
+        </div>
+
+        <ol class="pipeline-grid">
+          <li class="pipeline-stage">
+            <div class="stage-top">
+              <span class="stage-num">1</span>
+              <span class="stage-cost stage-cost--capped">Previewed cap</span>
+            </div>
+            <h3>Discover</h3>
+            <p>Resolve a city polygon via Nominatim or pass GeoJSON, radius, or bbox. Preview estimated grid cells and cap spend with hard <code>cells</code>, <code>submissions</code>, and <code>activeTime</code> limits.</p>
+          </li>
+
+          <li class="pipeline-stage">
+            <div class="stage-top">
+              <span class="stage-num">2</span>
+              <span class="stage-cost stage-cost--free">$0 local</span>
+            </div>
+            <h3>Verify ($0)</h3>
+            <p>Check discovered websites directly from your machine (<code>enrich --verify-http</code>) with per-hop SSRF guards and 5-state <code>websiteStatus</code> classification, or opt into paid Bright Data SERP fallback.</p>
+          </li>
+
+          <li class="pipeline-stage">
+            <div class="stage-top">
+              <span class="stage-num">3</span>
+              <span class="stage-cost stage-cost--free">$0 local</span>
+            </div>
+            <h3>Harvest ($0)</h3>
+            <p>Fetch verified homepages plus top same-origin subpages locally to extract emails, phones, social profiles, JSON-LD, tech fingerprints, and on-demand clean text.</p>
+          </li>
+
+          <li class="pipeline-stage">
+            <div class="stage-top">
+              <span class="stage-num">4</span>
+              <span class="stage-cost stage-cost--free">$0 local</span>
+            </div>
+            <h3>Export CSV/JSONL</h3>
+            <p>Project checkpoints to deterministic <code>csv</code>, <code>jsonl</code>, or <code>json</code> with <code>--inside-only</code> polygon filtering, <code>--dedupe</code> grouping, and machine-readable <code>export_summary</code> on stderr.</p>
+          </li>
+        </ol>
+
+        <aside class="caveats-strip" aria-label="Operational boundaries and caveats">
+          <span class="caveats-label">Honest caveats</span>
+          <ul class="caveats-list">
+            <li><strong>BYOK:</strong> supply <code>BRIGHT_DATA_API_KEY</code> via env; paid calls require <code>--confirm</code>.</li>
+            <li><code>exhaustive: false</code> — heuristic spatial grid discovery, not exhaustive coverage.</li>
+            <li><code>verifiedIdentity: false</code> — <code>--dedupe</code> groups by provider <code>place_id</code>.</li>
+            <li><strong>Local SQLite only:</strong> checkpoints and harvested page text stay on your machine.</li>
+          </ul>
+        </aside>
+      </div>
+    </section>
+
+    <section class="quickstart-section" id="quickstart" aria-labelledby="quickstart-heading">
+      <div class="container">
+        <div class="section-head">
+          <h2 id="quickstart-heading">Quickstart with npx</h2>
+          <p>
+            Run directly on Node &gt;=24 without cloning, or read the full options in
+            <a href="https://github.com/dtbndr/maps-reactive-crawler#readme" rel="noopener noreferrer">README.md</a>.
+          </p>
+        </div>
+
+        <div class="quickstart-toolbar">
+          <div class="tablist" role="tablist" aria-label="Quickstart mode">
+            <button
+              type="button"
+              class="tab-btn"
+              role="tab"
+              id="tab-mcp"
+              aria-controls="panel-mcp"
+              aria-selected="true"
+              data-tab="mcp"
+            >
+              MCP server (14 tools)
+            </button>
+            <button
+              type="button"
+              class="tab-btn"
+              role="tab"
+              id="tab-cli"
+              aria-controls="panel-cli"
+              aria-selected="false"
+              data-tab="cli"
+            >
+              CLI workflow
+            </button>
+          </div>
+          <span class="copy-status" data-copy-status aria-live="polite"></span>
+        </div>
+
+        <div class="tab-panels">
+          <div
+            class="tab-panel"
+            id="panel-mcp"
+            role="tabpanel"
+            aria-labelledby="tab-mcp"
+            data-tab-panel="mcp"
+          >
+            <p class="panel-note">
+              Add the 14-tool local <code>stdio</code> MCP server (<code>npx -y maps-reactive-crawler mcp</code>) to your MCP client and supply <code>BRIGHT_DATA_API_KEY</code> via <code>env</code>.
+            </p>
+            <div class="code-card">
+              <div class="code-bar">
+                <span class="code-lang">mcp.json</span>
+                <button type="button" class="copy-btn" data-copy-target="code-mcp-config">Copy</button>
+              </div>
+              <pre class="code-block"><code id="code-mcp-config">{
+  "mcpServers": {
+    "maps-reactive-crawler": {
+      "command": "npx",
+      "args": ["-y", "maps-reactive-crawler", "mcp"],
+      "env": {
+        "BRIGHT_DATA_API_KEY": "${BRIGHT_DATA_API_KEY}",
+        "BRIGHT_DATA_SERP_ZONE": "${BRIGHT_DATA_SERP_ZONE}"
+      }
+    }
+  }
+}</code></pre>
+            </div>
+          </div>
+
+          <div
+            class="tab-panel"
+            id="panel-cli"
+            role="tabpanel"
+            aria-labelledby="tab-cli"
+            data-tab-panel="cli"
+          >
+            <p class="panel-note">
+              Export <code>BRIGHT_DATA_API_KEY</code> in your shell, preview the polygon grid before spending, then verify, harvest, and export locally.
+            </p>
+            <div class="code-card">
+              <div class="code-bar">
+                <span class="code-lang">shell</span>
+                <button type="button" class="copy-btn" data-copy-target="code-cli-workflow">Copy</button>
+              </div>
+              <pre class="code-block"><code id="code-cli-workflow"># 1. Preview a city-polygon crawl (read-only; resolves York's boundary via Nominatim)
+npx -y maps-reactive-crawler start \
+  --provider bright-data --account acct --dataset gd_m8ebnr0q2qlklc02fz \
+  --keyword 'coffee' --country GB --zoom 14 --limit-per-input 20 \
+  --checkpoint ./crawl.db \
+  --location 'York' \
+  --location-endpoint 'https://your-authorized-service.example/search' \
+  --location-cache ./location-cache \
+  --location-user-agent 'YourApp/1.0 (contact@example.com)' \
+  --spacing-m 1000 --cells 5 --submissions 5 --active-ms 120000 \
+  --preview
+
+# 2. Execute after reviewing the preview (swap --preview for --confirm --wait)
+npx -y maps-reactive-crawler start \
+  --provider bright-data --account acct --dataset gd_m8ebnr0q2qlklc02fz \
+  --keyword 'coffee' --country GB --zoom 14 --limit-per-input 20 \
+  --checkpoint ./crawl.db \
+  --location 'York' \
+  --location-endpoint 'https://your-authorized-service.example/search' \
+  --location-cache ./location-cache \
+  --location-user-agent 'YourApp/1.0 (contact@example.com)' \
+  --spacing-m 1000 --cells 5 --submissions 5 --active-ms 120000 \
+  --confirm --wait
+
+# 3. Verify discovered websites locally ($0 API spend)
+npx -y maps-reactive-crawler enrich \
+  --checkpoint ./crawl.db --verify-http --inside-only
+
+# 4. Harvest contact &amp; tech signals from verified websites ($0 API spend)
+npx -y maps-reactive-crawler harvest \
+  --checkpoint ./crawl.db --inside-only --max-places 10
+
+# 5. Export clean, deduplicated CSV (summary JSON is written to stderr)
+npx -y maps-reactive-crawler export \
+  --checkpoint ./crawl.db --inside-only --dedupe --format csv \
+  &gt; ./places.csv 2&gt; ./export-summary.json</code></pre>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="sample-section" id="sample" aria-labelledby="sample-heading">
+      <div class="container">
+        <div class="section-head sample-head">
+          <div>
+            <h2 id="sample-heading">Sample export output (synthetic)</h2>
+            <p>
+              A readable 10-column subset of the 38-column <code>export --inside-only --dedupe --format csv</code> output. All rows use synthetic RFC 2606 <code>.example</code> domains.
+            </p>
+          </div>
+          <div class="view-toggle" role="group" aria-label="Sample output view">
+            <button type="button" class="view-btn" data-sample-view="table" aria-pressed="true">Table</button>
+            <button type="button" class="view-btn" data-sample-view="csv" aria-pressed="false">Raw CSV</button>
+          </div>
+        </div>
+
+        <div class="sample-panel" data-sample-panel="table">
+          <div class="table-wrap">
+            <table class="sample-table">
+              <thead>
+                <tr>
+                  <th scope="col">providerPlaceId</th>
+                  <th scope="col">name</th>
+                  <th scope="col">category</th>
+                  <th scope="col">rating</th>
+                  <th scope="col">reviewsCount</th>
+                  <th scope="col">websiteStatus</th>
+                  <th scope="col">verifiedWebsite</th>
+                  <th scope="col">harvestStatus</th>
+                  <th scope="col">harvestedEmails</th>
+                  <th scope="col">harvestedTechSignals</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><code>place:synthetic-001</code></td>
+                  <td>Example Roasters</td>
+                  <td>Coffee shop</td>
+                  <td class="num">4.8</td>
+                  <td class="num">142</td>
+                  <td><span class="status-pill status-pill--ok">own_website</span></td>
+                  <td><code>https://example-roasters.example</code></td>
+                  <td><code>ok</code></td>
+                  <td><code>hello@example-roasters.example</code></td>
+                  <td><code>ga4;shopify</code></td>
+                </tr>
+                <tr>
+                  <td><code>place:synthetic-002</code></td>
+                  <td>Example Bakehouse</td>
+                  <td>Bakery</td>
+                  <td class="num">4.6</td>
+                  <td class="num">89</td>
+                  <td><span class="status-pill status-pill--muted">no_website_found</span></td>
+                  <td class="empty-cell">—</td>
+                  <td class="empty-cell">—</td>
+                  <td class="empty-cell">—</td>
+                  <td class="empty-cell">—</td>
+                </tr>
+                <tr>
+                  <td><code>place:synthetic-003</code></td>
+                  <td>Example Tea Room</td>
+                  <td>Tea house</td>
+                  <td class="num">4.7</td>
+                  <td class="num">64</td>
+                  <td><span class="status-pill status-pill--amber">social_only</span></td>
+                  <td><code>https://social.example/example-tea-room</code></td>
+                  <td class="empty-cell">—</td>
+                  <td class="empty-cell">—</td>
+                  <td class="empty-cell">—</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="sample-panel" data-sample-panel="csv">
+          <div class="code-card">
+            <div class="code-bar">
+              <span class="code-lang">places.csv (10 of 38 columns)</span>
+              <button type="button" class="copy-btn" data-copy-target="code-sample-csv">Copy</button>
+            </div>
+            <pre class="code-block"><code id="code-sample-csv">providerPlaceId,name,category,rating,reviewsCount,websiteStatus,verifiedWebsite,harvestStatus,harvestedEmails,harvestedTechSignals
+place:synthetic-001,Example Roasters,Coffee shop,4.8,142,own_website,https://example-roasters.example,ok,hello@example-roasters.example,ga4;shopify
+place:synthetic-002,Example Bakehouse,Bakery,4.6,89,no_website_found,,,,
+place:synthetic-003,Example Tea Room,Tea house,4.7,64,social_only,https://social.example/example-tea-room,,,</code></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <p class="footer-meta">maps-reactive-crawler <span>v0.8.0</span> · Node &gt;=24 · MIT License</p>
+      <nav class="footer-nav" aria-label="Project links">
+        <a href="https://github.com/dtbndr/maps-reactive-crawler#readme" rel="noopener noreferrer">README</a>
+        <a href="https://github.com/dtbndr/maps-reactive-crawler/blob/main/SKILL.md" rel="noopener noreferrer">SKILL.md</a>
+        <a href="https://www.npmjs.com/package/maps-reactive-crawler" rel="noopener noreferrer">npm</a>
+        <a href="https://github.com/dtbndr/maps-reactive-crawler" rel="noopener noreferrer">GitHub</a>
+        <a href="https://github.com/dtbndr/maps-reactive-crawler/blob/main/LICENSE" rel="noopener noreferrer">MIT License</a>
+      </nav>
+    </div>
+  </footer>
+</body>
+</html>

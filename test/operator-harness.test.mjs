@@ -128,7 +128,7 @@ test('npm pack includes required runtime modules and docs and excludes tests and
     'LICENSE',
     'SKILL.md',
   ]) assert.ok(paths.includes(requiredFile), `Expected ${requiredFile} in npm pack output`);
-  for (const excludedPrefix of ['test/', 'docs/', '.memory/', '.github/']) {
+  for (const excludedPrefix of ['test/', 'docs/', '.memory/', '.github/', 'site/']) {
     assert.equal(
       paths.some(path => path.startsWith(excludedPrefix)),
       false,
