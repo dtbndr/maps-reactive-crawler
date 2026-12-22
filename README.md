@@ -31,7 +31,7 @@ Add the local `stdio` MCP server to your MCP client configuration and supply `BR
 }
 ```
 
-If your GUI MCP client launches with a minimal `PATH` and cannot find `npx` or Node `>=24`, set `"command"` to the absolute path of `npx` (for example, the output of `which npx` or `mise which npx`).
+If your GUI MCP client launches with a minimal `PATH` and cannot find `npx` or Node `>=24`, include Node `>=24`'s `bin` directory in `env.PATH` (for example, `dirname "$(mise which node)"`) or use a shim/wrapper, since `npx` resolves `node` via `PATH`.
 
 **Typical workflow:** `lookup_location` → `preview_start` → `start_crawl` (and `resume_crawl` if needed) → `enrich_places` (`verifyHttp: true`) → host web search via `list_website_candidates` + `record_website_evidence` → `harvest_websites` → `get_website_pages` / `export_results`.
 
@@ -111,7 +111,7 @@ npx -y maps-reactive-crawler export \
 
 ```csv
 providerPlaceId,name,category,rating,reviewsCount,websiteStatus,verifiedWebsite,harvestStatus,harvestedEmails,harvestedTechSignals
-place:synthetic-001,Example Roasters,Coffee shop,4.8,142,own_website,https://example-roasters.example,ok,hello@example-roasters.example,shopify;cloudflare
+place:synthetic-001,Example Roasters,Coffee shop,4.8,142,own_website,https://example-roasters.example,ok,hello@example-roasters.example,ga4;shopify
 place:synthetic-002,Example Bakehouse,Bakery,4.6,89,no_website_found,,,,
 ```
 
