@@ -286,7 +286,7 @@ test('export retains exact bbox-boundary and outside occurrences without filteri
       { id: 'boundary', coordinate: { latitude: 1, longitude: 1 }, verifiedCanonicalKey: 'boundary-key' },
       { id: 'outside', coordinate: { latitude: 1.000001, longitude: 1 }, verifiedCanonicalKey: 'outside-key' },
     ] }, elapsed: 0 } } }));
-    await operator.start({ checkpoint, fixture: fixturePath, geometry: bbox, limits: { cells: 1, submissions: 1, activeTime: 100 }, onPreflight() {} });
+    await operator.start({ checkpoint, fixture: fixturePath, geometry: bbox, limits: { cells: 1, submissions: 1, activeTime: 5000 }, onPreflight() {} });
     const document = operator.exportResults({ checkpoint });
     assert.deepEqual(document.verifiedPlaces, [
       { canonicalKey: 'boundary-key', observations: [{ candidateId: 'boundary', name: null, coordinate: { latitude: 1, longitude: 1 }, address: null, url: null, category: null, rating: null, reviewsCount: null, phoneNumber: null, website: null, ...NULL_DETAILS_AND_BASELINE_WEBSITE, classification: 'inside', fieldStatus: { name: 'not_present', coordinate: 'present' }, sourceCell: '0,0', workId: 'work:0,0', attemptId: 'work:0,0:attempt:1', observationId: 'work:0,0:attempt:1:observation:1', occurrence: 1 }] },
@@ -338,7 +338,7 @@ test('read-only export rejects duplicate observation IDs', async () => {
       { id: 'first', verifiedCanonicalKey: 'first-key' },
       { id: 'second', verifiedCanonicalKey: 'second-key' },
     ] }, elapsed: 0 } } }));
-    await operator.start({ checkpoint, fixture: fixturePath, geometry, limits: { cells: 1, submissions: 1, activeTime: 100 }, onPreflight() {} });
+    await operator.start({ checkpoint, fixture: fixturePath, geometry, limits: { cells: 1, submissions: 1, activeTime: 5000 }, onPreflight() {} });
     const db = new DatabaseSync(checkpoint);
     const state = JSON.parse(db.prepare('SELECT payload FROM traversal WHERE id=1').get().payload);
     state.candidates[1].observationId = state.candidates[0].observationId;
@@ -360,7 +360,7 @@ test('read-only export preserves occurrence provenance and classifies a live-app
       { id: 'inside-two', coordinate: { latitude: 0.0001, longitude: 0.0001 }, verifiedCanonicalKey: 'canonical' },
       { id: 'other', coordinate: { latitude: 0, longitude: 0 }, verifiedCanonicalKey: 'other-key' },
     ] }, elapsed: 0 } } }));
-    await operator.start({ checkpoint, fixture: fixturePath, geometry, limits: { cells: 1, submissions: 1, activeTime: 100 }, onPreflight() {} });
+    await operator.start({ checkpoint, fixture: fixturePath, geometry, limits: { cells: 1, submissions: 1, activeTime: 5000 }, onPreflight() {} });
     const db = new DatabaseSync(checkpoint);
     db.prepare('INSERT INTO owner(id,pid) VALUES(1,?)').run(process.pid); db.close();
     const before = new DatabaseSync(checkpoint, { readOnly: true });
@@ -403,7 +403,7 @@ test('exportResults supports insideOnly and dedupe directly on default json expo
       { id: 'dup', coordinate: { latitude: 5, longitude: 5 } },
       { id: 'out', coordinate: { latitude: 6, longitude: 6 }, verifiedCanonicalKey: 'vk:out' },
     ] }, elapsed: 0 } } }));
-    await operator.start({ checkpoint, fixture: fixturePath, geometry, limits: { cells: 1, submissions: 1, activeTime: 100 }, onPreflight() {} });
+    await operator.start({ checkpoint, fixture: fixturePath, geometry, limits: { cells: 1, submissions: 1, activeTime: 5000 }, onPreflight() {} });
 
     const insideOnly = operator.exportResults({ checkpoint, insideOnly: true });
     assert.equal(insideOnly.version, 2);

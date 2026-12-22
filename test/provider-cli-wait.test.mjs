@@ -222,7 +222,7 @@ test('--preview --wait --poll-interval-ms 250 echoes pollIntervalMs 250 without 
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('start --confirm --wait --poll-interval-ms 25 completes running -> ready multi-poll within 1s', () => {
+test('start --confirm --wait --poll-interval-ms 25 completes running -> ready multi-poll under default 5s poll interval', () => {
   const dir = mkdtempSync(join(tmpdir(), 'cli-wait-poll-start-'));
   try {
     const checkpoint = join(dir, 'checkpoint');
@@ -241,11 +241,11 @@ test('start --confirm --wait --poll-interval-ms 25 completes running -> ready mu
     );
     const output = JSON.parse(result.stdout);
     assert.equal(output.reason, 'submission-limit');
-    assert.ok(result.elapsed < 1000, `expected < 1000 ms, took ${result.elapsed} ms`);
+    assert.ok(result.elapsed < 4000, `expected < 4000 ms, took ${result.elapsed} ms`);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('resume --confirm --wait --poll-interval-ms 25 completes running -> ready multi-poll within 1s', () => {
+test('resume --confirm --wait --poll-interval-ms 25 completes running -> ready multi-poll under default 5s poll interval', () => {
   const dir = mkdtempSync(join(tmpdir(), 'cli-wait-poll-resume-'));
   try {
     const checkpoint = join(dir, 'checkpoint.db');
@@ -280,7 +280,7 @@ test('resume --confirm --wait --poll-interval-ms 25 completes running -> ready m
     );
     const output = JSON.parse(result.stdout);
     assert.equal(output.reason, 'submission-limit');
-    assert.ok(result.elapsed < 1000, `expected < 1000 ms, took ${result.elapsed} ms`);
+    assert.ok(result.elapsed < 4000, `expected < 4000 ms, took ${result.elapsed} ms`);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

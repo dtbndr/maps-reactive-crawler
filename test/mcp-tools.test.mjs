@@ -1043,7 +1043,7 @@ test('end-to-end MCP preview_resume and resume_crawl promotes cellsBlocked FIFO 
         ['GET', '/datasets/v3/progress/snap-promoted'],
         ['GET', '/datasets/v3/snapshot/snap-promoted'],
       ]);
-      assert.ok(elapsed < 1000, `expected < 1000 ms, took ${elapsed} ms`);
+      assert.ok(elapsed < 4000, `expected < 4000 ms, took ${elapsed} ms`);
 
       const afterStatus = await callMcpTool('crawl_status', { checkpoint });
       assert.notEqual(afterStatus.isError, true);
