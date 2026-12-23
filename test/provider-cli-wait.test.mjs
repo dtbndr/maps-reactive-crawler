@@ -445,6 +445,7 @@ test('resume --confirm --wait sleeps through persisted Retry-After and completes
     );
     state = dispatchSubmission(reserveSubmission(admitNextCell(state), '0,0'), '0,0');
     const now = Date.now();
+    const notBefore = now + 1000;
     state = {
       ...state,
       attempts: state.attempts.map(a => ({
@@ -452,7 +453,7 @@ test('resume --confirm --wait sleeps through persisted Retry-After and completes
         status: 'observing',
         knownId: 'synthetic-id',
         retryAfterSeconds: 1,
-        retryAfterNotBeforeEpochMs: now + 300,
+        retryAfterNotBeforeEpochMs: notBefore,
         retryAfterLastWallEpochMs: now,
       })),
     };
@@ -466,6 +467,7 @@ test('resume --confirm --wait sleeps through persisted Retry-After and completes
       '--account', 'synthetic', '--dataset', DATASET, '--confirm', '--wait',
     ];
     const result = guarded(dir, args, 'retry-then-ready');
+    const finishedAt = Date.now();
     assert.equal(result.status, 0, result.stderr + result.stdout);
     assert.deepEqual(
       requestsOf(result.calls).map(r => [r.method, new URL(r.url).pathname]),
@@ -477,7 +479,10 @@ test('resume --confirm --wait sleeps through persisted Retry-After and completes
     const output = JSON.parse(result.stdout);
     assert.equal(output.command, 'resume');
     assert.equal(output.reason, 'submission-limit');
-    assert.ok(result.elapsed >= 200, `expected sleep through Retry-After, elapsed=${result.elapsed}`);
+    assert.ok(
+      finishedAt >= notBefore,
+      `expected sleep through Retry-After until ${notBefore}, finishedAt=${finishedAt}, elapsed=${result.elapsed}`,
+    );
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
