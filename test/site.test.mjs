@@ -171,14 +171,14 @@ test('site/_headers uses Cloudflare Pages route-block syntax with required secur
   assert.equal(headerMap.get('X-Frame-Options'), 'DENY');
 });
 
-test('site/index.html includes verbatim v0.8.0 npx anchors, sample CSV, caveats, and exact outbound URLs', () => {
+test('site/index.html includes verbatim v0.8.1 npx anchors, sample CSV, caveats, and exact outbound URLs', () => {
   const html = readFileSafe(INDEX_PATH);
   assert.ok(html.length > 0, 'expected non-empty site/index.html');
   const decoded = decodeBasicEntities(html);
 
   for (const anchor of [
     'maps-reactive-crawler',
-    'v0.8.0',
+    'v0.8.1',
     'Node >=24',
     'MIT',
     'SQLite',

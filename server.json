@@ -1,0 +1,47 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.dtbndr/maps-reactive-crawler",
+  "title": "Maps Reactive Crawler",
+  "description": "Bounded Google Maps spatial crawler with SQLite checkpoints, website verification, and harvesting.",
+  "version": "0.8.1",
+  "websiteUrl": "https://maps-reactive-crawler.pages.dev",
+  "repository": {
+    "url": "https://github.com/dtbndr/maps-reactive-crawler",
+    "source": "github",
+    "id": "1454958597"
+  },
+  "packages": [
+    {
+      "registryType": "npm",
+      "registryBaseUrl": "https://registry.npmjs.org",
+      "identifier": "maps-reactive-crawler",
+      "version": "0.8.1",
+      "runtimeHint": "npx",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "mcp"
+        }
+      ],
+      "environmentVariables": [
+        {
+          "name": "BRIGHT_DATA_API_KEY",
+          "description": "Bright Data API key for Google Maps discovery and optional SERP web search (not required for read-only previews, status, export, or local HTTP verify/harvest).",
+          "isRequired": false,
+          "isSecret": true,
+          "format": "string"
+        },
+        {
+          "name": "BRIGHT_DATA_SERP_ZONE",
+          "description": "Optional Bright Data SERP zone name, used only when opting into paid SERP web search enrichment.",
+          "isRequired": false,
+          "isSecret": false,
+          "format": "string"
+        }
+      ]
+    }
+  ]
+}

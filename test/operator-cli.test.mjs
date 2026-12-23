@@ -132,11 +132,11 @@ test('package.json declares only the allowlisted runtime dependencies', () => {
   );
 });
 
-test('package.json sets version to 0.8.0 and omits private', () => {
+test('package.json sets version to 0.8.1 and omits private', () => {
   const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
   assert.deepEqual(
     { version: pkg.version, private: pkg.private },
-    { version: '0.8.0', private: undefined },
+    { version: '0.8.1', private: undefined },
   );
 });
 
@@ -169,8 +169,8 @@ test('package-lock.json synchronizes root version, bin, and engines with package
       rootPackageEnginesNode: lock.packages?.['']?.engines?.node,
     },
     {
-      version: '0.8.0',
-      rootPackageVersion: '0.8.0',
+      version: '0.8.1',
+      rootPackageVersion: '0.8.1',
       rootPackageBin: { 'maps-reactive-crawler': 'dist/cli.js' },
       rootPackageEnginesNode: '>=24',
     },
@@ -186,6 +186,54 @@ test('package.json files includes SKILL.md alongside dist, README.md, and LICENS
     'LICENSE',
     'SKILL.md',
   ]);
+});
+
+test('server.json and package.json mcpName stay synchronized for Official MCP Registry publishing', () => {
+  const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
+  const server = JSON.parse(readFileSync('server.json', 'utf8'));
+  assert.equal(pkg.mcpName, 'io.github.dtbndr/maps-reactive-crawler');
+  assert.equal(server.$schema, 'https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json');
+  assert.equal(server.name, pkg.mcpName);
+  assert.equal(server.version, pkg.version);
+  assert.ok(typeof server.title === 'string' && server.title.length >= 1 && server.title.length <= 100);
+  assert.ok(
+    typeof server.description === 'string' && server.description.length >= 1 && server.description.length <= 100,
+  );
+  assert.deepEqual(server.repository, {
+    url: 'https://github.com/dtbndr/maps-reactive-crawler',
+    source: 'github',
+    id: '1454958597',
+  });
+  assert.equal(Array.isArray(server.packages), true);
+  assert.equal(server.packages.length, 1);
+  const [npmPkg] = server.packages;
+  assert.deepEqual(
+    {
+      registryType: npmPkg.registryType,
+      registryBaseUrl: npmPkg.registryBaseUrl,
+      identifier: npmPkg.identifier,
+      version: npmPkg.version,
+      runtimeHint: npmPkg.runtimeHint,
+      transport: npmPkg.transport,
+      packageArguments: npmPkg.packageArguments,
+    },
+    {
+      registryType: 'npm',
+      registryBaseUrl: 'https://registry.npmjs.org',
+      identifier: pkg.name,
+      version: pkg.version,
+      runtimeHint: 'npx',
+      transport: { type: 'stdio' },
+      packageArguments: [{ type: 'positional', value: 'mcp' }],
+    },
+  );
+  assert.deepEqual(
+    npmPkg.environmentVariables.map(v => ({ name: v.name, isRequired: v.isRequired, isSecret: v.isSecret })),
+    [
+      { name: 'BRIGHT_DATA_API_KEY', isRequired: false, isSecret: true },
+      { name: 'BRIGHT_DATA_SERP_ZONE', isRequired: false, isSecret: false },
+    ],
+  );
 });
 
 test('package.json check script runs typecheck, then build, then test', () => {
